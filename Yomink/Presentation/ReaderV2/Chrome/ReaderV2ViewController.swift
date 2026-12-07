@@ -454,6 +454,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             return
         }
 
+        let currentRecord = recordForCurrentPage()
         clearTextSelection()
         readerSettings = normalizedSettings
         refreshHomeIndicatorDeferralPreferences()
@@ -475,7 +476,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         saveReaderSettings(normalizedSettings)
 
         if needsRepagination {
-            reopenCurrentPageAfterSettingsChange()
+            reopenCurrentPageAfterSettingsChange(record: currentRecord)
         } else if let currentPageModel {
             try? display(
                 pageModel: currentPageModel,
@@ -500,8 +501,8 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         }
     }
 
-    private func reopenCurrentPageAfterSettingsChange() {
-        guard let record = recordForCurrentPage() else {
+    private func reopenCurrentPageAfterSettingsChange(record: ReaderRecord?) {
+        guard let record else {
             paginationCache.removeAll()
             loadedScrollChapterIndexes.removeAll()
             return
@@ -518,53 +519,19 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         open(record: record, animated: false)
     }
 
-    private func recordForCurrentPage(
-        prefersContentRangeProgress: Bool = false
-    ) -> ReaderRecord? {
-        guard let currentPageModel else {
+    private func recordForCurrentPage() -> ReaderRecord? {
+        let model = (activeContainer as? ReaderScrollContainer)?.topVisiblePageModel() ?? currentPageModel
+        guard let model else {
             return pendingInitialRecord
         }
-        guard currentPageModel.isNormal else {
-            return nil
-        }
-        if prefersContentRangeProgress,
-           let record = recordForTopVisibleScrollAnchor() {
-            return record
-        }
-        if prefersContentRangeProgress,
-           let progress = contentRangeProgress(for: currentPageModel) {
-            return ReaderRecord(
-                chapterIndex: currentPageModel.chapterIndex,
-                progress: progress,
-                chapterTitle: chapterTitle(at: currentPageModel.chapterIndex)
-            )
-        }
-        let progress = ReaderPageCalculator.pageProgress(
-            pageCount: currentPageModel.pageCount,
-            pageIndex: currentPageModel.pageIndex,
-            progress: currentPageModel.chapterProgress,
-            usesPageIndex: currentPageModel.usesPageIndex
-        )
-        return ReaderRecord(
-            chapterIndex: currentPageModel.chapterIndex,
-            progress: progress,
-            chapterTitle: chapterTitle(at: currentPageModel.chapterIndex),
-            pageIndex: currentPageModel.pageIndex,
-            pageCount: currentPageModel.pageCount,
-            usesPageIndex: currentPageModel.usesPageIndex
-        )
-    }
-
-    private func recordForTopVisibleScrollAnchor() -> ReaderRecord? {
-        guard let scrollContainer = activeContainer as? ReaderScrollContainer,
-              let pageModel = scrollContainer.topVisiblePageModel(),
-              pageModel.isNormal else {
+        guard model.isNormal else {
             return nil
         }
         return ReaderRecord(
-            chapterIndex: pageModel.chapterIndex,
-            progress: pageModel.chapterProgress,
-            chapterTitle: chapterTitle(at: pageModel.chapterIndex)
+            chapterIndex: model.chapterIndex,
+            progress: model.chapterProgress,
+            chapterTitle: chapterTitle(at: model.chapterIndex),
+            originalByteOffset: model.originalByteOffset
         )
     }
 
@@ -575,24 +542,6 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             return
         }
         currentPageModel = pageModel
-    }
-
-    private func contentRangeProgress(for pageModel: ReaderPageModel) -> Double? {
-        guard let result = paginationCache[pageModel.chapterIndex],
-              result.pages.indices.contains(pageModel.pageIndex) else {
-            return nil
-        }
-        let page = result.pages[pageModel.pageIndex]
-        let sourceLength = max(
-            page.sourceAttributedText.length,
-            page.displayRange.location + page.displayRange.length
-        )
-        guard sourceLength > 0 else {
-            return nil
-        }
-        return ReaderPageModel.clampedProgress(
-            Double(page.displayRange.location) / Double(sourceLength)
-        )
     }
 
     private func configureLoadingIndicator() {
@@ -892,24 +841,15 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         guard changed else {
             return
         }
+        let record = pendingInitialRecord == nil ? recordForCurrentPage() : nil
         clearTextSelection()
         lastPaginationSize = size
+        openTask?.cancel()
+        preloadTasks.values.forEach { $0.cancel() }
+        preloadTasks.removeAll()
         paginationCache.removeAll()
         loadedScrollChapterIndexes.removeAll()
-
-        if let currentPageModel,
-           pendingInitialRecord == nil {
-            let progress = ReaderPageCalculator.pageProgress(
-                pageCount: currentPageModel.pageCount,
-                pageIndex: currentPageModel.pageIndex,
-                progress: currentPageModel.chapterProgress,
-                usesPageIndex: currentPageModel.usesPageIndex
-            )
-            let record = ReaderRecord(
-                chapterIndex: currentPageModel.chapterIndex,
-                progress: progress,
-                chapterTitle: chapterTitle(at: currentPageModel.chapterIndex)
-            )
+        if let record {
             open(record: record, animated: false)
         }
     }
@@ -994,70 +934,24 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         chapterIndex: Int,
         result: ReaderDivisionResult
     ) -> ReaderPageModel {
-        let canUseStoredPageIndex = record.usesPageIndex
-            && record.pageCount == result.pageCount
-            && record.pageIndex != nil
-        let pageIndex = canUseStoredPageIndex
-            ? ReaderPageCalculator.pageIndex(
-                pageCount: result.pageCount,
-                pageIndex: record.pageIndex ?? 0,
-                progress: record.progress,
-                usesPageIndex: true
-            )
-            : self.pageIndex(containingProgress: record.progress, in: result)
-        let chapterCount = chapterProvider?.chapterCount ?? chapters.count
+        // 页数相同也不能证明排版相同，恢复位置统一依赖原文锚点。
+        let pageIndex = result.pageIndex(for: record)
+        let offset = record.originalByteOffset ?? result.positionMap.flatMap { map -> Int? in
+            guard result.pages.indices.contains(pageIndex) else {
+                return nil
+            }
+            return map.originalByteOffset(atDisplayUTF16Index: result.pages[pageIndex].displayRange.location)
+        }
         return ReaderPageModel(
-            chapterCount: chapterCount,
+            chapterCount: chapterProvider?.chapterCount ?? chapters.count,
             chapterIndex: chapterIndex,
             pageCount: result.pageCount,
             pageIndex: pageIndex,
-            chapterProgress: record.progress,
-            usesPageIndex: canUseStoredPageIndex,
-            pageStatus: .normal
-        )
-    }
-
-    private func pageIndex(
-        containingProgress progress: Double,
-        in result: ReaderDivisionResult
-    ) -> Int {
-        guard result.pageCount > 0 else {
-            return 0
-        }
-        let clamped = ReaderPageModel.clampedProgress(progress)
-        guard clamped < 1 else {
-            return result.pageCount - 1
-        }
-        let sourceLength = result.pages.reduce(0) { partial, page in
-            max(
-                partial,
-                page.sourceAttributedText.length,
-                page.displayRange.location + page.displayRange.length
-            )
-        }
-        guard sourceLength > 0 else {
-            return ReaderPageCalculator.pageIndex(
-                pageCount: result.pageCount,
-                pageIndex: 0,
-                progress: clamped,
-                usesPageIndex: false
-            )
-        }
-        let targetLocation = min(
-            max(Int((Double(sourceLength) * clamped).rounded(.down)), 0),
-            max(sourceLength - 1, 0)
-        )
-        if let index = result.pages.firstIndex(where: { page in
-            targetLocation >= page.displayRange.location
-                && targetLocation < page.displayRange.location + page.displayRange.length
-        }) {
-            return index
-        }
-        return ReaderPageCalculator.pageIndex(
-            pageCount: result.pageCount,
-            pageIndex: 0,
-            progress: clamped,
-            usesPageIndex: false
+            chapterProgress: offset.map { Double($0) / Double(max(chapters[chapterIndex].byteLength, 1)) }
+                ?? record.progress,
+            usesPageIndex: false,
+            pageStatus: .normal,
+            originalByteOffset: offset
         )
     }
 
@@ -1069,11 +963,16 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             throw ReaderV2Error.layoutUnavailable
         }
 
+        let generation = openGeneration
         let result = try await makeDivisionResult(
             forChapterAt: index,
             pageSize: pageSize,
             returnsHeights: activeTurnPageType == .verticalContinuous
         )
+        try Task.checkCancellation()
+        guard generation == openGeneration else {
+            throw CancellationError()
+        }
         paginationCache[index] = result
         return result
     }
@@ -1098,15 +997,16 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             let text = ReaderTextFilter.readingFilteredText(
                 rules: currentFilterRules,
                 to: rawText
-            ).displayText
+            )
             let manager = PaibanManager(layout: currentLayout, theme: currentTheme)
             let result = manager.divideText(
-                text,
+                text.displayText,
                 chapterTitle: chapterTitle,
                 chapterIndex: index,
                 pageSize: pageSize,
                 doubleColumn: false,
-                returnsHeights: returnsHeights
+                returnsHeights: returnsHeights,
+                sourceText: text
             )
             try Task.checkCancellation()
             return result
@@ -1146,6 +1046,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             animated: animated
         )
         currentPageModel = pageModel
+        prunePaginationCache()
         updateMenuState()
         if activeTurnPageType != .verticalContinuous {
             preloadAround(chapterIndex: pageModel.chapterIndex)
@@ -1246,19 +1147,24 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         pageIndex: Int,
         pageCount: Int
     ) -> ReaderPageModel {
-        ReaderPageModel(
+        let result = paginationCache[chapterIndex]
+        let offset = result.flatMap { result -> Int? in
+            guard result.pages.indices.contains(pageIndex) else {
+                return nil
+            }
+            return result.positionMap?.originalByteOffset(
+                atDisplayUTF16Index: result.pages[pageIndex].displayRange.location
+            )
+        }
+        return ReaderPageModel(
             chapterCount: chapters.count,
             chapterIndex: chapterIndex,
             pageCount: pageCount,
             pageIndex: pageIndex,
-            chapterProgress: ReaderPageCalculator.pageProgress(
-                pageCount: pageCount,
-                pageIndex: pageIndex,
-                progress: 0,
-                usesPageIndex: true
-            ),
+            chapterProgress: offset.map { Double($0) / Double(max(chapters[chapterIndex].byteLength, 1)) } ?? 0,
             usesPageIndex: true,
-            pageStatus: .normal
+            pageStatus: .normal,
+            originalByteOffset: offset
         )
     }
 
@@ -1269,17 +1175,19 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         page: ReaderDivisionPage,
         sourceLength: Int
     ) -> ReaderPageModel {
-        ReaderPageModel(
+        let offset = paginationCache[chapterIndex]?.positionMap?.originalByteOffset(
+            atDisplayUTF16Index: page.displayRange.location
+        )
+        return ReaderPageModel(
             chapterCount: chapters.count,
             chapterIndex: chapterIndex,
             pageCount: pageCount,
             pageIndex: pageIndex,
-            chapterProgress: contentProgress(
-                for: page.displayRange.location,
-                sourceLength: sourceLength
-            ),
+            chapterProgress: offset.map { Double($0) / Double(max(chapters[chapterIndex].byteLength, 1)) }
+                ?? contentProgress(for: page.displayRange.location, sourceLength: sourceLength),
             usesPageIndex: false,
-            pageStatus: .normal
+            pageStatus: .normal,
+            originalByteOffset: offset
         )
     }
 
@@ -1347,7 +1255,9 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             },
             sourceRanges: result.pages.map(\.displayRange),
             sourceLengths: Array(repeating: sourceLength, count: result.pages.count),
-            bookTitle: book.title
+            bookTitle: book.title,
+            positionMap: result.positionMap,
+            chapterByteLength: chapters[chapterIndex].byteLength
         )
     }
 
@@ -1393,7 +1303,9 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             if let scrollContainer = activeContainer as? ReaderScrollContainer {
                 if inserted,
                    let section = scrollSection(forChapterAt: previousChapterIndex) {
-                    scrollContainer.prependSections([section])
+                    scrollContainer.prependSections([section]) { [weak self] in
+                        self?.prunePaginationCache()
+                    }
                 }
             }
             return
@@ -1408,7 +1320,10 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             return false
         }
         let nextChapterIndex = last + 1
-        guard chapters.indices.contains(nextChapterIndex) else {
+        let visibleLast = (activeContainer as? ReaderScrollContainer)?.visibleChapterIndexes.max()
+            ?? currentPageModel?.chapterIndex ?? last
+        guard nextChapterIndex <= visibleLast + 2,
+              chapters.indices.contains(nextChapterIndex) else {
             return false
         }
         if preloadTasks[nextChapterIndex] != nil {
@@ -1422,7 +1337,9 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             if let scrollContainer = activeContainer as? ReaderScrollContainer {
                 if inserted,
                    let section = scrollSection(forChapterAt: nextChapterIndex) {
-                    scrollContainer.appendSections([section])
+                    scrollContainer.appendSections([section]) { [weak self] in
+                        self?.prunePaginationCache()
+                    }
                 }
             }
             return true
@@ -1452,6 +1369,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
                     pageSize: pageSize,
                     returnsHeights: true
                 )
+                try Task.checkCancellation()
                 guard self.openGeneration == generation else {
                     self.preloadTasks[chapterIndex] = nil
                     return
@@ -1465,9 +1383,13 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
                     if inserted,
                        let section = self.scrollSection(forChapterAt: chapterIndex) {
                         if insertsAtBeginning {
-                            scrollContainer.prependSections([section])
+                            scrollContainer.prependSections([section]) { [weak self] in
+                                self?.prunePaginationCache()
+                            }
                         } else {
-                            scrollContainer.appendSections([section])
+                            scrollContainer.appendSections([section]) { [weak self] in
+                                self?.prunePaginationCache()
+                            }
                         }
                     }
                 }
@@ -1503,12 +1425,14 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
                         pageSize: pageSize,
                         returnsHeights: returnsHeights
                     )
+                    try Task.checkCancellation()
                     guard self.openGeneration == generation else {
                         self.preloadTasks[index] = nil
                         return
                     }
                     self.paginationCache[index] = result
                     self.preloadTasks[index] = nil
+                    self.prunePaginationCache()
                 } catch is CancellationError {
                     self?.preloadTasks[index] = nil
                 } catch {
@@ -1516,6 +1440,26 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
                     self?.preloadTasks[index] = nil
                 }
             }
+        }
+    }
+
+    private func prunePaginationCache() {
+        guard let currentPageModel else {
+            return
+        }
+        let scrollContainer = activeContainer as? ReaderScrollContainer
+        let retained = ReaderPageCalculator.cachedChapterIndexes(
+            around: currentPageModel.chapterIndex,
+            chapterCount: chapters.count,
+            visibleIndexes: scrollContainer?.visibleChapterIndexes ?? []
+        )
+        for index in Array(preloadTasks.keys) where !retained.contains(index) {
+            preloadTasks.removeValue(forKey: index)?.cancel()
+        }
+        scrollContainer?.retainChapters(retained)
+        loadedScrollChapterIndexes.removeAll { !retained.contains($0) }
+        for index in Array(paginationCache.keys) where !retained.contains(index) {
+            paginationCache.removeValue(forKey: index)
         }
     }
 
@@ -1562,7 +1506,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         }
     }
 
-    private func saveProgressImmediately() {
+    private func saveProgressImmediately(protectingBackgroundSave: Bool = false) {
         updateCurrentPageModelFromTopVisibleScrollAnchor()
         guard let currentPageModel,
               let progress = progressBridge?.readingProgress(from: currentPageModel) else {
@@ -1571,7 +1515,9 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         saveGeneration += 1
         saveTask?.cancel()
         let repository = repository
+        let backgroundSave = protectingBackgroundSave ? ReaderBackgroundSaveTask() : nil
         Task {
+            defer { backgroundSave?.end() }
             do {
                 try await repository.saveReadingProgress(progress)
             } catch {
@@ -1668,12 +1614,14 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         let pageModel = currentPageModel
         menuView.configure(bookTitle: book.title)
         if let pageModel {
-            let chapterProgress = ReaderPageCalculator.pageProgress(
-                pageCount: pageModel.pageCount,
-                pageIndex: pageModel.pageIndex,
-                progress: pageModel.chapterProgress,
-                usesPageIndex: pageModel.usesPageIndex
-            )
+            let chapterProgress = pageModel.originalByteOffset == nil
+                ? ReaderPageCalculator.pageProgress(
+                    pageCount: pageModel.pageCount,
+                    pageIndex: pageModel.pageIndex,
+                    progress: pageModel.chapterProgress,
+                    usesPageIndex: pageModel.usesPageIndex
+                )
+                : pageModel.chapterProgress
             menuView.updateProgress(
                 chapterTitle: chapterTitle(at: pageModel.chapterIndex),
                 chapterProgress: chapterProgress,
@@ -2282,7 +2230,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         }
         guard activeTurnPageType == .verticalContinuous else {
             autoReadEntryPageMode = readerSettings.normalized.pageMode
-            guard let record = recordForCurrentPage(prefersContentRangeProgress: true) else {
+            guard let record = recordForCurrentPage() else {
                 return
             }
             prepareVerticalContainerAndStartAutoRead(record: record)
@@ -2487,7 +2435,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         if restoresEntryPageMode,
            let entryPageMode,
            entryPageMode != .scroll {
-            let record = recordForCurrentPage(prefersContentRangeProgress: true)
+            let record = recordForCurrentPage()
             openTask?.cancel()
             preloadTasks.values.forEach { $0.cancel() }
             preloadTasks.removeAll()
@@ -2574,6 +2522,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     @objc private func applicationDidEnterBackground() {
         pauseAutoReadingForBackground()
+        saveProgressImmediately(protectingBackgroundSave: true)
         updateSystemAppearance()
     }
 
@@ -2778,7 +2727,11 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         let record = ReaderRecord(
             chapterIndex: currentPageModel.chapterIndex,
             progress: ReaderPageModel.clampedProgress(progress),
-            chapterTitle: chapterTitle(at: currentPageModel.chapterIndex)
+            chapterTitle: chapterTitle(at: currentPageModel.chapterIndex),
+            originalByteOffset: chapterOffset(
+                chapterIndex: currentPageModel.chapterIndex,
+                chapterProgress: progress
+            )
         )
         open(record: record, animated: false)
     }
@@ -2829,6 +2782,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             closeReaderMenuOverlays(animated: true)
         }
         currentPageModel = pageModel
+        prunePaginationCache()
         updateMenuState()
         guard pageModel.isNormal else {
             return
@@ -2844,5 +2798,26 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             immediately: false,
             recordsOpenHistory: false
         )
+    }
+}
+
+@MainActor
+private final class ReaderBackgroundSaveTask {
+    private var identifier: UIBackgroundTaskIdentifier = .invalid
+
+    init() {
+        identifier = UIApplication.shared.beginBackgroundTask(withName: "SaveReadingProgress") { [weak self] in
+            Task { @MainActor in
+                self?.end()
+            }
+        }
+    }
+
+    func end() {
+        guard identifier != .invalid else {
+            return
+        }
+        UIApplication.shared.endBackgroundTask(identifier)
+        identifier = .invalid
     }
 }

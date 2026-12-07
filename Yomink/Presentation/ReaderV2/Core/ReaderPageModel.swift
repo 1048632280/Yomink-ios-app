@@ -13,6 +13,7 @@ struct ReaderPageModel: Equatable, Sendable {
     var pageIndex: Int
     var chapterProgress: Double
     var usesPageIndex: Bool
+    var originalByteOffset: Int?
     var pageStatus: ReaderPageStatus
 
     init(
@@ -22,7 +23,8 @@ struct ReaderPageModel: Equatable, Sendable {
         pageIndex: Int,
         chapterProgress: Double,
         usesPageIndex: Bool,
-        pageStatus: ReaderPageStatus = .normal
+        pageStatus: ReaderPageStatus = .normal,
+        originalByteOffset: Int? = nil
     ) {
         self.chapterCount = max(0, chapterCount)
         self.chapterIndex = max(0, chapterIndex)
@@ -31,6 +33,7 @@ struct ReaderPageModel: Equatable, Sendable {
         self.chapterProgress = Self.clampedProgress(chapterProgress)
         self.usesPageIndex = usesPageIndex
         self.pageStatus = pageStatus
+        self.originalByteOffset = originalByteOffset.map { max($0, 0) }
     }
 
     var isNormal: Bool {

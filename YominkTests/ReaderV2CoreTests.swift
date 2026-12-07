@@ -4,6 +4,187 @@ import UIKit
 @testable import Yomink
 
 final class ReaderV2CoreTests: XCTestCase {
+    func testPaginationMapPreservesOriginalOffsetsThroughFilteringAndTitleFormatting() throws {
+        let rawText = "广告广告\r\n\r\n  第一章  \r\n  中文🙂é 正文  \r\n\r\n  目标段落  \r\n"
+        let rule = TextFilterRule(id: UUID(), bookID: UUID(), source: "广告广告", replacement: nil, createdAt: Date())
+        let filtered = ReaderTextFilter.readingFilteredText(rules: [rule], to: rawText)
+        let map = ReaderTextFilter.paginationText(from: filtered, chapterTitle: "第一章")
+        XCTAssertEqual(map.displayText, "第一章\n中文🙂é 正文\n目标段落")
+        XCTAssertEqual(map.originalByteOffsetsByUTF16Index.count, map.displayText.utf16.count + 1)
+        XCTAssertEqual(map.originalByteOffsetsByUTF16Index, map.originalByteOffsetsByUTF16Index.sorted())
+        for word in ["中文", "🙂", "é", "目标段落"] {
+            let originalRange = try XCTUnwrap(rawText.range(of: word))
+            let displayRange = try XCTUnwrap(map.displayText.range(of: word))
+            let originalOffset = rawText[..<originalRange.lowerBound].utf8.count
+            let displayOffset = displayRange.lowerBound.utf16Offset(in: map.displayText)
+            XCTAssertEqual(map.originalByteOffset(atDisplayUTF16Index: displayOffset), originalOffset)
+            XCTAssertEqual(map.displayUTF16Index(containingOriginalByteOffset: originalOffset), displayOffset)
+        }
+    }
+
+    func testSearchAnchorFindsFilteredTextAfterRemovingLongPrefix() throws {
+        let prefix = String(repeating: "广告", count: 2000)
+        let bodyPrefix = String(repeating: "正文内容。", count: 200)
+        let rawText = prefix + bodyPrefix + "唯一目标🙂" + String(repeating: "结尾。", count: 200)
+        let rule = TextFilterRule(id: UUID(), bookID: UUID(), source: prefix, replacement: nil, createdAt: Date())
+        let filtered = ReaderTextFilter.readingFilteredText(rules: [rule], to: rawText)
+        let originalOffset = prefix.utf8.count + bodyPrefix.utf8.count
+        for size in [CGSize(width: 240, height: 260), CGSize(width: 300, height: 440)] {
+            let result = PaibanManager().divideText(
+                filtered.displayText, chapterTitle: "伪章节", chapterIndex: 0,
+                pageSize: size, sourceText: filtered
+            )
+            let map = try XCTUnwrap(result.positionMap)
+            let location = try XCTUnwrap(map.displayText.range(of: "唯一目标🙂"))
+                .lowerBound.utf16Offset(in: map.displayText)
+            XCTAssertEqual(result.pages.first?.sourceAttributedText.string, map.displayText)
+            let index = result.pageIndex(containingOriginalByteOffset: originalOffset)
+            XCTAssertTrue(NSLocationInRange(location, result.pages[index].displayRange))
+        }
+    }
+
+    func testRepaginationRestoresLastPageByOriginalAnchorInsteadOfOneHundredPercent() throws {
+        let fixture = makeBookFixture()
+        let rawText = String(repeating: "正文中的中文和 English 混排。\n", count: 240)
+        let oldResult = PaibanManager().divideText(
+            rawText, chapterTitle: "第一章", chapterIndex: 0, pageSize: CGSize(width: 280, height: 500)
+        )
+        let lastPage = try XCTUnwrap(oldResult.pages.last)
+        let oldMap = try XCTUnwrap(oldResult.positionMap)
+        let anchor = oldMap.originalByteOffset(atDisplayUTF16Index: lastPage.displayRange.location)
+        var chapter = fixture.chapters[0]
+        chapter.endOffset = rawText.utf8.count
+        let bridge = ReaderProgressBridge(book: fixture.book, chapters: [chapter])
+        let saved = try XCTUnwrap(bridge.readingProgress(from: ReaderPageModel(
+            chapterCount: 1, chapterIndex: 0, pageCount: oldResult.pageCount,
+            pageIndex: oldResult.pageCount - 1, chapterProgress: 1, usesPageIndex: true,
+            originalByteOffset: anchor
+        )))
+        XCTAssertEqual(saved.chapterOffset, Int64(anchor))
+        let record = bridge.record(from: saved)
+        XCTAssertEqual(record.originalByteOffset, anchor)
+        var largerLayout = ReaderLayout.notchedPhone
+        largerLayout.fontSize = 28
+        let newResult = PaibanManager(layout: largerLayout).divideText(
+            rawText, chapterTitle: "第一章", chapterIndex: 0, pageSize: CGSize(width: 200, height: 160)
+        )
+        let newMap = try XCTUnwrap(newResult.positionMap)
+        let location = newMap.displayUTF16Index(containingOriginalByteOffset: anchor)
+        let restoredIndex = newResult.pageIndex(for: record)
+        XCTAssertTrue(NSLocationInRange(location, newResult.pages[restoredIndex].displayRange))
+        XCTAssertLessThan(saved.globalProgress, 1)
+    }
+
+    func testPaginationMapMatchesRenderedTextIncludingEmptyAndSyntheticTitles() throws {
+        for (text, title) in [("", "第一章"), ("\n\t", ""), ("正文🙂", "伪章节"), ("第一 章\r\n正文", "第一章")] {
+            let result = PaibanManager().divideText(
+                text, chapterTitle: title, chapterIndex: 0, pageSize: CGSize(width: 200, height: 300)
+            )
+            let map = try XCTUnwrap(result.positionMap)
+            XCTAssertEqual(map.displayText, result.pages.first?.sourceAttributedText.string)
+            XCTAssertEqual(map.originalByteOffsetsByUTF16Index.count, map.displayText.utf16.count + 1)
+        }
+    }
+
+    func testPageSnapshotCannotOverrideAnchorEvenWhenPageCountMatches() {
+        let text = String(repeating: "a", count: 1000)
+        let source = NSAttributedString(string: text)
+        let result = ReaderDivisionResult(
+            pages: (0..<10).map { index in
+                let range = NSRange(location: index * 100, length: 100)
+                return ReaderDivisionPage(
+                    attributedText: source.attributedSubstring(from: range),
+                    displayRange: range, usedHeight: 100, sourceAttributedText: source
+                )
+            },
+            positionMap: ReaderTextFilter.identityFilteredText(for: text)
+        )
+        let record = ReaderRecord(
+            chapterIndex: 0, progress: 0.95, chapterTitle: "章节",
+            pageIndex: 9, pageCount: 10, usesPageIndex: true, originalByteOffset: 500
+        )
+        XCTAssertEqual(result.pageIndex(for: record), 5)
+        XCTAssertEqual(result.pageIndex(for: ReaderRecord(chapterIndex: 0, progress: 1, chapterTitle: "")), 9)
+    }
+
+    func testChapterCacheWindowStaysBoundedDuringLongReading() {
+        var cached: Set<Int> = []
+        for index in 0..<1000 {
+            cached.insert(index)
+            cached.formIntersection(ReaderPageCalculator.cachedChapterIndexes(around: index, chapterCount: 1000))
+            XCTAssertLessThanOrEqual(cached.count, 5)
+            XCTAssertTrue(cached.contains(index))
+        }
+        let retained = ReaderPageCalculator.cachedChapterIndexes(
+            around: 50, chapterCount: 100, visibleIndexes: [49, 50, 51, 52, 53, -1, 100]
+        )
+        XCTAssertEqual(retained, Set(47...55))
+        XCTAssertTrue(ReaderPageCalculator.cachedChapterIndexes(around: 0, chapterCount: 0).isEmpty)
+    }
+
+    @MainActor
+    func testScrollChapterEvictionPreservesVisibleRowPosition() {
+        let container = ReaderScrollContainer()
+        container.loadViewIfNeeded()
+        container.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let sections = (0..<8).map { index -> ReaderScrollSection in
+            let model = readerV2PageModel(pageIndex: 0, pageCount: 1, chapterIndex: index)
+            var section = readerV2ScrollSection(chapterIndex: index, model: model)
+            section.heights = [1200]
+            return section
+        }
+        container.reload(sections: sections, layout: .phone, theme: .standard)
+        container.view.layoutIfNeeded()
+        let oldRect = container.tableView.rectForRow(at: IndexPath(row: 0, section: 5))
+        container.tableView.setContentOffset(CGPoint(x: 0, y: oldRect.minY + 50), animated: false)
+        container.tableView.layoutIfNeeded()
+        let visible = container.visibleChapterIndexes
+        container.retainChapters(Set(3...7))
+        let newRect = container.tableView.rectForRow(at: IndexPath(row: 0, section: 2))
+        XCTAssertEqual(container.sections.map(\.chapterIndex), Array(3...7))
+        XCTAssertEqual(container.visibleChapterIndexes, visible)
+        XCTAssertEqual(container.tableView.contentOffset.y - newRect.minY, 50, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testBackgroundNotificationFlushesManualReadingProgress() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        let book = try await service.importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let chapters = try await repository.fetchChapters(bookID: book.id)
+        let firstChapter = try XCTUnwrap(chapters.first)
+        let controller = ReaderV2ViewController(
+            book: book, fileStore: fixture.fileStore, repository: repository,
+            onClose: {}, onStatusBarHiddenChange: { _ in }
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        var didOpen = false
+        for _ in 0..<200 {
+            if try await repository.fetchReadingHistory(limit: 1).isEmpty == false {
+                didOpen = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(didOpen)
+        let sentinel = max(firstChapter.byteLength - 1, 1)
+        try await repository.saveReadingProgress(ReadingProgress(
+            bookID: book.id, chapterID: firstChapter.id, chapterOffset: Int64(sentinel), globalProgress: 1
+        ))
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        var restoredOffset: Int64?
+        for _ in 0..<200 {
+            restoredOffset = try await repository.fetchReadingProgress(bookID: book.id)?.chapterOffset
+            if restoredOffset == 0 { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(restoredOffset, 0)
+    }
+
     func testPageIndexUsesProgressTimesPageCountAndClamps() {
         XCTAssertEqual(
             ReaderPageCalculator.pageIndex(

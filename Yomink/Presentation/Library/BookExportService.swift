@@ -25,6 +25,14 @@ enum BookExportService {
             withIntermediateDirectories: true
         )
 
+        var completed = false
+        defer {
+            // 任意一本复制失败时，回收本次导出的全部临时副本。
+            if !completed {
+                cleanupExportDirectory(exportDirectory)
+            }
+        }
+
         var usedFileNames: Set<String> = []
         let urls = try books.map { book in
             let contentURL = try fileStore.url(forRelativePath: book.sourcePath)
@@ -35,6 +43,7 @@ enum BookExportService {
             try FileManager.default.copyItem(at: contentURL, to: destinationURL)
             return destinationURL
         }
+        completed = true
         return ExportedFiles(urls: urls, directoryURL: exportDirectory)
     }
 

@@ -19,12 +19,14 @@ struct ReaderRecordBridge: Sendable {
         guard let index = chapters.firstIndex(where: { $0.id == chapterID }) else {
             return nil
         }
-        return record(
+        return ReaderRecord(
             chapterIndex: index,
             progress: Self.progress(
                 offset: offset,
                 byteLength: chapters[index].byteLength
-            )
+            ),
+            chapterTitle: chapters[index].title,
+            originalByteOffset: offset
         )
     }
 

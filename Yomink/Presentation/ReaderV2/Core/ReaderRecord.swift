@@ -23,6 +23,7 @@ struct ReaderRecord: Equatable, Sendable {
         }
     }
     var paginationSignature: String?
+    var originalByteOffset: Int?
 
     init(
         chapterIndex: Int,
@@ -32,7 +33,8 @@ struct ReaderRecord: Equatable, Sendable {
         pageIndex: Int? = nil,
         pageCount: Int? = nil,
         usesPageIndex: Bool = false,
-        paginationSignature: String? = nil
+        paginationSignature: String? = nil,
+        originalByteOffset: Int? = nil
     ) {
         self.chapterIndex = max(0, chapterIndex)
         self.progress = ReaderPageModel.clampedProgress(progress)
@@ -44,6 +46,7 @@ struct ReaderRecord: Equatable, Sendable {
             && self.pageIndex != nil
             && self.pageCount != nil
         self.paginationSignature = paginationSignature
+        self.originalByteOffset = originalByteOffset.map { max($0, 0) }
     }
 
     private mutating func normalizePageSnapshotUsage() {

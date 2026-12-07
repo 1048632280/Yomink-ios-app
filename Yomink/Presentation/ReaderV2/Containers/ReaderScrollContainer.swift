@@ -11,6 +11,8 @@ struct ReaderScrollSection {
     var sourceRanges: [NSRange] = []
     var sourceLengths: [Int] = []
     var bookTitle: String = ""
+    var positionMap: FilteredReaderText? = nil
+    var chapterByteLength: Int = 0
 }
 
 @MainActor
@@ -145,6 +147,42 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         }
     }
 
+    var visibleChapterIndexes: Set<Int> {
+        Set((tableView.indexPathsForVisibleRows ?? []).compactMap { indexPath in
+            sections.indices.contains(indexPath.section) ? sections[indexPath.section].chapterIndex : nil
+        })
+    }
+
+    func retainChapters(_ chapterIndexes: Set<Int>) {
+        let retained = sections.filter { chapterIndexes.contains($0.chapterIndex) }
+        guard retained.count != sections.count else {
+            return
+        }
+        // 删除屏幕上方的章节时，以同一行和行内偏移保持视觉位置。
+        let anchor = (tableView.indexPathsForVisibleRows ?? []).min {
+            $0.section == $1.section ? $0.row < $1.row : $0.section < $1.section
+        }
+        let anchorModel = anchor.flatMap { indexPath -> ReaderPageModel? in
+            guard sections.indices.contains(indexPath.section),
+                  sections[indexPath.section].pageModels.indices.contains(indexPath.row) else {
+                return nil
+            }
+            return sections[indexPath.section].pageModels[indexPath.row]
+        }
+        let anchorY = anchor.map { tableView.contentOffset.y - tableView.rectForRow(at: $0).minY } ?? 0
+        let wasProgrammatic = isProgrammaticScroll
+        isProgrammaticScroll = true
+        defer { isProgrammaticScroll = wasProgrammatic }
+        sections = retained
+        tableView.reloadData()
+        tableView.layoutIfNeeded()
+        if let anchorModel, let newIndexPath = indexPath(for: anchorModel) {
+            let offset = CGPoint(x: tableView.contentOffset.x, y: tableView.rectForRow(at: newIndexPath).minY + anchorY)
+            tableView.setContentOffset(clampedContentOffset(offset), animated: false)
+        }
+        updateCurrentWidgetContent()
+    }
+
     func display(
         pageModel: ReaderPageModel,
         pageController _: ReaderPageViewController,
@@ -167,8 +205,30 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
                 y: rowRect.minY - tableView.adjustedContentInset.top
             )
         )
-        tableView.setContentOffset(targetOffset, animated: animated)
-        if !animated {
+        // 先让目标行进入可见区域，再按原文字节锚点恢复到对应文本行。
+        tableView.setContentOffset(targetOffset, animated: false)
+        tableView.layoutIfNeeded()
+        var finalOffset = targetOffset
+        if let byteOffset = pageModel.originalByteOffset,
+           let map = sections[indexPath.section].positionMap,
+           sections[indexPath.section].sourceRanges.indices.contains(indexPath.row),
+           let cell = tableView.cellForRow(at: indexPath) as? ReaderScrollPageCell {
+            let range = sections[indexPath.section].sourceRanges[indexPath.row]
+            let location = map.displayUTF16Index(containingOriginalByteOffset: byteOffset)
+            let localIndex = min(max(location - range.location, 0), max(range.length - 1, 0))
+            cell.layoutIfNeeded()
+            if let textRect = cell.textView.textRects(for: NSRange(location: localIndex, length: 1)).first {
+                let tableRect = cell.textView.convert(textRect, to: tableView)
+                let anchoredOffset = CGPoint(
+                    x: targetOffset.x,
+                    y: tableRect.minY - tableView.adjustedContentInset.top
+                )
+                finalOffset = clampedContentOffset(anchoredOffset)
+            }
+        }
+        let animates = animated && abs(tableView.contentOffset.y - finalOffset.y) > 0.5
+        tableView.setContentOffset(finalOffset, animated: animates)
+        if !animates {
             isProgrammaticScroll = false
         }
     }
@@ -532,8 +592,10 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
             rowHeight: max(tableView.rectForRow(at: indexPath).height, 1),
             localY: localY
         )
+        let originalOffset = section.positionMap?.originalByteOffset(atDisplayUTF16Index: sourceLocation)
         let progress = ReaderPageModel.clampedProgress(
-            Double(sourceLocation) / Double(sourceLength)
+            originalOffset.map { Double($0) / Double(max(section.chapterByteLength, 1)) }
+                ?? Double(sourceLocation) / Double(sourceLength)
         )
         return ReaderPageModel(
             chapterCount: baseModel.chapterCount,
@@ -542,7 +604,8 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
             pageIndex: baseModel.pageIndex,
             chapterProgress: progress,
             usesPageIndex: false,
-            pageStatus: baseModel.pageStatus
+            pageStatus: baseModel.pageStatus,
+            originalByteOffset: originalOffset
         )
     }
 

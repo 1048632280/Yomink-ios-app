@@ -507,6 +507,26 @@ final class AppFileStoreDeletionStagingTests: XCTestCase {
 }
 
 final class BookExportServiceTests: XCTestCase {
+    func testFailedBatchExportRemovesPartiallyCopiedFiles() throws {
+        let rootURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("YominkTests-\(UUID().uuidString)", isDirectory: true)
+        let fileStore = try AppFileStore.preview(rootURL: rootURL)
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        let first = try makeBook(title: "正常", content: "正文", fileStore: fileStore)
+        let missing = try makeBook(title: "缺失", content: "正文", fileStore: fileStore)
+        try FileManager.default.removeItem(at: fileStore.contentURL(for: missing.id))
+        let independent = try BookExportService.exportURLs(for: [first], fileStore: fileStore)
+        defer { BookExportService.cleanupExportDirectory(independent.directoryURL) }
+        let temporaryURL = FileManager.default.temporaryDirectory
+        let before = Set(try FileManager.default.contentsOfDirectory(atPath: temporaryURL.path)
+            .filter { $0.hasPrefix("YominkExports-") })
+        XCTAssertThrowsError(try BookExportService.exportURLs(for: [first, missing], fileStore: fileStore))
+        let after = Set(try FileManager.default.contentsOfDirectory(atPath: temporaryURL.path)
+            .filter { $0.hasPrefix("YominkExports-") })
+        XCTAssertEqual(after, before)
+        XCTAssertEqual(try String(contentsOf: independent.urls[0], encoding: .utf8), "正文")
+    }
+
     func testExportURLsDeduplicatesFileNamesForSameTitle() throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("YominkTests-\(UUID().uuidString)", isDirectory: true)

@@ -25,6 +25,7 @@ struct ReaderDivisionResult: @unchecked Sendable {
     let requestedDoubleColumn: Bool
     let usesDoubleColumn: Bool
     let pageSize: CGSize
+    var positionMap: FilteredReaderText?
 
     var pageCount: Int {
         pages.count
@@ -38,12 +39,40 @@ struct ReaderDivisionResult: @unchecked Sendable {
         pages: [ReaderDivisionPage],
         requestedDoubleColumn: Bool = false,
         usesDoubleColumn: Bool = false,
-        pageSize: CGSize = .zero
+        pageSize: CGSize = .zero,
+        positionMap: FilteredReaderText? = nil
     ) {
         self.pages = pages
         self.requestedDoubleColumn = requestedDoubleColumn
         self.usesDoubleColumn = usesDoubleColumn
         self.pageSize = pageSize
+        self.positionMap = positionMap
+    }
+
+    func pageIndex(for record: ReaderRecord) -> Int {
+        if let offset = record.originalByteOffset {
+            return pageIndex(containingOriginalByteOffset: offset)
+        }
+        guard !pages.isEmpty else {
+            return 0
+        }
+        let length = pages.reduce(0) { max($0, $1.sourceAttributedText.length, NSMaxRange($1.displayRange)) }
+        let location = min(Int(Double(length) * ReaderPageModel.clampedProgress(record.progress)), max(length - 1, 0))
+        return pages.firstIndex { NSLocationInRange(location, $0.displayRange) }
+            ?? ReaderPageCalculator.pageIndex(
+                pageCount: pageCount, pageIndex: 0, progress: record.progress, usesPageIndex: false
+            )
+    }
+
+    func pageIndex(containingOriginalByteOffset offset: Int) -> Int {
+        guard let positionMap, !pages.isEmpty else {
+            return 0
+        }
+        let location = min(
+            positionMap.displayUTF16Index(containingOriginalByteOffset: offset),
+            max(positionMap.displayText.utf16.count - 1, 0)
+        )
+        return pages.firstIndex { NSLocationInRange(location, $0.displayRange) } ?? max(pages.count - 1, 0)
     }
 }
 
@@ -74,19 +103,26 @@ struct PaibanManager {
         chapterIndex _: Int,
         pageSize: CGSize,
         doubleColumn: Bool = false,
-        returnsHeights: Bool = false
+        returnsHeights: Bool = false,
+        sourceText: FilteredReaderText? = nil
     ) -> ReaderDivisionResult {
         let title = chapterTitle.trimmingUnicodeWhitespace()
-        let attributedText = attributedText(
-            text: normalizedBodyText(text),
+        let positionMap = ReaderTextFilter.paginationText(
+            from: sourceText ?? ReaderTextFilter.identityFilteredText(for: text),
             chapterTitle: title
         )
-        return paginate(
+        let attributedText = attributedText(
+            text: positionMap.displayText,
+            chapterTitle: title
+        )
+        var result = paginate(
             attributedText,
             pageSize: pageSize,
             requestedDoubleColumn: doubleColumn,
             returnsHeights: returnsHeights
         )
+        result.positionMap = positionMap
+        return result
     }
 
     func pageIndex(
@@ -182,24 +218,6 @@ struct PaibanManager {
         }
 
         return attributed
-    }
-
-    private func normalizedBodyText(_ text: String) -> String {
-        let trimmed = text.trimmingUnicodeWhitespace()
-        let body = trimmed.isEmpty
-            ? NSLocalizedString(
-                "reader.emptyChapter",
-                tableName: nil,
-                bundle: .main,
-                value: "当前章节没有可显示的内容。",
-                comment: ""
-            )
-            : trimmed
-        return body.replacingOccurrences(
-            of: #"\s*[\r\n]+\s*"#,
-            with: "\n",
-            options: .regularExpression
-        )
     }
 
     private func textAttributes(

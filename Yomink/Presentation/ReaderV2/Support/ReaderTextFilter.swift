@@ -135,6 +135,53 @@ enum ReaderTextFilter {
         return removingBlankLines(from: filtered)
     }
 
+    // 排版中的去空白、标题替换也必须保留原文位置映射。
+    static func paginationText(
+        from filtered: FilteredReaderText,
+        chapterTitle: String
+    ) -> FilteredReaderText {
+        let title = chapterTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        var body = filtered.trimmingWhitespace().normalizingLineBreaks()
+        if body.displayText.isEmpty {
+            let placeholder = NSLocalizedString(
+                "reader.emptyChapter",
+                tableName: nil,
+                bundle: .main,
+                value: "当前章节没有可显示的内容。",
+                comment: ""
+            )
+            body = FilteredReaderText(
+                displayText: placeholder,
+                originalByteOffsetsByUTF16Index: Array(
+                    repeating: body.originalByteOffset(atDisplayUTF16Index: 0),
+                    count: placeholder.utf16.count + 1
+                )
+            )
+        }
+        if !title.isEmpty {
+            let nsBody = body.displayText as NSString
+            let newline = nsBody.range(of: "\n")
+            let firstLineLength = newline.location == NSNotFound ? nsBody.length : newline.location
+            let firstLine = nsBody.substring(to: firstLineLength)
+            let normalizedFirstLine = firstLine.unicodeScalars.filter { !$0.properties.isWhitespace }
+            let normalizedTitle = title.unicodeScalars.filter { !$0.properties.isWhitespace }
+            if normalizedFirstLine.elementsEqual(normalizedTitle) {
+                let start = newline.location == NSNotFound ? nsBody.length : NSMaxRange(newline)
+                body = body.slicing(NSRange(location: start, length: nsBody.length - start))
+                    .trimmingWhitespace()
+            }
+        }
+        guard !title.isEmpty else {
+            return body
+        }
+        let prefix = title + (body.displayText.isEmpty ? "" : "\n")
+        return FilteredReaderText(
+            displayText: prefix + body.displayText,
+            originalByteOffsetsByUTF16Index: Array(repeating: 0, count: prefix.utf16.count)
+                + body.originalByteOffsetsByUTF16Index
+        )
+    }
+
     static func apply(
         rules: [TextFilterRule],
         to originalText: String
@@ -312,5 +359,53 @@ enum ReaderTextFilter {
         var text: String
         var originalByteOffset: Int
         var originalEndByteOffset: Int = 0
+    }
+}
+
+private extension FilteredReaderText {
+    func slicing(_ range: NSRange) -> FilteredReaderText {
+        FilteredReaderText(
+            displayText: (displayText as NSString).substring(with: range),
+            originalByteOffsetsByUTF16Index: Array(
+                originalByteOffsetsByUTF16Index[range.location...NSMaxRange(range)]
+            )
+        )
+    }
+
+    func trimmingWhitespace() -> FilteredReaderText {
+        var start = displayText.startIndex
+        var end = displayText.endIndex
+        while start < end, displayText[start].unicodeScalars.allSatisfy({ $0.properties.isWhitespace }) {
+            start = displayText.index(after: start)
+        }
+        while end > start {
+            let previous = displayText.index(before: end)
+            guard displayText[previous].unicodeScalars.allSatisfy({ $0.properties.isWhitespace }) else {
+                break
+            }
+            end = previous
+        }
+        return slicing(NSRange(start..<end, in: displayText))
+    }
+
+    func normalizingLineBreaks() -> FilteredReaderText {
+        guard let expression = try? NSRegularExpression(pattern: #"\s*[\r\n]+\s*"#) else {
+            return self
+        }
+        let nsText = displayText as NSString
+        let matches = expression.matches(in: displayText, range: NSRange(location: 0, length: nsText.length))
+        var parts: [String] = []
+        var offsets: [Int] = []
+        var cursor = 0
+        for match in matches {
+            parts.append(nsText.substring(with: NSRange(location: cursor, length: match.range.location - cursor)))
+            offsets.append(contentsOf: originalByteOffsetsByUTF16Index[cursor..<match.range.location])
+            parts.append("\n")
+            offsets.append(originalByteOffset(atDisplayUTF16Index: match.range.location))
+            cursor = NSMaxRange(match.range)
+        }
+        parts.append(nsText.substring(from: cursor))
+        offsets.append(contentsOf: originalByteOffsetsByUTF16Index[cursor...nsText.length])
+        return FilteredReaderText(displayText: parts.joined(), originalByteOffsetsByUTF16Index: offsets)
     }
 }

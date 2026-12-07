@@ -29,7 +29,8 @@ struct ReaderProgressBridge: Sendable {
             pageIndex: progress.pageIndex,
             pageCount: progress.pageCount,
             usesPageIndex: progress.usesPageIndex,
-            paginationSignature: progress.paginationSignature
+            paginationSignature: progress.paginationSignature,
+            originalByteOffset: Int(progress.chapterOffset)
         )
     }
 
@@ -54,7 +55,8 @@ struct ReaderProgressBridge: Sendable {
                 offset: chapterOffset,
                 byteLength: chapter.byteLength
             ),
-            chapterTitle: chapter.title
+            chapterTitle: chapter.title,
+            originalByteOffset: chapterOffset
         )
     }
 
@@ -70,7 +72,10 @@ struct ReaderProgressBridge: Sendable {
             progress: pageModel.chapterProgress,
             usesPageIndex: pageModel.usesPageIndex
         )
-        let offset = Self.offset(
+        // 新版页面始终使用原文锚点；旧页面模型保留兼容回退。
+        let offset = pageModel.originalByteOffset.map {
+            min(max($0, 0), max(chapter.byteLength - 1, 0))
+        } ?? Self.offset(
             progress: normalizedProgress,
             byteLength: chapter.byteLength
         )
