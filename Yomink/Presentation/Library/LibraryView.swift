@@ -43,7 +43,7 @@ struct LibraryView: View {
                     .offset(x: mainOffset(width: drawerWidth))
                     .animation(Self.drawerAnimation, value: isDrawerOpen)
             }
-            .background(Color(.systemGray6))
+            .background(LibraryPageStyle.background)
             .clipped()
         }
         .ignoresSafeArea(.all)
@@ -115,7 +115,7 @@ struct LibraryView: View {
     private var libraryNavigationView: some View {
         NavigationView {
             ZStack {
-                Color(.systemGray6)
+                LibraryPageStyle.background
                     .ignoresSafeArea()
 
                 contentView
@@ -700,7 +700,7 @@ struct LibraryView: View {
                     favoriteBookContextMenu(for: book)
                 }
                 .buttonStyle(.plain)
-                .listRowBackground(Color(.systemGray6))
+                .listRowBackground(LibraryPageStyle.background)
                 .listRowInsets(
                     EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
                 )
@@ -733,14 +733,14 @@ struct LibraryView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .listRowBackground(Color(.systemGray6))
+                .listRowBackground(LibraryPageStyle.background)
                 .listRowInsets(
                     EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
                 )
             }
         }
         .listStyle(.plain)
-        .background(Color(.systemGray6))
+        .background(LibraryPageStyle.background)
         .padding(.horizontal, -24)
         .padding(.vertical, -24)
     }
@@ -796,7 +796,7 @@ struct LibraryView: View {
             .padding(.vertical, 24)
         }
         .padding(-24)
-        .background(Color(.systemGray6))
+        .background(LibraryPageStyle.background)
     }
 
     private var selectionActionBar: some View {

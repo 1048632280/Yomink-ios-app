@@ -1,9 +1,84 @@
 import XCTest
 import CoreText
 import UIKit
+import SwiftUI
 @testable import Yomink
 
 final class ReaderV2CoreTests: XCTestCase {
+    @MainActor
+    func testNativeTextPromptValidatesInputAndUpdatesDraft() async throws {
+        var draft = ""
+        let prompt = LibraryTextPrompt(
+            titleKey: "tags.new", messageKey: "tags.name.message",
+            text: Binding(get: { draft }, set: { draft = $0 }), placeholder: "标签名",
+            confirmAction: {}, cancelAction: {}
+        )
+        let coordinator = LibraryTextPrompt.Coordinator(parent: prompt)
+        let controller = LibraryTextPrompt.Controller()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { controller.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
+        coordinator.present(from: controller)
+        let alert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        XCTAssertEqual(alert.preferredStyle, .alert)
+        let save = try XCTUnwrap(alert.actions.last)
+        XCTAssertFalse(save.isEnabled)
+        let field = try XCTUnwrap(alert.textFields?.first)
+        field.text = "   "
+        field.sendActions(for: .editingChanged)
+        XCTAssertFalse(save.isEnabled)
+        field.text = "新标签"
+        field.sendActions(for: .editingChanged)
+        XCTAssertTrue(save.isEnabled)
+        XCTAssertEqual(draft, "新标签")
+        coordinator.present(from: controller)
+        XCTAssertTrue(controller.presentedViewController === alert)
+    }
+
+    @MainActor
+    func testNativeScopeSheetUsesSystemDetentsAndUpdatesDismissal() throws {
+        var isPresented = true
+        let sheet = LibrarySelectionSheet(
+            isPresented: Binding(get: { isPresented }, set: { isPresented = $0 })
+        ) { Text("范围") }
+        let coordinator = LibrarySelectionSheet<Text>.Coordinator(parent: sheet)
+        let controller = LibraryTextPrompt.Controller()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { controller.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
+        coordinator.update(from: controller)
+        let presented = try XCTUnwrap(controller.presentedViewController)
+        let presentation = try XCTUnwrap(presented.sheetPresentationController)
+        XCTAssertEqual(presentation.detents.count, 2)
+        XCTAssertTrue(presentation.prefersGrabberVisible)
+        coordinator.presentationControllerDidDismiss(presentation)
+        XCTAssertFalse(isPresented)
+    }
+
+    @MainActor
+    func testTagCloudOverflowKeepsVisibleLabelsSeparated() {
+        let cloud = TagWordCloudUIKitView()
+        cloud.frame = CGRect(x: 0, y: 0, width: 240, height: 160)
+        let tags = (0..<200).map { index in
+            BookTagUsage(tag: BookTag(id: UUID(), name: "标签\(index)", createdAt: Date()), bookCount: index)
+        }
+        cloud.configure(tagUsages: tags, onSelect: { _ in })
+        cloud.layoutIfNeeded()
+        let labels = cloud.subviews.compactMap { $0 as? UILabel }
+        let visible = labels.filter { !$0.isHidden }
+        XCTAssertEqual(labels.count, tags.count)
+        XCTAssertGreaterThan(visible.count, 0)
+        XCTAssertLessThan(visible.count, tags.count)
+        for (index, label) in visible.enumerated() {
+            XCTAssertTrue(cloud.bounds.contains(label.frame))
+            for other in visible.dropFirst(index + 1) {
+                XCTAssertFalse(label.frame.intersects(other.frame))
+            }
+        }
+    }
+
     @MainActor
     func testInitialLibraryFailureCanRetrySettingsAndBooks() async throws {
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())

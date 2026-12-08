@@ -21,33 +21,24 @@ struct StorageManagementPage: View {
 
     var body: some View {
         ZStack {
-            Color(.systemGray6)
+            LibraryPageStyle.background
                 .ignoresSafeArea()
 
-            ScrollView {
-                VStack(spacing: 18) {
-                    if let snapshot {
+            if let snapshot {
+                StorageBookManagementCard(
+                    repository: repository, books: snapshot.books, groups: snapshot.groups,
+                    sort: $sort, filter: $filter, onOpenBook: onOpenBook,
+                    onExportBook: exportBook, onDeleteBook: deleteBook,
+                    summary: AnyView(VStack(spacing: 18) {
                         StorageUsageChartCard(snapshot: snapshot)
                         StorageDashboardCard(snapshot: snapshot)
-                        StorageBookManagementCard(
-                            repository: repository,
-                            books: snapshot.books,
-                            groups: snapshot.groups,
-                            sort: $sort,
-                            filter: $filter,
-                            onOpenBook: onOpenBook,
-                            onExportBook: exportBook,
-                            onDeleteBook: deleteBook
-                        )
-                    } else {
-                        StorageLoadingCard(isLoading: isLoading)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 20)
-            }
-            .refreshable {
-                await reloadStorage()
+                    })
+                )
+                .refreshable { await reloadStorage() }
+            } else {
+                StorageLoadingCard(isLoading: isLoading)
+                    .padding(.horizontal, LibraryPageStyle.horizontalInset)
+                    .padding(.vertical, LibraryPageStyle.topInset)
             }
         }
         .overlay {

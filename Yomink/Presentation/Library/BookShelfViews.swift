@@ -67,7 +67,7 @@ struct BookRowView: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 Text(displayTitle)
-                    .font(.system(size: 17, weight: .regular))
+                    .font(.body)
                     .foregroundColor(.primary)
                     .lineLimit(2)
                     .truncationMode(.tail)
@@ -81,7 +81,7 @@ struct BookRowView: View {
                         .frame(height: BookListStyle.progressHeight)
 
                     Text(progressText)
-                        .font(.system(size: 13))
+                        .font(.footnote)
                         .foregroundColor(BookCoverStyle.progressText)
                         .lineLimit(1)
                         .monospacedDigit()
@@ -90,7 +90,7 @@ struct BookRowView: View {
             .frame(maxWidth: .infinity, minHeight: BookListStyle.coverHeight, alignment: .topLeading)
             .padding(.top, BookListStyle.textTopOffset)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, LibraryPageStyle.horizontalInset)
         .padding(.vertical, BookListStyle.verticalPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
@@ -126,6 +126,7 @@ struct BookRowView: View {
 }
 
 struct BookGridItemView: View {
+    @ScaledMetric(relativeTo: .subheadline) private var titleFontSize: CGFloat = 14
     private let book: Book
     private let isSelecting: Bool
     private let isSelected: Bool
@@ -141,14 +142,14 @@ struct BookGridItemView: View {
             coverView
 
             Text(displayTitle)
-                .font(.system(size: 14))
+                .font(.system(size: titleFontSize))
                 .foregroundColor(.primary)
                 .lineLimit(2)
                 .truncationMode(.tail)
                 .fixedSize(horizontal: false, vertical: true)
 
             Text(progressText)
-                .font(.system(size: 12))
+                .font(.caption)
                 .foregroundColor(BookCoverStyle.progressText)
                 .lineLimit(1)
                 .truncationMode(.tail)

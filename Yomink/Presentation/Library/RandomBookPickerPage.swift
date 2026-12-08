@@ -19,7 +19,7 @@ struct RandomBookPickerPage: View {
     var body: some View {
         GeometryReader { proxy in
             ZStack(alignment: .bottom) {
-                Color(.systemGray6)
+                LibraryPageStyle.background
                     .ignoresSafeArea()
 
                 ScrollView(.vertical) {
@@ -32,7 +32,7 @@ struct RandomBookPickerPage: View {
                         Spacer(minLength: 8)
                         historySection
                     }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, LibraryPageStyle.horizontalInset)
                     .padding(.top, 12)
                     .padding(.bottom, max(proxy.safeAreaInsets.bottom, 8))
                     .frame(minHeight: max(proxy.size.height, 0), alignment: .top)
@@ -51,10 +51,11 @@ struct RandomBookPickerPage: View {
                 .hidden()
                 .frame(width: 0, height: 0)
 
-                if showsScopePanel {
-                    scopePanelOverlay(maxHeight: proxy.size.height)
-                }
             }
+        }
+        .background {
+            LibrarySelectionSheet(isPresented: $showsScopePanel) { scopePanelContent }
+                .frame(width: 0, height: 0)
         }
         .navigationBarBackButtonHidden(true)
         .background(InteractivePopGestureRestorer())
@@ -128,81 +129,44 @@ struct RandomBookPickerPage: View {
             }
         }
         .padding(12)
-        .background(Color(.secondarySystemGroupedBackground))
+        .background(LibraryPageStyle.surface)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
-    private func scopePanelOverlay(maxHeight: CGFloat) -> some View {
-        ZStack(alignment: .bottom) {
-            Color.black.opacity(0.22)
-                .ignoresSafeArea()
-                .onTapGesture {
-                    closeScopePanel()
+    private var scopePanelContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("randomPicker.scope.title").font(.headline).foregroundColor(.primary)
+                    Text(scopeSummaryText).font(.footnote).foregroundColor(.secondary).lineLimit(1)
                 }
-
-            VStack(alignment: .leading, spacing: 14) {
-                Capsule()
-                    .fill(Color(.systemGray3))
-                    .frame(width: 38, height: 5)
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 10)
-
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("randomPicker.scope.title")
-                            .font(.headline)
-                            .foregroundColor(.primary)
-
-                        Text(scopeSummaryText)
-                            .font(.footnote)
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                    }
-
-                    Spacer()
-
-                    Button("common.done") {
-                        closeScopePanel()
-                    }
+                Spacer()
+                Button("common.done") { closeScopePanel() }
                     .font(.subheadline.weight(.medium))
-                }
-                .padding(.horizontal, 16)
-
-                ScrollView {
-                    LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: 138), spacing: 10)],
-                        alignment: .leading,
-                        spacing: 10
-                    ) {
-                        ForEach(model.scopeOptions, id: \.storageKey) { scope in
-                            Button {
-                                model.toggleScope(scope)
-                            } label: {
-                                RandomPickerScopeChip(
-                                    title: model.title(for: scope),
-                                    count: model.bookCount(for: scope),
-                                    isSelected: model.selectedScopes.contains(scope)
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(model.isDrawing)
+            }
+            .padding(.horizontal, LibraryPageStyle.horizontalInset)
+            LibraryPlainList {
+                ForEach(model.scopeOptions, id: \.storageKey) { scope in
+                    Button { model.toggleScope(scope) } label: {
+                        HStack(spacing: 12) {
+                            Text(model.title(for: scope)).font(.body).foregroundColor(.primary)
+                            Spacer()
+                            Text(verbatim: "\(model.bookCount(for: scope))")
+                                .font(.subheadline.monospacedDigit()).foregroundColor(.secondary)
+                            Image(systemName: model.selectedScopes.contains(scope) ? "checkmark.circle.fill" : "circle")
+                                .foregroundColor(model.selectedScopes.contains(scope) ? .accentColor : Color(uiColor: .tertiaryLabel))
                         }
+                        .padding(.horizontal, LibraryPageStyle.horizontalInset)
+                        .frame(minHeight: LibraryPageStyle.rowHeight)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 18)
+                    .buttonStyle(.plain)
+                    .disabled(model.isDrawing)
+                    .libraryListRow()
                 }
             }
-            .frame(maxWidth: .infinity)
-            .frame(maxHeight: min(maxHeight * 0.58, 480), alignment: .top)
-            .background(Color(.secondarySystemGroupedBackground))
-            .clipShape(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-            )
-            .shadow(color: Color.black.opacity(0.18), radius: 18, x: 0, y: -6)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
-        .transition(.opacity)
-        .zIndex(10)
+        .padding(.top, 28)
+        .background(LibraryPageStyle.surface)
     }
 
     private var scopeSummaryText: String {
@@ -218,15 +182,11 @@ struct RandomBookPickerPage: View {
     }
 
     private func openScopePanel() {
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-            showsScopePanel = true
-        }
+        showsScopePanel = true
     }
 
     private func closeScopePanel() {
-        withAnimation(.easeInOut(duration: 0.18)) {
-            showsScopePanel = false
-        }
+        showsScopePanel = false
     }
 
     private var carouselSection: some View {
@@ -274,7 +234,7 @@ struct RandomBookPickerPage: View {
         }
         .frame(height: model.cardHeight + 34)
         .padding(.vertical, 18)
-        .background(Color(.secondarySystemGroupedBackground))
+        .background(LibraryPageStyle.surface)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
@@ -351,7 +311,7 @@ struct RandomBookPickerPage: View {
             }
         }
         .padding(12)
-        .background(Color(.secondarySystemGroupedBackground))
+        .background(LibraryPageStyle.surface)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 

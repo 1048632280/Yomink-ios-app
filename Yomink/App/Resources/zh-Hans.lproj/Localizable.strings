@@ -346,3 +346,5 @@
 "import.error.cannotReadFile" = "无法读取或复制这个文件。";
 "import.error.cannotWriteUTF8Content" = "无法写入 UTF-8 正文文件。";
 "import.error.emptyContent" = "文件内容为空，无法导入。";
+
+"tags.cloud.listHint" = "全部标签见下方列表";

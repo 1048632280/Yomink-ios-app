@@ -33,17 +33,13 @@ struct LibrarySettingsPage: View {
 
     var body: some View {
         ZStack {
-            Color(.systemGray6)
+            LibraryPageStyle.background
                 .ignoresSafeArea()
 
-            ScrollView {
-                VStack(spacing: 28) {
-                    settingsSection
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 28)
-            }
-            .background(Color(.systemGray6))
+            LibraryCardList(rowCount: 3) { settingsSection }
+                .padding(.horizontal, LibraryPageStyle.horizontalInset)
+                .padding(.top, LibraryPageStyle.topInset)
+
         }
         .navigationBarBackButtonHidden(true)
         .background(InteractivePopGestureRestorer())
@@ -65,7 +61,7 @@ struct LibrarySettingsPage: View {
     }
 
     private var settingsSection: some View {
-        VStack(spacing: 0) {
+        Group {
             NavigationLink {
                 SettingsSortOrderPage(selection: $settings.sortOrder)
             } label: {
@@ -75,8 +71,7 @@ struct LibrarySettingsPage: View {
                 )
             }
             .buttonStyle(.plain)
-
-            SettingsPageStyle.separator
+            .libraryListRow()
 
             NavigationLink {
                 SettingsViewModePage(selection: $settings.viewMode)
@@ -87,8 +82,7 @@ struct LibrarySettingsPage: View {
                 )
             }
             .buttonStyle(.plain)
-
-            SettingsPageStyle.separator
+            .libraryListRow()
 
             NavigationLink {
                 StorageManagementPage(
@@ -104,9 +98,9 @@ struct LibrarySettingsPage: View {
                 )
             }
             .buttonStyle(.plain)
+            .libraryListRow()
         }
-        .background(Color(.secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
     }
 
 }
@@ -117,7 +111,7 @@ private struct SettingsSortOrderPage: View {
 
     var body: some View {
         SettingsOptionListPage(title: "settings.sortOrder") {
-            ForEach(Array(LibrarySettings.SortOrder.allCases.enumerated()), id: \.element) { index, sortOrder in
+            ForEach(LibrarySettings.SortOrder.allCases, id: \.self) { sortOrder in
                 Button {
                     selection = sortOrder
                 } label: {
@@ -127,10 +121,8 @@ private struct SettingsSortOrderPage: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .libraryListRow()
 
-                if index < LibrarySettings.SortOrder.allCases.count - 1 {
-                    SettingsPageStyle.separator
-                }
             }
         }
     }
@@ -141,7 +133,7 @@ private struct SettingsViewModePage: View {
 
     var body: some View {
         SettingsOptionListPage(title: "settings.viewMode") {
-            ForEach(Array(LibrarySettings.ViewMode.allCases.enumerated()), id: \.element) { index, viewMode in
+            ForEach(LibrarySettings.ViewMode.allCases, id: \.self) { viewMode in
                 Button {
                     selection = viewMode
                 } label: {
@@ -151,10 +143,8 @@ private struct SettingsViewModePage: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .libraryListRow()
 
-                if index < LibrarySettings.ViewMode.allCases.count - 1 {
-                    SettingsPageStyle.separator
-                }
             }
         }
     }
@@ -174,18 +164,13 @@ private struct SettingsOptionListPage<Content: View>: View {
 
     var body: some View {
         ZStack {
-            Color(.systemGray6)
+            LibraryPageStyle.background
                 .ignoresSafeArea()
 
-            ScrollView {
-                VStack(spacing: 0) {
-                    content()
-                }
-                .background(Color(.secondarySystemGroupedBackground))
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .padding(.horizontal, 16)
-                .padding(.top, 28)
-            }
+            LibraryCardList(rowCount: 2) { content() }
+                .padding(.horizontal, LibraryPageStyle.horizontalInset)
+                .padding(.top, LibraryPageStyle.topInset)
+
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
@@ -210,13 +195,10 @@ private struct SettingsListRow: View {
                 .foregroundColor(.secondary)
                 .lineLimit(1)
 
-            Image(systemName: "chevron.right")
-                .font(.footnote.weight(.semibold))
-                .foregroundColor(Color(.tertiaryLabel))
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, LibraryPageStyle.horizontalInset)
         .frame(maxWidth: .infinity, minHeight: SettingsPageStyle.rowHeight, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground))
+        .background(LibraryPageStyle.surface)
         .contentShape(Rectangle())
     }
 }
@@ -239,9 +221,9 @@ private struct SettingsOptionRow: View {
                     .foregroundColor(.accentColor)
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, LibraryPageStyle.horizontalInset)
         .frame(maxWidth: .infinity, minHeight: SettingsPageStyle.rowHeight, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground))
+        .background(LibraryPageStyle.surface)
         .contentShape(Rectangle())
     }
 }

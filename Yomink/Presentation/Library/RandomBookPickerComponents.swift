@@ -42,7 +42,7 @@ struct RandomPickerStatsPage: View {
 
     var body: some View {
         ZStack {
-            Color(.systemGray6)
+            LibraryPageStyle.background
                 .ignoresSafeArea()
 
             if rankedBooks.isEmpty {
@@ -56,7 +56,7 @@ struct RandomPickerStatsPage: View {
                         podiumSection
                         leaderboardSection
                     }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, LibraryPageStyle.horizontalInset)
                     .padding(.top, 20)
                     .padding(.bottom, 32)
                 }
@@ -153,7 +153,7 @@ struct RandomPickerStatsPage: View {
             if let item {
                 ZStack {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(rank == 1 ? Color.accentColor.opacity(0.2) : Color(.secondarySystemGroupedBackground))
+                        .fill(rank == 1 ? Color.accentColor.opacity(0.2) : LibraryPageStyle.surface)
 
                     VStack(spacing: 3) {
                         Text(verbatim: "\(rank)")
@@ -192,7 +192,7 @@ struct RandomPickerStatsPage: View {
                     }
                 }
             }
-            .background(Color(.secondarySystemGroupedBackground))
+            .background(LibraryPageStyle.surface)
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
     }
@@ -268,45 +268,6 @@ private struct RandomPickerStatsRow: View {
     }
 }
 
-struct RandomPickerScopeChip: View {
-    let title: String
-    let count: Int
-    let isSelected: Bool
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundColor(isSelected ? .accentColor : Color(.systemGray3))
-
-            Text(verbatim: title)
-                .font(.subheadline.weight(.medium))
-                .foregroundColor(.primary)
-                .lineLimit(1)
-
-            Spacer(minLength: 4)
-
-            Text(
-                String(
-                    format: NSLocalizedString("randomPicker.scope.count", comment: ""),
-                    count
-                )
-            )
-            .font(.caption)
-            .foregroundColor(.secondary)
-            .lineLimit(1)
-        }
-        .padding(.horizontal, 10)
-        .frame(maxWidth: .infinity, minHeight: 38)
-        .background(isSelected ? Color.accentColor.opacity(0.12) : Color(.systemGray6))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(isSelected ? Color.accentColor.opacity(0.35) : Color.clear, lineWidth: 1)
-        }
-    }
-}
-
 struct RandomPickerBookCard: View {
     let book: Book
     let isHighlighted: Bool
@@ -342,7 +303,7 @@ struct RandomPickerBookCard: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Color(.secondarySystemGroupedBackground))
+        .background(LibraryPageStyle.surface)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 

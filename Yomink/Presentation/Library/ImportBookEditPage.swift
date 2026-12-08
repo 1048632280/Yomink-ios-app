@@ -45,14 +45,10 @@ struct ImportBookEditPage: View {
 
     var body: some View {
         ZStack {
-            Color(.systemGray6)
+            LibraryPageStyle.background
                 .ignoresSafeArea()
 
-            VStack(spacing: 0) {
-                metadataRows
-
-                Spacer(minLength: 0)
-            }
+            metadataRows
 
             if isImporting {
                 importingOverlay
@@ -120,7 +116,7 @@ struct ImportBookEditPage: View {
     }
 
     private var metadataRows: some View {
-        VStack(spacing: 0) {
+        LibraryPlainList {
             NavigationLink {
                 ImportMetadataFieldEditor(
                     title: "import.field.title",
@@ -133,8 +129,7 @@ struct ImportBookEditPage: View {
                 )
             }
             .buttonStyle(.plain)
-
-            SettingsPageStyle.separator
+            .libraryListRow()
 
             NavigationLink {
                 ImportMetadataFieldEditor(
@@ -148,8 +143,7 @@ struct ImportBookEditPage: View {
                 )
             }
             .buttonStyle(.plain)
-
-            SettingsPageStyle.separator
+            .libraryListRow()
 
             NavigationLink {
                 ImportMetadataFieldEditor(
@@ -163,8 +157,7 @@ struct ImportBookEditPage: View {
                 )
             }
             .buttonStyle(.plain)
-
-            SettingsPageStyle.separator
+            .libraryListRow()
 
             NavigationLink {
                 BookTagPickerPage(
@@ -178,8 +171,9 @@ struct ImportBookEditPage: View {
                 )
             }
             .buttonStyle(.plain)
+            .libraryListRow()
         }
-        .background(Color(.secondarySystemGroupedBackground))
+        .background(LibraryPageStyle.surface)
     }
 
     private var importingOverlay: some View {
@@ -281,13 +275,10 @@ private struct ImportMetadataRow: View {
                     .lineLimit(1)
             }
 
-            Image(systemName: "chevron.right")
-                .font(.body.weight(.semibold))
-                .foregroundColor(Color(.tertiaryLabel))
         }
-        .padding(.horizontal, 16)
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground))
+        .padding(.horizontal, LibraryPageStyle.horizontalInset)
+        .frame(maxWidth: .infinity, minHeight: LibraryPageStyle.rowHeight, alignment: .leading)
+        .background(LibraryPageStyle.surface)
         .contentShape(Rectangle())
     }
 
@@ -308,7 +299,7 @@ private struct ImportMetadataFieldEditor: View {
             .foregroundColor(.primary)
             .padding(.horizontal, 8)
             .padding(.top, 20)
-            .background(Color(.secondarySystemGroupedBackground))
+            .background(LibraryPageStyle.surface)
             .navigationBarBackButtonHidden(true)
             .background(InteractivePopGestureRestorer())
             .navigationBarTitleDisplayMode(.inline)

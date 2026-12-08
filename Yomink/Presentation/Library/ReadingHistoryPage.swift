@@ -10,13 +10,16 @@ struct ReadingHistoryPage: View {
 
     @State private var historyItems: [ReadingHistoryItem] = []
     @State private var errorMessage: String?
+    @State private var hasLoadedData = false
 
     var body: some View {
         ZStack {
-            Color(.systemGray6)
+            LibraryPageStyle.background
                 .ignoresSafeArea()
 
-            if historyItems.isEmpty {
+            if !hasLoadedData {
+                EmptyView()
+            } else if historyItems.isEmpty {
                 Text("history.empty.message")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
@@ -27,7 +30,7 @@ struct ReadingHistoryPage: View {
                     onOpenBook: onOpenBook,
                     onDelete: persistDeletedHistoryItem
                 )
-                .background(Color(.systemGray6))
+                .background(LibraryPageStyle.background)
             }
         }
         .navigationBarBackButtonHidden(true)
@@ -74,6 +77,7 @@ struct ReadingHistoryPage: View {
     private func reloadHistory() async {
         do {
             historyItems = try await repository.fetchReadingHistory(limit: 30)
+            hasLoadedData = true
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -120,7 +124,8 @@ private struct ReadingHistoryTableView: UIViewRepresentable {
         let tableView = UITableView(frame: .zero, style: .plain)
         tableView.backgroundColor = .systemGray6
         tableView.separatorStyle = .none
-        tableView.rowHeight = DedicatedPageStyle.compactRowHeight
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = LibraryPageStyle.rowHeight
         tableView.dataSource = context.coordinator
         tableView.delegate = context.coordinator
         tableView.register(
@@ -131,14 +136,17 @@ private struct ReadingHistoryTableView: UIViewRepresentable {
     }
 
     func updateUIView(_ tableView: UITableView, context: Context) {
+        let changed = context.coordinator.displayedItems != items
+        context.coordinator.displayedItems = items
         context.coordinator.items = $items
         context.coordinator.onOpenBook = onOpenBook
         context.coordinator.onDelete = onDelete
-        tableView.reloadData()
+        if changed { tableView.reloadData() }
     }
 
     final class Coordinator: NSObject, UITableViewDataSource, UITableViewDelegate {
         var items: Binding<[ReadingHistoryItem]>
+        var displayedItems: [ReadingHistoryItem]
         var onOpenBook: (Book) -> Void
         var onDelete: (ReadingHistoryItem, Int) -> Void
 
@@ -148,6 +156,7 @@ private struct ReadingHistoryTableView: UIViewRepresentable {
             onDelete: @escaping (ReadingHistoryItem, Int) -> Void
         ) {
             self.items = items
+            self.displayedItems = items.wrappedValue
             self.onOpenBook = onOpenBook
             self.onDelete = onDelete
         }
@@ -195,6 +204,7 @@ private struct ReadingHistoryTableView: UIViewRepresentable {
                 }
                 let item = self.items.wrappedValue[indexPath.row]
                 self.items.wrappedValue.remove(at: indexPath.row)
+                self.displayedItems = self.items.wrappedValue
                 tableView.deleteRows(at: [indexPath], with: .automatic)
                 self.onDelete(item, indexPath.row)
                 completion(true)
@@ -255,7 +265,9 @@ private final class ReadingHistoryCell: UITableViewCell {
 
         NSLayoutConstraint.activate([
             titleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-            titleLabel.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            titleLabel.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 13),
+            titleLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -13),
+            contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: LibraryPageStyle.rowHeight),
 
             dateLabel.leadingAnchor.constraint(greaterThanOrEqualTo: titleLabel.trailingAnchor, constant: 12),
             dateLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
@@ -274,4 +286,3 @@ private final class ReadingHistoryCell: UITableViewCell {
         return formatter
     }()
 }
-

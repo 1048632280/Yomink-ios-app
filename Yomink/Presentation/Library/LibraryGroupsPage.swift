@@ -15,79 +15,47 @@ struct LibraryGroupsPage: View {
     @State private var groupPendingDeletion: BookGroup?
     @State private var nameDraft = ""
     @State private var errorMessage: String?
-    @State private var pressedGroupID: UUID?
-    @State private var draggedGroupID: UUID?
-    @State private var reorderStartIndex: Int?
-    @State private var dragTranslation: CGSize = .zero
+    @State private var groupCounts: [UUID: Int] = [:]
+    @State private var ungroupedCount = 0
+    @State private var orderSaveTask: Task<Void, Never>?
 
     var body: some View {
         ZStack {
-            Color(.systemGray6)
+            LibraryPageStyle.background
                 .ignoresSafeArea()
 
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    DedicatedGroupListRow(
-                        title: groupTitle(
-                            name: NSLocalizedString("sidebar.ungrouped", comment: ""),
-                            count: books.filter { $0.groupID == nil }.count
-                        )
-                    )
-
-                    ForEach(groups) { group in
-                        DedicatedGroupListRow(
-                            title: groupTitle(
-                                name: group.name,
-                                count: books.filter { $0.groupID == group.id }.count
-                            ),
-                            showsDeleteControl: isEditing,
-                            showsReorderControl: isEditing,
-                            isPressed: pressedGroupID == group.id,
-                            isDragging: draggedGroupID == group.id,
-                            dragOffset: dragOffset(for: group),
-                            deleteAction: {
-                                groupPendingDeletion = group
-                            },
-                            reorderDragChanged: { translation in
-                                reorderGroup(group, translation: translation)
-                            },
-                            reorderDragEnded: {
-                                finishReordering()
-                            }
-                        )
-                        .overlay {
-                            if !isEditing {
-                                NonBlockingLongPressRecognizer(
-                                    isEnabled: true,
-                                    onBegan: {
-                                        pressedGroupID = group.id
-                                    },
-                                    onEnded: {
-                                        pressedGroupID = nil
-                                    },
-                                    onRecognized: {
-                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                                            pressedGroupID = nil
-                                            beginRename(group)
-                                        }
-                                    }
-                                )
-                            }
-                        }
-                    }
+            LibraryPlainList {
+                Text(groupTitle(name: NSLocalizedString("sidebar.ungrouped", comment: ""), count: ungroupedCount))
+                    .font(.body)
+                    .foregroundColor(.primary)
+                    .padding(.horizontal, LibraryPageStyle.horizontalInset)
+                    .frame(maxWidth: .infinity, minHeight: LibraryPageStyle.rowHeight, alignment: .leading)
+                    .libraryListRow()
+                ForEach(groups) { group in
+                    Text(groupTitle(name: group.name, count: groupCounts[group.id, default: 0]))
+                        .font(.body)
+                        .foregroundColor(.primary)
+                        .padding(.horizontal, LibraryPageStyle.horizontalInset)
+                        .frame(maxWidth: .infinity, minHeight: LibraryPageStyle.rowHeight, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .onLongPressGesture { if !isEditing { beginRename(group) } }
+                        .contextMenu { Button("groups.rename") { beginRename(group) } }
+                        .libraryListRow()
                 }
-                .frame(maxWidth: .infinity)
+                .onDelete { offsets in
+                    if let index = offsets.first { groupPendingDeletion = groups[index] }
+                }
+                .onMove { offsets, destination in
+                    groups.move(fromOffsets: offsets, toOffset: destination)
+                    persistGroupOrder()
+                }
             }
-            .background(Color(.systemGray6))
-            .animation(.easeInOut(duration: 0.18), value: isEditing)
+            .environment(\.editMode, .constant(isEditing ? .active : .inactive))
 
             if groupNameEditor != nil {
                 groupNameOverlay
             }
 
-            if groupPendingDeletion != nil {
-                deleteConfirmationOverlay
-            }
         }
         .navigationBarBackButtonHidden(true)
         .background(InteractivePopGestureRestorer())
@@ -108,13 +76,19 @@ struct LibraryGroupsPage: View {
                 Button(editButtonTitle) {
                     withAnimation(.easeInOut(duration: 0.18)) {
                         isEditing.toggle()
-                        pressedGroupID = nil
                     }
                 }
             }
         }
         .task {
             await reloadGroups()
+        }
+        .alert(item: $groupPendingDeletion) { group in
+            Alert(
+                title: Text("groups.delete.title"), message: Text("groups.delete.message"),
+                primaryButton: .destructive(Text("library.delete")) { deleteGroup(group) },
+                secondaryButton: .cancel()
+            )
         }
         .alert(
             "groups.error.title",
@@ -135,7 +109,7 @@ struct LibraryGroupsPage: View {
         }
     }
 
-    private var editTitle: LocalizedStringKey {
+    private var editTitle: String {
         groupNameEditor?.title ?? "groups.new"
     }
 
@@ -144,29 +118,12 @@ struct LibraryGroupsPage: View {
     }
 
     private var groupNameOverlay: some View {
-        DedicatedPromptOverlay(
-            title: editTitle,
-            message: "groups.name.message",
-            text: $nameDraft,
+        LibraryTextPrompt(
+            titleKey: editTitle, messageKey: "groups.name.message", text: $nameDraft,
             placeholder: NSLocalizedString("groups.name.placeholder", comment: ""),
-            confirmTitle: "common.save",
-            confirmRole: nil,
-            confirmAction: saveGroup,
-            cancelAction: cancelEditing
+            confirmAction: saveGroup, cancelAction: cancelEditing
         )
-    }
-
-    private var deleteConfirmationOverlay: some View {
-        DedicatedConfirmationOverlay(
-            title: "groups.delete.title",
-            message: "groups.delete.message",
-            confirmTitle: "library.delete",
-            confirmRole: .destructive,
-            confirmAction: deletePendingGroup,
-            cancelAction: {
-                groupPendingDeletion = nil
-            }
-        )
+        .frame(width: 0, height: 0)
     }
 
     @MainActor
@@ -174,6 +131,8 @@ struct LibraryGroupsPage: View {
         do {
             groups = try await repository.fetchGroups()
             books = try await repository.fetchBooks(scope: .all, sortOrder: .lastReadAt)
+            groupCounts = Dictionary(grouping: books.compactMap(\.groupID), by: { $0 }).mapValues(\.count)
+            ungroupedCount = books.filter { $0.groupID == nil }.count
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -214,11 +173,7 @@ struct LibraryGroupsPage: View {
         }
     }
 
-    private func deletePendingGroup() {
-        guard let group = groupPendingDeletion else {
-            return
-        }
-
+    private func deleteGroup(_ group: BookGroup) {
         Task {
             do {
                 try await repository.deleteGroup(id: group.id)
@@ -233,70 +188,17 @@ struct LibraryGroupsPage: View {
 
     private func persistGroupOrder() {
         let ids = groups.map(\.id)
-
-        Task {
+        let previousSave = orderSaveTask
+        orderSaveTask = Task {
+            await previousSave?.value
             do {
                 try await repository.reorderGroups(ids: ids)
-                await reloadGroups()
                 onGroupsChanged(nil)
             } catch {
                 errorMessage = error.localizedDescription
+                await reloadGroups()
             }
         }
-    }
-
-    private func reorderGroup(_ group: BookGroup, translation: CGSize) {
-        dragTranslation = translation
-
-        if draggedGroupID != group.id {
-            draggedGroupID = group.id
-            reorderStartIndex = groups.firstIndex(of: group)
-        }
-
-        guard let startIndex = reorderStartIndex,
-              let currentIndex = groups.firstIndex(where: { $0.id == group.id })
-        else {
-            return
-        }
-
-        let offset = Int((translation.height / DedicatedPageStyle.rowHeight).rounded())
-        let targetIndex = min(max(startIndex + offset, 0), max(groups.count - 1, 0))
-
-        guard targetIndex != currentIndex else {
-            return
-        }
-
-        withAnimation(DedicatedPageStyle.reorderAnimation) {
-            groups.move(
-                fromOffsets: IndexSet(integer: currentIndex),
-                toOffset: targetIndex > currentIndex ? targetIndex + 1 : targetIndex
-            )
-        }
-    }
-
-    private func finishReordering() {
-        guard draggedGroupID != nil else {
-            return
-        }
-
-        withAnimation(DedicatedPageStyle.reorderAnimation) {
-            draggedGroupID = nil
-            reorderStartIndex = nil
-            dragTranslation = .zero
-        }
-        persistGroupOrder()
-    }
-
-    private func dragOffset(for group: BookGroup) -> CGSize {
-        guard draggedGroupID == group.id,
-              let startIndex = reorderStartIndex,
-              let currentIndex = groups.firstIndex(where: { $0.id == group.id })
-        else {
-            return .zero
-        }
-
-        let settledOffset = CGFloat(currentIndex - startIndex) * DedicatedPageStyle.rowHeight
-        return CGSize(width: 0, height: dragTranslation.height - settledOffset)
     }
 
     private func groupTitle(name: String, count: Int) -> String {
@@ -312,7 +214,7 @@ private enum GroupNameEditor {
     case new
     case rename(BookGroup)
 
-    var title: LocalizedStringKey {
+    var title: String {
         switch self {
         case .new:
             return "groups.new"

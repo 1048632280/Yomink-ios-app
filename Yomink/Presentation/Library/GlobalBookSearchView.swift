@@ -189,13 +189,13 @@ struct GlobalBookSearchView: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .listRowBackground(Color(.secondarySystemGroupedBackground))
+                .listRowBackground(LibraryPageStyle.surface)
                 .listRowInsets(
                     EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
                 )
             }
             .listStyle(.plain)
-            .background(Color(.secondarySystemGroupedBackground))
+            .background(LibraryPageStyle.surface)
             .padding(.horizontal, -16)
         }
     }

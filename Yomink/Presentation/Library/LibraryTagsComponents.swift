@@ -5,15 +5,11 @@ import UIKit
 struct LibraryTagListRow: View {
     let usage: BookTagUsage
     let countText: String
-    let isEditing: Bool
-    let deleteAction: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
-            deleteSlot
-
             Text(verbatim: usage.tag.name)
-                .font(.body.weight(.medium))
+                .font(.body)
                 .foregroundColor(.primary)
                 .lineLimit(1)
 
@@ -27,36 +23,16 @@ struct LibraryTagListRow: View {
                 .frame(minWidth: 44, alignment: .trailing)
 
             ZStack {
-                if !isEditing {
-                    Image(systemName: "chevron.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundColor(Color(.tertiaryLabel))
-                }
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(Color(.tertiaryLabel))
             }
             .frame(width: 14)
         }
-        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: LibraryPageStyle.rowHeight, alignment: .leading)
         .contentShape(Rectangle())
     }
 
-    private var deleteSlot: some View {
-        ZStack {
-            if isEditing {
-                Button(role: .destructive) {
-                    deleteAction()
-                } label: {
-                    Image(systemName: "minus.circle.fill")
-                        .font(.title3)
-                        .foregroundColor(.red)
-                        .frame(width: 28, height: 44)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text("tags.delete.action"))
-            }
-        }
-        .frame(width: isEditing ? 30 : 0)
-        .clipped()
-    }
 }
 
 struct TaggedBooksPage: View {
@@ -69,13 +45,16 @@ struct TaggedBooksPage: View {
 
     @State private var books: [Book] = []
     @State private var errorMessage: String?
+    @State private var hasLoadedData = false
 
     var body: some View {
         ZStack {
-            Color(.systemGray6)
+            LibraryPageStyle.background
                 .ignoresSafeArea()
 
-            if books.isEmpty {
+            if !hasLoadedData {
+                EmptyView()
+            } else if books.isEmpty {
                 Text("tags.books.empty")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
@@ -92,13 +71,13 @@ struct TaggedBooksPage: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .listRowBackground(Color(.systemGray6))
+                    .listRowBackground(LibraryPageStyle.background)
                     .listRowInsets(
                         EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
                     )
                 }
                 .listStyle(.plain)
-                .background(Color(.systemGray6))
+                .background(LibraryPageStyle.background)
             }
         }
         .navigationBarBackButtonHidden(true)
@@ -141,6 +120,7 @@ struct TaggedBooksPage: View {
                 scope: .tag(tag.id),
                 sortOrder: sortOrder
             )
+            hasLoadedData = true
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -266,15 +246,17 @@ final class TagWordCloudUIKitView: UIView {
             if placedFrames.isEmpty {
                 frame = clampedFrame(centeredAt: center, size: size, in: cloudBounds)
             } else {
-                frame = placementFrame(
-                    for: label,
-                    size: size,
-                    center: center,
-                    in: cloudBounds,
-                    avoiding: placedFrames
-                )
+                guard let placement = placementFrame(
+                    for: label, size: size, center: center, in: cloudBounds, avoiding: placedFrames
+                ) else {
+                    label.isHidden = true
+                    label.frame = .zero
+                    continue
+                }
+                frame = placement
             }
 
+            label.isHidden = false
             label.frame = frame.integral
             let collisionFrame = frame.insetBy(dx: -4, dy: -2)
             placedFrames.append(collisionFrame)
@@ -290,7 +272,7 @@ final class TagWordCloudUIKitView: UIView {
         center: CGPoint,
         in bounds: CGRect,
         avoiding placedFrames: [CGRect]
-    ) -> CGRect {
+    ) -> CGRect? {
         let seed = TagWordCloudPalette.stableHash(for: label.usage?.tag.id ?? UUID())
         let candidates = edgeCandidates(
             size: size,
@@ -439,7 +421,7 @@ final class TagWordCloudUIKitView: UIView {
         size: CGSize,
         in bounds: CGRect,
         avoiding placedFrames: [CGRect]
-    ) -> CGRect {
+    ) -> CGRect? {
         let stepX = max(size.width + 4, 14)
         let stepY = max(size.height + 2, 12)
         var y = bounds.minY
@@ -456,11 +438,7 @@ final class TagWordCloudUIKitView: UIView {
             y += stepY
         }
 
-        return clampedFrame(
-            centeredAt: CGPoint(x: bounds.midX, y: bounds.midY),
-            size: size,
-            in: bounds
-        )
+        return nil
     }
 
     private func jitter(

@@ -36,7 +36,7 @@ struct StorageUsageChartCard: View {
                 }
             }
         }
-        .storageCardStyle()
+        .libraryCardStyle()
     }
 }
 
@@ -133,7 +133,7 @@ struct StorageDashboardCard: View {
                 )
             }
         }
-        .storageCardStyle()
+        .libraryCardStyle()
     }
 }
 
@@ -155,7 +155,7 @@ private struct StorageMetricTile: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, minHeight: 78, alignment: .leading)
-        .background(Color(.systemGray6))
+        .background(LibraryPageStyle.background)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
@@ -170,6 +170,8 @@ struct StorageBookManagementCard: View {
     let onExportBook: (Book) -> Void
     let onDeleteBook: (Book) -> Void
 
+    let summary: AnyView
+
     private var visibleBooks: [StorageBookUsage] {
         let now = Date()
         return books
@@ -179,51 +181,41 @@ struct StorageBookManagementCard: View {
 
     var body: some View {
         let visibleBooks = self.visibleBooks
-        VStack(alignment: .leading, spacing: 12) {
-            Text("storage.books.title")
-                .font(.headline)
-                .foregroundColor(.primary)
-
-            HStack(spacing: 10) {
-                StorageSortMenu(sort: $sort)
-                StorageFilterMenu(
-                    filter: $filter,
-                    groups: groups
-                )
+        LibraryPlainList {
+            summary
+                .listRowInsets(EdgeInsets(top: 20, leading: 16, bottom: 18, trailing: 16))
+                .listRowBackground(LibraryPageStyle.background)
+                .listRowSeparator(.hidden)
+            VStack(alignment: .leading, spacing: 12) {
+                Text("storage.books.title").font(.headline).foregroundColor(.primary)
+                HStack(spacing: 10) {
+                    StorageSortMenu(sort: $sort)
+                    StorageFilterMenu(filter: $filter, groups: groups)
+                }
             }
-
+            .libraryCardStyle()
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+            .listRowBackground(LibraryPageStyle.background)
+            .listRowSeparator(.hidden)
             if visibleBooks.isEmpty {
                 Text("storage.books.empty")
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 86, alignment: .center)
+                    .font(.subheadline).foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 86)
+                    .libraryListRow()
             } else {
-                LazyVStack(spacing: 0) {
-                    ForEach(Array(visibleBooks.enumerated()), id: \.element.id) { index, book in
-                        NavigationLink {
-                            StorageBookDetailPage(
-                                repository: repository,
-                                bookUsage: book,
-                                groups: groups,
-                                onOpenBook: onOpenBook,
-                                onExportBook: onExportBook,
-                                onDeleteBook: onDeleteBook
-                            )
-                        } label: {
-                            StorageBookUsageRow(book: book)
-                        }
-                        .buttonStyle(.plain)
-
-                        if index < visibleBooks.count - 1 {
-                            SettingsPageStyle.separator
-                        }
+                ForEach(visibleBooks) { book in
+                    NavigationLink {
+                        StorageBookDetailPage(
+                            repository: repository, bookUsage: book, groups: groups,
+                            onOpenBook: onOpenBook, onExportBook: onExportBook, onDeleteBook: onDeleteBook
+                        )
+                    } label: {
+                        StorageBookUsageRow(book: book)
                     }
+                    .libraryListRow()
                 }
-                .background(Color(.secondarySystemGroupedBackground))
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
         }
-        .storageCardStyle()
     }
 }
 
@@ -375,8 +367,8 @@ private struct StorageSelectorLabel: View {
                 .foregroundColor(Color(.tertiaryLabel))
         }
         .padding(.horizontal, 10)
-        .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
-        .background(Color(.systemGray6))
+        .frame(maxWidth: .infinity, minHeight: LibraryPageStyle.rowHeight, alignment: .leading)
+        .background(LibraryPageStyle.background)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
@@ -398,13 +390,10 @@ private struct StorageBookUsageRow: View {
                 .foregroundColor(.secondary)
                 .lineLimit(1)
 
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundColor(Color(.tertiaryLabel))
         }
         .padding(.horizontal, 14)
-        .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground))
+        .frame(maxWidth: .infinity, minHeight: LibraryPageStyle.rowHeight, alignment: .leading)
+        .background(LibraryPageStyle.surface)
     }
 
     private var displayTitle: String {
@@ -429,7 +418,7 @@ private struct StorageBookDetailPage: View {
 
     var body: some View {
         ZStack {
-            Color(.systemGray6)
+            LibraryPageStyle.background
                 .ignoresSafeArea()
 
             ScrollView {
@@ -437,8 +426,8 @@ private struct StorageBookDetailPage: View {
                     detailCard
                     actionCard
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 20)
+                .padding(.horizontal, LibraryPageStyle.horizontalInset)
+                .padding(.vertical, LibraryPageStyle.topInset)
             }
         }
         .navigationBarBackButtonHidden(true)
@@ -527,7 +516,7 @@ private struct StorageBookDetailPage: View {
 
             StorageBookTagsDisplayRow(tags: tags)
         }
-        .storageCardStyle()
+        .libraryCardStyle()
     }
 
     private var actionCard: some View {
@@ -569,7 +558,7 @@ private struct StorageBookDetailPage: View {
             }
             .buttonStyle(.plain)
         }
-        .background(Color(.secondarySystemGroupedBackground))
+        .background(LibraryPageStyle.surface)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
@@ -668,8 +657,8 @@ private struct StorageBookActionRow: View {
             Spacer()
         }
         .padding(.horizontal, 14)
-        .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground))
+        .frame(maxWidth: .infinity, minHeight: LibraryPageStyle.rowHeight, alignment: .leading)
+        .background(LibraryPageStyle.surface)
         .contentShape(Rectangle())
     }
 }
@@ -687,6 +676,6 @@ struct StorageLoadingCard: View {
             }
         }
         .frame(maxWidth: .infinity, minHeight: 180)
-        .storageCardStyle()
+        .libraryCardStyle()
     }
 }

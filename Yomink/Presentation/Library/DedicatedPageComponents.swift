@@ -2,15 +2,62 @@ import Foundation
 import SwiftUI
 import UIKit
 
+enum LibraryPageStyle {
+    static let background = Color(uiColor: .systemGray6)
+    static let surface = Color(uiColor: .secondarySystemGroupedBackground)
+    static let horizontalInset: CGFloat = 16
+    static let topInset: CGFloat = 20
+    static let cardInset: CGFloat = 14
+    static let cardRadius: CGFloat = 8
+    static let rowHeight: CGFloat = 50
+    static let rowSpacing: CGFloat = 12
+}
+
 extension View {
-    func storageCardStyle() -> some View {
-        padding(14)
+    func libraryCardStyle() -> some View {
+        padding(LibraryPageStyle.cardInset)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(.secondarySystemGroupedBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(LibraryPageStyle.surface)
+            .clipShape(RoundedRectangle(cornerRadius: LibraryPageStyle.cardRadius, style: .continuous))
+    }
+
+    func libraryListRow() -> some View {
+        listRowInsets(EdgeInsets())
+            .listRowBackground(LibraryPageStyle.surface)
+            .listRowSeparatorTint(Color(uiColor: .separator))
     }
 }
 
+/// 原生列表负责复用和滚动，内容行沿用现有的封面、文字和留白。
+struct LibraryPlainList<Content: View>: View {
+    @ScaledMetric(relativeTo: .body) private var rowHeight = LibraryPageStyle.rowHeight
+    private let content: Content
+    init(@ViewBuilder content: () -> Content) { self.content = content() }
+    var body: some View {
+        List { content }
+            .listStyle(.plain)
+            .environment(\.defaultMinListRowHeight, rowHeight)
+            .background(LibraryPageStyle.background)
+    }
+}
+
+/// 短卡片按内容收缩，长卡片仍由系统列表滚动，避免空白行面板铺满屏幕。
+struct LibraryCardList<Content: View>: View {
+    let rowCount: Int
+    @ScaledMetric(relativeTo: .body) private var rowHeight = LibraryPageStyle.rowHeight
+    private let content: Content
+    init(rowCount: Int, @ViewBuilder content: () -> Content) {
+        self.rowCount = rowCount
+        self.content = content()
+    }
+    var body: some View {
+        GeometryReader { proxy in
+            LibraryPlainList { content }
+                .frame(height: min(CGFloat(max(rowCount, 1)) * rowHeight, max(proxy.size.height, 0)))
+                .clipShape(RoundedRectangle(cornerRadius: LibraryPageStyle.cardRadius, style: .continuous))
+        }
+    }
+}
 
 struct BackTextButton: View {
     let action: () -> Void
@@ -27,139 +74,126 @@ struct BackTextButton: View {
     }
 }
 
-struct DedicatedPromptOverlay: View {
-    let title: LocalizedStringKey
-    let message: LocalizedStringKey
+struct LibraryTextPrompt: UIViewControllerRepresentable {
+    let titleKey: String
+    let messageKey: String
     @Binding var text: String
     let placeholder: String
-    let confirmTitle: LocalizedStringKey
-    let confirmRole: ButtonRole?
     let confirmAction: () -> Void
     let cancelAction: () -> Void
 
-    @FocusState private var isFocused: Bool
-
-    var body: some View {
-        DedicatedModalBackdrop {
-            VStack(spacing: 16) {
-                VStack(spacing: 6) {
-                    Text(title)
-                        .font(.headline)
-                        .foregroundColor(.primary)
-
-                    Text(message)
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
-                }
-
-                TextField(placeholder, text: $text)
-                    .textInputAutocapitalization(.never)
-                    .disableAutocorrection(true)
-                    .focused($isFocused)
-                    .padding(.horizontal, 12)
-                    .frame(height: 40)
-                    .background(Color(.systemGray6))
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                HStack(spacing: 0) {
-                    Button("common.cancel", role: .cancel, action: cancelAction)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-
-                    Rectangle()
-                        .fill(Color(.systemGray4))
-                        .frame(width: 0.5, height: 44)
-
-                    Button(confirmTitle, role: confirmRole, action: confirmAction)
-                        .font(.body.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                .overlay(alignment: .top) {
-                    Rectangle()
-                        .fill(Color(.systemGray4))
-                        .frame(height: 0.5)
-                }
-                .padding(.horizontal, -18)
-                .padding(.bottom, -14)
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 18)
-            .padding(.bottom, 14)
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        controller.onAppear = { [weak coordinator = context.coordinator, weak controller] in
+            if let controller { coordinator?.present(from: controller) }
         }
-        .onAppear {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                isFocused = true
+        return controller
+    }
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        context.coordinator.parent = self
+        if controller.viewIfLoaded?.window != nil { context.coordinator.present(from: controller) }
+    }
+    static func dismantleUIViewController(_ controller: Controller, coordinator: Coordinator) {
+        controller.presentedViewController?.dismiss(animated: false)
+    }
+
+    final class Controller: UIViewController {
+        var onAppear: (() -> Void)?
+        override func viewDidLoad() { super.viewDidLoad(); view.backgroundColor = .clear }
+        override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); onAppear?() }
+    }
+    final class Coordinator: NSObject {
+        var parent: LibraryTextPrompt
+        private var didPresent = false
+        private weak var confirmButton: UIAlertAction?
+        init(parent: LibraryTextPrompt) { self.parent = parent }
+        func present(from controller: UIViewController) {
+            guard !didPresent, controller.presentedViewController == nil else { return }
+            didPresent = true
+            let alert = UIAlertController(
+                title: NSLocalizedString(parent.titleKey, comment: ""),
+                message: NSLocalizedString(parent.messageKey, comment: ""), preferredStyle: .alert
+            )
+            alert.addTextField { field in
+                field.text = self.parent.text
+                field.placeholder = self.parent.placeholder
+                field.autocapitalizationType = .none
+                field.autocorrectionType = .no
+                field.addTarget(self, action: #selector(self.textChanged(_:)), for: .editingChanged)
             }
+            alert.addAction(UIAlertAction(title: NSLocalizedString("common.cancel", comment: ""), style: .cancel) { [weak self] _ in
+                self?.parent.cancelAction()
+            })
+            let confirm = UIAlertAction(title: NSLocalizedString("common.save", comment: ""), style: .default) { [weak self] _ in
+                guard let self else { return }
+                self.parent.confirmAction()
+                self.parent.cancelAction()
+            }
+            confirm.isEnabled = !parent.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            confirmButton = confirm
+            alert.addAction(confirm)
+            controller.present(alert, animated: true)
+        }
+        @objc private func textChanged(_ field: UITextField) {
+            parent.text = field.text ?? ""
+            confirmButton?.isEnabled = !parent.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
     }
 }
 
-struct DedicatedConfirmationOverlay: View {
-    let title: LocalizedStringKey
-    let message: LocalizedStringKey
-    let confirmTitle: LocalizedStringKey
-    let confirmRole: ButtonRole?
-    let confirmAction: () -> Void
-    let cancelAction: () -> Void
-
-    var body: some View {
-        DedicatedModalBackdrop {
-            VStack(spacing: 16) {
-                VStack(spacing: 6) {
-                    Text(title)
-                        .font(.headline)
-                        .foregroundColor(.primary)
-
-                    Text(message)
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
-                }
-
-                HStack(spacing: 0) {
-                    Button("common.cancel", role: .cancel, action: cancelAction)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-
-                    Rectangle()
-                        .fill(Color(.systemGray4))
-                        .frame(width: 0.5, height: 44)
-
-                    Button(confirmTitle, role: confirmRole, action: confirmAction)
-                        .font(.body.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .overlay(alignment: .top) {
-                    Rectangle()
-                        .fill(Color(.systemGray4))
-                        .frame(height: 0.5)
-                }
-                .padding(.horizontal, -18)
-                .padding(.bottom, -14)
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 18)
-            .padding(.bottom, 14)
+struct LibrarySelectionSheet<Content: View>: UIViewControllerRepresentable {
+    @Binding var isPresented: Bool
+    let content: Content
+    init(isPresented: Binding<Bool>, @ViewBuilder content: () -> Content) {
+        _isPresented = isPresented
+        self.content = content()
+    }
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+    func makeUIViewController(context: Context) -> LibraryTextPrompt.Controller {
+        let controller = LibraryTextPrompt.Controller()
+        controller.onAppear = { [weak coordinator = context.coordinator, weak controller] in
+            if let controller { coordinator?.update(from: controller) }
         }
+        return controller
     }
-}
-
-private struct DedicatedModalBackdrop<Content: View>: View {
-    private let content: () -> Content
-
-    init(@ViewBuilder content: @escaping () -> Content) {
-        self.content = content
+    func updateUIViewController(_ controller: LibraryTextPrompt.Controller, context: Context) {
+        context.coordinator.parent = self
+        if controller.viewIfLoaded?.window != nil { context.coordinator.update(from: controller) }
     }
-
-    var body: some View {
-        Color.black.opacity(0.28)
-            .ignoresSafeArea()
-            .overlay {
-                content()
-                    .frame(width: 270)
-                    .background(Color(.systemBackground))
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    static func dismantleUIViewController(_ controller: LibraryTextPrompt.Controller, coordinator: Coordinator) {
+        controller.presentedViewController?.dismiss(animated: false)
+    }
+    final class Coordinator: NSObject, UIAdaptivePresentationControllerDelegate {
+        var parent: LibrarySelectionSheet
+        private weak var hosting: UIHostingController<Content>?
+        init(parent: LibrarySelectionSheet) { self.parent = parent }
+        func update(from controller: UIViewController) {
+            if let hosting {
+                hosting.rootView = parent.content
+                if !parent.isPresented {
+                    hosting.dismiss(animated: true)
+                    self.hosting = nil
+                }
+                return
             }
+            guard parent.isPresented, controller.presentedViewController == nil else { return }
+            let hosting = UIHostingController(rootView: parent.content)
+            hosting.modalPresentationStyle = .pageSheet
+            hosting.view.backgroundColor = .secondarySystemGroupedBackground
+            if let sheet = hosting.sheetPresentationController {
+                sheet.detents = [.medium(), .large()]
+                sheet.prefersGrabberVisible = true
+                sheet.preferredCornerRadius = 16
+            }
+            hosting.presentationController?.delegate = self
+            self.hosting = hosting
+            controller.present(hosting, animated: true)
+        }
+        func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+            hosting = nil
+            parent.isPresented = false
+        }
     }
 }
 
@@ -225,248 +259,7 @@ struct InteractivePopGestureRestorer: UIViewControllerRepresentable {
     }
 }
 
-private struct DedicatedListRow: View {
-    let title: String
-    var showsDeleteControl = false
-    var deleteAction: (() -> Void)?
-
-    var body: some View {
-        HStack(spacing: 12) {
-            if showsDeleteControl {
-                Button(role: .destructive) {
-                    deleteAction?()
-                } label: {
-                    Image(systemName: "minus.circle.fill")
-                        .font(.title3)
-                        .foregroundColor(.red)
-                        .frame(width: 28, height: 28)
-                }
-                .buttonStyle(.plain)
-                .transition(.move(edge: .leading).combined(with: .opacity))
-            }
-
-            Text(verbatim: title)
-                .font(.body)
-                .foregroundColor(.primary)
-                .lineLimit(1)
-
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 16)
-        .frame(maxWidth: .infinity, minHeight: DedicatedPageStyle.rowHeight, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground))
-        .overlay(alignment: .bottom) {
-            DedicatedPageStyle.separator
-        }
-        .contentShape(Rectangle())
-    }
-}
-
-struct DedicatedGroupListRow: View {
-    let title: String
-    var showsDeleteControl = false
-    var showsReorderControl = false
-    var isPressed = false
-    var isDragging = false
-    var dragOffset: CGSize = .zero
-    var deleteAction: (() -> Void)?
-    var reorderDragChanged: ((CGSize) -> Void)?
-    var reorderDragEnded: (() -> Void)?
-
-    var body: some View {
-        HStack(spacing: 12) {
-            if showsDeleteControl {
-                Button(role: .destructive) {
-                    deleteAction?()
-                } label: {
-                    Image(systemName: "minus.circle.fill")
-                        .font(.title3)
-                        .foregroundColor(.red)
-                        .frame(width: DedicatedPageStyle.controlHitWidth, height: DedicatedPageStyle.rowHeight)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text("library.delete"))
-                .zIndex(2)
-                .allowsHitTesting(true)
-                .transition(.move(edge: .leading).combined(with: .opacity))
-            }
-
-            Text(verbatim: title)
-                .font(.body)
-                .foregroundColor(.primary)
-                .lineLimit(1)
-
-            Spacer(minLength: 0)
-
-            if showsReorderControl {
-                ReorderHandle(
-                    onChanged: { translation in
-                        reorderDragChanged?(translation)
-                    },
-                    onEnded: {
-                        reorderDragEnded?()
-                    }
-                )
-                .frame(width: DedicatedPageStyle.controlHitWidth, height: DedicatedPageStyle.rowHeight)
-                .zIndex(2)
-                .accessibilityLabel(Text("groups.reorder"))
-                .transition(.move(edge: .trailing).combined(with: .opacity))
-            }
-        }
-        .padding(.horizontal, 16)
-        .frame(maxWidth: .infinity, minHeight: DedicatedPageStyle.rowHeight, alignment: .leading)
-        .background(isPressed ? Color(.systemGray5) : Color(.secondarySystemGroupedBackground))
-        .overlay(alignment: .bottom) {
-            DedicatedPageStyle.separator
-        }
-        .contentShape(Rectangle())
-        .offset(y: isDragging ? dragOffset.height : 0)
-        .scaleEffect(isDragging ? 1.02 : 1)
-        .shadow(
-            color: Color.black.opacity(isDragging ? 0.18 : 0),
-            radius: isDragging ? 10 : 0,
-            x: 0,
-            y: isDragging ? 5 : 0
-        )
-        .zIndex(isDragging ? 1 : 0)
-        .animation(DedicatedPageStyle.reorderAnimation, value: isDragging)
-    }
-}
-
-private struct ReorderHandle: UIViewRepresentable {
-    let onChanged: (CGSize) -> Void
-    let onEnded: () -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onChanged: onChanged, onEnded: onEnded)
-    }
-
-    func makeUIView(context: Context) -> HandleView {
-        let view = HandleView()
-        view.backgroundColor = .clear
-        view.isUserInteractionEnabled = true
-
-        let imageView = UIImageView(image: UIImage(systemName: "line.3.horizontal"))
-        imageView.tintColor = .systemGray2
-        imageView.contentMode = .center
-        imageView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(imageView)
-
-        NSLayoutConstraint.activate([
-            imageView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            imageView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            imageView.topAnchor.constraint(equalTo: view.topAnchor),
-            imageView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
-        ])
-
-        let panGesture = UIPanGestureRecognizer(
-            target: context.coordinator,
-            action: #selector(Coordinator.handlePan(_:))
-        )
-        panGesture.cancelsTouchesInView = true
-        panGesture.delaysTouchesBegan = false
-        panGesture.delegate = context.coordinator
-        view.addGestureRecognizer(panGesture)
-        view.panGesture = panGesture
-        context.coordinator.view = view
-
-        return view
-    }
-
-    func updateUIView(_ view: HandleView, context: Context) {
-        context.coordinator.onChanged = onChanged
-        context.coordinator.onEnded = onEnded
-        context.coordinator.view = view
-    }
-
-    final class HandleView: UIView {
-        weak var panGesture: UIPanGestureRecognizer?
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            guard let panGesture else {
-                return
-            }
-            nearestScrollView()?.panGestureRecognizer.require(toFail: panGesture)
-        }
-
-        private func nearestScrollView() -> UIScrollView? {
-            var parent = superview
-            while let current = parent {
-                if let scrollView = current as? UIScrollView {
-                    return scrollView
-                }
-                parent = current.superview
-            }
-            return nil
-        }
-    }
-
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var onChanged: (CGSize) -> Void
-        var onEnded: () -> Void
-        weak var view: UIView?
-
-        init(
-            onChanged: @escaping (CGSize) -> Void,
-            onEnded: @escaping () -> Void
-        ) {
-            self.onChanged = onChanged
-            self.onEnded = onEnded
-        }
-
-        @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
-            let translation = gesture.translation(in: view)
-
-            switch gesture.state {
-            case .began:
-                setParentScrollEnabled(false)
-                onChanged(CGSize(width: translation.x, height: translation.y))
-            case .changed:
-                onChanged(CGSize(width: translation.x, height: translation.y))
-            case .ended, .cancelled, .failed:
-                setParentScrollEnabled(true)
-                onEnded()
-            default:
-                break
-            }
-        }
-
-        func gestureRecognizer(
-            _ gestureRecognizer: UIGestureRecognizer,
-            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
-        ) -> Bool {
-            false
-        }
-
-        private func setParentScrollEnabled(_ isEnabled: Bool) {
-            nearestScrollView(from: view)?.isScrollEnabled = isEnabled
-        }
-
-        private func nearestScrollView(from view: UIView?) -> UIScrollView? {
-            var parent = view?.superview
-            while let current = parent {
-                if let scrollView = current as? UIScrollView {
-                    return scrollView
-                }
-                parent = current.superview
-            }
-            return nil
-        }
-    }
-}
-
-
 enum DedicatedPageStyle {
-    static let rowHeight: CGFloat = 54
-    static let compactRowHeight: CGFloat = 44
-    static let controlHitWidth: CGFloat = 44
-    static let reorderAnimation = Animation.interactiveSpring(
-        response: 0.28,
-        dampingFraction: 0.82,
-        blendDuration: 0.12
-    )
 
     static var separator: some View {
         Rectangle()
@@ -488,7 +281,7 @@ extension String {
 
 
 enum SettingsPageStyle {
-    static let rowHeight: CGFloat = 50
+    static let rowHeight: CGFloat = LibraryPageStyle.rowHeight
 
     static var separator: some View {
         Rectangle()

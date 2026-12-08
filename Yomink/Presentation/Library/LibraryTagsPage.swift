@@ -16,52 +16,57 @@ struct LibraryTagsPage: View {
     @State private var tagPendingDeletion: BookTagUsage?
     @State private var tagNameDraft = ""
     @State private var errorMessage: String?
+    @State private var hasLoadedData = false
 
     var body: some View {
         ZStack {
-            Color(.systemGray6)
+            LibraryPageStyle.background
                 .ignoresSafeArea()
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if tagUsages.isEmpty {
-                        emptyTagsView
-                    } else {
-                        tagCloudCard
-                        tagListCard
+            LibraryPlainList {
+                if !hasLoadedData {
+                    EmptyView()
+                } else if tagUsages.isEmpty {
+                    emptyTagsView
+                        .listRowInsets(EdgeInsets(top: 20, leading: 16, bottom: 20, trailing: 16))
+                        .listRowBackground(LibraryPageStyle.background)
+                        .listRowSeparator(.hidden)
+                } else {
+                    tagCloudCard
+                        .listRowInsets(EdgeInsets(top: 20, leading: 16, bottom: 16, trailing: 16))
+                        .listRowBackground(LibraryPageStyle.background)
+                        .listRowSeparator(.hidden)
+                    Section {
+                        ForEach(tagUsages) { usage in
+                            Button { selectedUsage = usage } label: {
+                                LibraryTagListRow(usage: usage, countText: countText(for: usage.bookCount))
+                                    .padding(.horizontal, LibraryPageStyle.horizontalInset)
+                            }
+                            .buttonStyle(.plain)
+                            .libraryListRow()
+                        }
+                        .onDelete { offsets in
+                            if let index = offsets.first { tagPendingDeletion = tagUsages[index] }
+                        }
+                    } header: {
+                        Text("tags.all.title").font(.headline).foregroundColor(.primary).textCase(nil)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 20)
             }
+            .environment(\.editMode, .constant(isEditingTags ? .active : .inactive))
 
             tagRouteLink
 
             if tagNameEditorPresented {
-                DedicatedPromptOverlay(
-                    title: "tags.new",
-                    message: "tags.name.message",
-                    text: $tagNameDraft,
+                LibraryTextPrompt(
+                    titleKey: "tags.new", messageKey: "tags.name.message", text: $tagNameDraft,
                     placeholder: NSLocalizedString("tags.name.placeholder", comment: ""),
-                    confirmTitle: "common.save",
-                    confirmRole: nil,
-                    confirmAction: createTag,
-                    cancelAction: cancelCreatingTag
+                    confirmAction: createTag, cancelAction: cancelCreatingTag
                 )
+                .frame(width: 0, height: 0)
             }
 
-            if tagPendingDeletion != nil {
-                DedicatedConfirmationOverlay(
-                    title: "tags.delete.title",
-                    message: "tags.delete.message",
-                    confirmTitle: "tags.delete.action",
-                    confirmRole: .destructive,
-                    confirmAction: deletePendingTag,
-                    cancelAction: {
-                        tagPendingDeletion = nil
-                    }
-                )
-            }
+
         }
         .navigationBarBackButtonHidden(true)
         .background(InteractivePopGestureRestorer())
@@ -90,6 +95,13 @@ struct LibraryTagsPage: View {
         }
         .task {
             await reloadTags()
+        }
+        .alert(item: $tagPendingDeletion) { usage in
+            Alert(
+                title: Text("tags.delete.title"), message: Text("tags.delete.message"),
+                primaryButton: .destructive(Text("tags.delete.action")) { deleteTag(usage) },
+                secondaryButton: .cancel()
+            )
         }
         .alert(
             "tags.error.title",
@@ -127,7 +139,7 @@ struct LibraryTagsPage: View {
             .buttonStyle(.borderedProminent)
         }
         .frame(maxWidth: .infinity, minHeight: 260)
-        .storageCardStyle()
+        .libraryCardStyle()
     }
 
     private var tagCloudCard: some View {
@@ -140,52 +152,14 @@ struct LibraryTagsPage: View {
                 selectedUsage = usage
             }
             .frame(height: 260)
+            Text("tags.cloud.listHint")
+                .font(.footnote).foregroundColor(.secondary)
         }
-        .storageCardStyle()
+        .libraryCardStyle()
     }
 
     private var tagEditButtonTitle: LocalizedStringKey {
         isEditingTags ? "common.done" : "common.edit"
-    }
-
-    private var tagListCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("tags.all.title")
-                .font(.headline)
-                .foregroundColor(.primary)
-
-            LazyVStack(spacing: 0) {
-                ForEach(Array(tagUsages.enumerated()), id: \.element.id) { index, usage in
-                    if isEditingTags {
-                        LibraryTagListRow(
-                            usage: usage,
-                            countText: countText(for: usage.bookCount),
-                            isEditing: true,
-                            deleteAction: {
-                                tagPendingDeletion = usage
-                            }
-                        )
-                    } else {
-                        Button {
-                            selectedUsage = usage
-                        } label: {
-                            LibraryTagListRow(
-                                usage: usage,
-                                countText: countText(for: usage.bookCount),
-                                isEditing: false,
-                                deleteAction: {}
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    if index < tagUsages.count - 1 {
-                        SettingsPageStyle.separator
-                    }
-                }
-            }
-        }
-        .storageCardStyle()
     }
 
     private var tagRouteLink: some View {
@@ -227,6 +201,7 @@ struct LibraryTagsPage: View {
     private func reloadTags() async {
         do {
             tagUsages = try await repository.fetchTagsWithUsage()
+            hasLoadedData = true
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -256,11 +231,7 @@ struct LibraryTagsPage: View {
         }
     }
 
-    private func deletePendingTag() {
-        guard let usage = tagPendingDeletion else {
-            return
-        }
-
+    private func deleteTag(_ usage: BookTagUsage) {
         Task {
             do {
                 try await repository.deleteTag(id: usage.id)
