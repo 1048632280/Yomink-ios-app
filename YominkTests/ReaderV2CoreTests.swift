@@ -149,18 +149,34 @@ final class ReaderV2CoreTests: XCTestCase {
         window.rootViewController = controller
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
-        for _ in 0..<200 {
-            if try await repository.fetchReadingHistory(limit: 1).isEmpty == false { break }
+        controller.beginAppearanceTransition(true, animated: false)
+        controller.endAppearanceTransition()
+        // 等待实际页面显示，冷启动时不能把历史写入或固定延迟当作页面就绪信号。
+        var didDisplayPage = false
+        for _ in 0..<1000 {
+            controller.view.frame = window.bounds
+            controller.view.setNeedsLayout()
+            controller.view.layoutIfNeeded()
+            didDisplayPage = controller.children.contains { child in
+                (child as? any ReaderContainerProtocol)?.currentPageModel?.isNormal == true
+            }
+            if didDisplayPage { break }
             try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        guard didDisplayPage else {
+            XCTFail("阅读页面未能在测试启动期限内显示")
+            return
         }
         NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         controller.requestStartAutoReading()
         XCTAssertTrue(controller.isPreparingAutoRead)
-        controller.viewWillDisappear(false)
+        controller.beginAppearanceTransition(false, animated: false)
+        controller.endAppearanceTransition()
         XCTAssertFalse(controller.isPreparingAutoRead)
         try await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertFalse(controller.isAutoReading)
-        controller.viewWillAppear(false)
+        controller.beginAppearanceTransition(true, animated: false)
+        controller.endAppearanceTransition()
         controller.requestStartAutoReading()
         XCTAssertTrue(controller.isPreparingAutoRead)
         NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
