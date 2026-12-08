@@ -107,6 +107,10 @@
 		D2F4B31F390D4524B2507901 /* ImportedBookDraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2F4B31F390D4524B2507900 /* ImportedBookDraft.swift */; };
 		E1350E99DB3744C987F0F001 /* YominkApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1350E99DB3744C987F0F000 /* YominkApp.swift */; };
 		F6D9017460644F18AA576C01 /* BookGroupRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6D9017460644F18AA576C00 /* BookGroupRecord.swift */; };
+		D5C77AC6DEF242F49F66BFB8 /* BookDeletionService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 828B3F46E2654A7AAFE29500 /* BookDeletionService.swift */; };
+		302C2D1C6220457484448F65 /* RandomBookPickerModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5D5A39DD36D4F9B9E9F99EA /* RandomBookPickerModel.swift */; };
+		901E3383F40040B2A781AED4 /* ReaderChapterPreloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86BB69E246EE46B4A03B0997 /* ReaderChapterPreloader.swift */; };
+		56FB3E4164E44D139E0D16BB /* ChapterTextReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07E36674BFB4537A83A55EE /* ChapterTextReader.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -212,6 +216,10 @@
 		D4DFEFA8E01247F58D8C2100 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		E1350E99DB3744C987F0F000 /* YominkApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YominkApp.swift; sourceTree = "<group>"; };
 		F6D9017460644F18AA576C00 /* BookGroupRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookGroupRecord.swift; sourceTree = "<group>"; };
+		828B3F46E2654A7AAFE29500 /* BookDeletionService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookDeletionService.swift; sourceTree = "<group>"; };
+		B5D5A39DD36D4F9B9E9F99EA /* RandomBookPickerModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RandomBookPickerModel.swift; sourceTree = "<group>"; };
+		86BB69E246EE46B4A03B0997 /* ReaderChapterPreloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/ReaderChapterPreloader.swift; sourceTree = "<group>"; };
+		B07E36674BFB4537A83A55EE /* ChapterTextReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChapterTextReader.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -317,6 +325,7 @@
 				C0DE20000000000000000300 /* BookTagPickerPage.swift */,
 				C0DE20000000000000000400 /* ReadingHistoryPage.swift */,
 				C0DE20000000000000000500 /* RandomBookPickerPage.swift */,
+				B5D5A39DD36D4F9B9E9F99EA /* RandomBookPickerModel.swift */,
 				C0DE20000000000000000600 /* LibrarySettingsPages.swift */,
 				C0DE20000000000000000700 /* StorageManagementPage.swift */,
 				C0DE20000000000000000800 /* BookExportService.swift */,
@@ -360,6 +369,7 @@
 			children = (
 				1355AB9E42B44F6C84F4A100 /* LibraryRepository.swift */,
 				5C91D62936DB4A23B5099400 /* ImportService.swift */,
+				828B3F46E2654A7AAFE29500 /* BookDeletionService.swift */,
 				C0DE50000000000000000100 /* ImportModels.swift */,
 				4806C13B25E04C80AFA20100 /* PreviewLibraryRepository.swift */,
 			);
@@ -414,6 +424,7 @@
 			isa = PBXGroup;
 			children = (
 				1F77D3C1BDBD4F7B8C2A3A00 /* TXTTextDecoder.swift */,
+				B07E36674BFB4537A83A55EE /* ChapterTextReader.swift */,
 			);
 			path = TextDecoder;
 			sourceTree = "<group>";
@@ -432,6 +443,7 @@
 				C0DE60000000000000000400 /* ReaderLayout.swift */,
 				C0DE60000000000000001100 /* ReaderFontManager.swift */,
 				C0DE60000000000000000900 /* ReaderPageCalculator.swift */,
+				86BB69E246EE46B4A03B0997 /* ReaderChapterPreloader.swift */,
 				C0DE60000000000000000A00 /* PaibanManager.swift */,
 				C0DE60000000000000000500 /* ReaderTheme.swift */,
 				C0DE60000000000000001800 /* ReaderThemeManager.swift */,
@@ -669,6 +681,10 @@
 				C0DE60000000000000000C01 /* TextReadView.swift in Sources */,
 				C0DE60000000000000000D01 /* ReaderPageViewController.swift in Sources */,
 				C0DE60000000000000000E01 /* ReaderV2ViewController.swift in Sources */,
+				56FB3E4164E44D139E0D16BB /* ChapterTextReader.swift in Sources */,
+				901E3383F40040B2A781AED4 /* ReaderChapterPreloader.swift in Sources */,
+				302C2D1C6220457484448F65 /* RandomBookPickerModel.swift in Sources */,
+				D5C77AC6DEF242F49F66BFB8 /* BookDeletionService.swift in Sources */,
 				C0DE60000000000000000F01 /* ReaderV2HostView.swift in Sources */,
 				C0DE60000000000000001001 /* ReaderRecordBridge.swift in Sources */,
 				C0DE60000000000000001101 /* ReaderFontManager.swift in Sources */,

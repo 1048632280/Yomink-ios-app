@@ -66,19 +66,11 @@ final class ImportService {
 
         let preparedImport = try await finalizeImport(from: candidate, tagIDs: tagIDs)
         do {
-            try Task.checkCancellation()
-            let book = try await libraryRepository.insertImportedBook(preparedImport.draft)
-            try Task.checkCancellation()
-            return .imported(book)
+            return .imported(try await persistPreparedImport(preparedImport))
         } catch let error as LibraryRepositoryError {
             if case .duplicateBookContent(let existingBook) = error {
-                await cleanUpFailedImport(preparedImport, deletingDatabaseRecord: false)
                 return .duplicate(existingBook)
             }
-            await cleanUpFailedImport(preparedImport, deletingDatabaseRecord: false)
-            throw error
-        } catch {
-            await cleanUpFailedImport(preparedImport, deletingDatabaseRecord: error is CancellationError)
             throw error
         }
     }
@@ -97,15 +89,7 @@ final class ImportService {
         )
         try Task.checkCancellation()
         let preparedImport = try await finalizeImport(from: candidate, tagIDs: tagIDs)
-        do {
-            try Task.checkCancellation()
-            let book = try await libraryRepository.insertImportedBook(preparedImport.draft)
-            try Task.checkCancellation()
-            return book
-        } catch {
-            await cleanUpFailedImport(preparedImport, deletingDatabaseRecord: error is CancellationError)
-            throw error
-        }
+        return try await persistPreparedImport(preparedImport)
     }
 
     func previewImport(from sourceURL: URL) async throws -> ImportBookPreview {
@@ -298,6 +282,18 @@ final class ImportService {
             return book
         }
         return nil
+    }
+
+    private func persistPreparedImport(_ preparedImport: PreparedImport) async throws -> Book {
+        do {
+            try Task.checkCancellation()
+            let book = try await libraryRepository.insertImportedBook(preparedImport.draft)
+            try Task.checkCancellation()
+            return book
+        } catch {
+            await cleanUpFailedImport(preparedImport, deletingDatabaseRecord: error is CancellationError)
+            throw error
+        }
     }
 
     private func prepareImportCandidate(

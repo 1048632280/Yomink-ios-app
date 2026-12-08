@@ -183,15 +183,11 @@ final class ReaderAutoReadController {
         lastProgressSaveTimestamp = 0
         rebuildAutoReadStep()
         let displayLink = CADisplayLink(target: self, selector: #selector(displayLinkDidTick(_:)))
-        if #available(iOS 15.0, *) {
-            displayLink.preferredFrameRateRange = CAFrameRateRange(
-                minimum: 30,
-                maximum: 60,
-                preferred: 60
-            )
-        } else {
-            displayLink.preferredFramesPerSecond = 60
-        }
+        displayLink.preferredFrameRateRange = CAFrameRateRange(
+            minimum: 30,
+            maximum: 60,
+            preferred: 60
+        )
         displayLink.add(to: .main, forMode: .common)
         self.displayLink = displayLink
     }

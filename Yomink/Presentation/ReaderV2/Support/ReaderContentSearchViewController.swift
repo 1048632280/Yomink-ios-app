@@ -581,7 +581,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
             return (cache.filtered, cache)
         }
 
-        let text = try await ReaderChapterTextReader.readTextAsync(
+        let text = try await ChapterTextReader.readTextAsync(
             book: book,
             chapter: chapter,
             fileStore: fileStore

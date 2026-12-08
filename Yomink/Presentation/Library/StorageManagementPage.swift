@@ -133,18 +133,9 @@ struct StorageManagementPage: View {
     private func deleteBook(_ book: Book) {
         Task {
             do {
-                let stagedURL = try fileStore.stageBookFilesForDeletion(id: book.id)
-                do {
-                    try await repository.deleteBook(id: book.id)
-                    if let stagedURL {
-                        try? fileStore.removeStagedBookFiles(stagedURL)
-                    }
-                } catch {
-                    if let stagedURL {
-                        try? fileStore.restoreStagedBookFiles(stagedURL, id: book.id)
-                    }
-                    throw error
-                }
+                try await BookDeletionService.deleteBooks(
+                    ids: [book.id], fileStore: fileStore, repository: repository
+                )
                 await reloadStorage()
                 await MainActor.run {
                     onLibraryChanged()

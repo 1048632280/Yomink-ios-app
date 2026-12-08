@@ -5,6 +5,197 @@ import UIKit
 
 final class ReaderV2CoreTests: XCTestCase {
     @MainActor
+    func testPreloaderCancelledTaskCannotClearReplacement() async throws {
+        let preloader = ReaderChapterPreloader()
+        let oldGate = ModuleReviewGate()
+        let newGate = ModuleReviewGate()
+        addTeardownBlock { await oldGate.release(); await newGate.release() }
+        let oldReturned = expectation(description: "旧预加载返回")
+        let newLoaded = expectation(description: "新预加载完成")
+        var loadedCount = 0
+        preloader.load(1) {
+            await oldGate.wait()
+            oldReturned.fulfill()
+            return ReaderDivisionResult(pages: [])
+        } onLoaded: { _ in
+            XCTFail("取消的预加载不能回写")
+        } onError: { _ in XCTFail("取消不应报告错误") }
+        for _ in 0..<200 {
+            let entered = await oldGate.entered
+            if entered { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        preloader.cancelAll()
+        preloader.load(1) {
+            await newGate.wait()
+            return ReaderDivisionResult(pages: [])
+        } onLoaded: { _ in
+            loadedCount += 1
+            newLoaded.fulfill()
+        } onError: { _ in XCTFail("替代任务不应失败") }
+        await oldGate.release()
+        await fulfillment(of: [oldReturned], timeout: 2)
+        XCTAssertTrue(preloader.isLoading(1))
+        await newGate.release()
+        await fulfillment(of: [newLoaded], timeout: 2)
+        XCTAssertEqual(loadedCount, 1)
+        XCTAssertFalse(preloader.isLoading(1))
+    }
+
+    @MainActor
+    func testPreloaderDeduplicatesAndCancelsEvictedChapter() async throws {
+        let preloader = ReaderChapterPreloader()
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let returned = expectation(description: "被淘汰的任务返回")
+        preloader.load(8) {
+            await gate.wait()
+            returned.fulfill()
+            return ReaderDivisionResult(pages: [])
+        } onLoaded: { _ in XCTFail("淘汰的章节不能回写") } onError: { _ in XCTFail("淘汰不应报告错误") }
+        preloader.load(8) {
+            XCTFail("相同章节不能重复加载")
+            return ReaderDivisionResult(pages: [])
+        } onLoaded: { _ in XCTFail("重复任务不能回写") } onError: { _ in XCTFail("重复任务不能启动") }
+        for _ in 0..<200 {
+            let entered = await gate.entered
+            if entered { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        preloader.retainChapters([1, 2, 3])
+        XCTAssertFalse(preloader.isLoading(8))
+        await gate.release()
+        await fulfillment(of: [returned], timeout: 2)
+    }
+
+    func testBookDeletionServiceRestoresContentWhenDatabaseRejectsDeletion() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let database = try AppDatabase.inMemory()
+        let repository = GRDBLibraryRepository(database: database)
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let contentURL = fixture.fileStore.contentURL(for: book.id)
+        let original = try Data(contentsOf: contentURL)
+        try await database.writer.write { db in
+            try db.execute(sql: "CREATE TRIGGER reject_book_deletion BEFORE DELETE ON books BEGIN SELECT RAISE(ABORT, '测试删除失败'); END")
+        }
+        do {
+            try await BookDeletionService.deleteBooks(ids: [book.id], fileStore: fixture.fileStore, repository: repository)
+            XCTFail("数据库拒绝时应报告删除失败")
+        } catch {
+            XCTAssertEqual(try Data(contentsOf: contentURL), original)
+            let remaining = try await repository.fetchBooks(scope: .all, sortOrder: .lastReadAt)
+            XCTAssertEqual(remaining.map(\.id), [book.id])
+        }
+        try await database.writer.write { db in try db.execute(sql: "DROP TRIGGER reject_book_deletion") }
+        try await BookDeletionService.deleteBooks(ids: [book.id], fileStore: fixture.fileStore, repository: repository)
+        let remaining = try await repository.fetchBooks(scope: .all, sortOrder: .lastReadAt)
+        XCTAssertTrue(remaining.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: contentURL.path))
+    }
+
+    func testBookDeletionServiceCancellationRestoresStagedContent() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: repository, deletionGate: gate)
+        let deletion = Task {
+            try await BookDeletionService.deleteBooks(ids: [book.id], fileStore: fixture.fileStore, repository: delayed)
+        }
+        for _ in 0..<200 {
+            let entered = await gate.entered
+            if entered { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.fileStore.contentURL(for: book.id).path))
+        deletion.cancel()
+        await gate.release()
+        do {
+            try await deletion.value
+            XCTFail("取消的删除任务不能提交")
+        } catch is CancellationError {
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.fileStore.contentURL(for: book.id).path))
+        let remaining = try await repository.fetchBooks(scope: .all, sortOrder: .lastReadAt)
+        XCTAssertEqual(remaining.map(\.id), [book.id])
+    }
+
+    @MainActor
+    func testRandomPickerCancellationReturnsToIdleWithoutRecordingDraw() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        _ = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let model = RandomBookPickerModel(repository: repository)
+        await model.loadPickerData()
+        model.startDraw()
+        XCTAssertTrue(model.isDrawing)
+        model.cancelDraw()
+        model.skipAnimation()
+        await model.loadPickerData()
+        XCTAssertFalse(model.isDrawing)
+        XCTAssertNil(model.resultBook)
+        XCTAssertTrue(model.pickerState.drawCounts.isEmpty)
+        model.toggleScope(.ungrouped)
+        XCTAssertTrue(model.selectedScopes.isEmpty)
+        await model.loadPickerData()
+        XCTAssertTrue(model.selectedScopes.isEmpty)
+    }
+
+    @MainActor
+    func testRandomPickerSkipRecordsOriginalWinnerOnlyOnce() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let model = RandomBookPickerModel(repository: repository)
+        await model.loadPickerData()
+        model.startDraw()
+        let winner = try XCTUnwrap(model.carouselBooks.last)
+        model.skipAnimation()
+        model.skipAnimation()
+        await model.loadPickerData()
+        XCTAssertEqual(model.resultBook?.id, winner.id)
+        XCTAssertEqual(model.pickerState.drawCounts[book.id], 1)
+        XCTAssertEqual(model.pickerState.recentBookIDs, [book.id])
+        model.startDraw()
+        XCTAssertTrue(model.showsCooldownResetMessage)
+        model.skipAnimation()
+        await model.loadPickerData()
+        XCTAssertEqual(model.pickerState.drawCounts[book.id], 2)
+        XCTAssertEqual(model.pickerState.recentBookIDs, [book.id])
+        model.cancelDraw()
+    }
+
+    @MainActor
+    func testRandomPickerPersistsScopeChangesInOrder() async throws {
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: repository, pickerSaveGate: gate)
+        let model = RandomBookPickerModel(repository: delayed)
+        await model.loadPickerData()
+        model.toggleScope(.ungrouped)
+        model.toggleScope(.ungrouped)
+        for _ in 0..<200 {
+            let entered = await gate.entered
+            if entered { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        for _ in 0..<20 { await Task.yield() }
+        let pendingSaves = await gate.entries
+        XCTAssertEqual(pendingSaves, 1)
+        await gate.release()
+        await model.loadPickerData()
+        let persisted = try await repository.fetchRandomPickerState()
+        XCTAssertEqual(persisted.selectedScopes, [.ungrouped])
+        XCTAssertEqual(model.selectedScopes, [.ungrouped])
+    }
+
+    @MainActor
     func testSearchRestartsWhenKeywordChangesBeforeInitialScanCompletes() async throws {
         let fixture = try makeFileBackedBookFixture()
         let controller = ReaderContentSearchViewController(
@@ -72,7 +263,7 @@ final class ReaderV2CoreTests: XCTestCase {
         let model = LibraryViewModel()
         await model.loadBooks(repository: delayed, scope: .group(groupA.id))
         model.beginSelection(with: book.id)
-        model.moveSelectedBooks(to: groupB.id, repository: delayed, scope: .group(groupA.id))
+        model.moveSelectedBooks(to: groupB.id, repository: delayed)
         for _ in 0..<200 {
             let entered = await gate.entered
             if entered { break }
@@ -2674,9 +2865,11 @@ final class ReaderV2CoreTests: XCTestCase {
 
 private actor ModuleReviewGate {
     private(set) var entered = false
+    private(set) var entries = 0
     private var released = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
     func wait() async {
+        entries += 1
         entered = true
         guard !released else { return }
         await withCheckedContinuation { waiters.append($0) }
@@ -2694,6 +2887,8 @@ private struct ModuleReviewRepository: LibraryRepository {
     var tagsGate: ModuleReviewGate? = nil
     var moveGate: ModuleReviewGate? = nil
     var favoriteGate: ModuleReviewGate? = nil
+    var deletionGate: ModuleReviewGate? = nil
+    var pickerSaveGate: ModuleReviewGate? = nil
 
     func fetchBooks(scope: LibraryScope, sortOrder: LibrarySettings.SortOrder) async throws -> [Book] {
         return try await base.fetchBooks(scope: scope, sortOrder: sortOrder)
@@ -2843,6 +3038,7 @@ private struct ModuleReviewRepository: LibraryRepository {
     }
 
     func saveRandomPickerState(_ state: RandomPickerState) async throws {
+        if let pickerSaveGate { await pickerSaveGate.wait() }
         try await base.saveRandomPickerState(state)
     }
 
@@ -2867,6 +3063,8 @@ private struct ModuleReviewRepository: LibraryRepository {
     }
 
     func deleteBooks(ids: Set<UUID>) async throws {
+        if let deletionGate { await deletionGate.wait() }
+        try Task.checkCancellation()
         try await base.deleteBooks(ids: ids)
     }
 }

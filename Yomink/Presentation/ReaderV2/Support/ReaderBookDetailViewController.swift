@@ -273,7 +273,7 @@ final class ReaderBookDetailViewController: UIViewController {
         Task { [weak self] in
             let text: String
             do {
-                text = try await ReaderChapterTextReader.readTextAsync(
+                text = try await ChapterTextReader.readTextAsync(
                     book: book,
                     chapter: chapter,
                     fileStore: fileStore

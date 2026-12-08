@@ -390,8 +390,7 @@ struct LibraryView: View {
                 } onSettingsChanged: { settings in
                     viewModel.updateLibrarySettings(
                         settings,
-                        repository: services.libraryRepository,
-                        scope: selectedScope
+                        repository: services.libraryRepository
                     )
                 } onDisplayOptionChanged: {
                     closeDrawer()
@@ -535,8 +534,7 @@ struct LibraryView: View {
                     onChange: { settings in
                         viewModel.updateLibrarySettings(
                             settings,
-                            repository: services.libraryRepository,
-                            scope: selectedScope
+                            repository: services.libraryRepository
                         )
                     }
                 )
@@ -1191,8 +1189,7 @@ struct LibraryView: View {
 
         viewModel.moveSelectedBooks(
             to: groupID,
-            repository: repository,
-            scope: selectedScope
+            repository: repository
         )
     }
 
@@ -1250,8 +1247,7 @@ struct LibraryView: View {
         viewModel.deleteBooks(
             ids: ids,
             repository: repository,
-            fileStore: fileStore,
-            scope: selectedScope
+            fileStore: fileStore
         )
     }
 

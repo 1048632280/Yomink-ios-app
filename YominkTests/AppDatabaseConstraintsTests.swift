@@ -3,6 +3,34 @@ import XCTest
 @testable import Yomink
 
 final class AppDatabaseConstraintsTests: XCTestCase {
+    func testAppSettingsRoundTripUpdatesAndMalformedValuesStayIsolated() async throws {
+        let database = try AppDatabase.inMemory()
+        let repository = GRDBLibraryRepository(database: database)
+        var reader = ReaderSettings.default
+        reader.fontSize = 24
+        let id = UUID()
+        let picker = RandomPickerState(selectedScopes: [.ungrouped], recentBookIDs: [id], drawCounts: [id: 3])
+        try await repository.saveLibrarySettings(LibrarySettings(viewMode: .grid, sortOrder: .importedAt))
+        try await repository.saveReaderSettings(reader)
+        try await repository.saveRandomPickerState(picker)
+        let savedReader = try await repository.fetchReaderSettings()
+        let savedPicker = try await repository.fetchRandomPickerState()
+        XCTAssertEqual(savedReader, reader.normalized)
+        XCTAssertEqual(savedPicker, picker.normalized)
+        try await repository.saveLibrarySettings(LibrarySettings(viewMode: .list, sortOrder: .importedAt))
+        let updated = try await repository.fetchLibrarySettings()
+        XCTAssertEqual(updated, LibrarySettings(viewMode: .list, sortOrder: .importedAt))
+        try await database.writer.write { db in
+            try db.execute(sql: "UPDATE app_settings SET value = ? WHERE key = ?", arguments: ["invalid JSON", ReaderSettings.storageKey])
+        }
+        let resetReader = try await repository.fetchReaderSettings()
+        let preservedPicker = try await repository.fetchRandomPickerState()
+        let preservedLibrary = try await repository.fetchLibrarySettings()
+        XCTAssertEqual(resetReader, ReaderSettings.default)
+        XCTAssertEqual(preservedPicker, picker.normalized)
+        XCTAssertEqual(preservedLibrary, updated)
+    }
+
     func testImportedBookDraftBoundsAreNormalizedBeforePersisting() async throws {
         let database = try AppDatabase.inMemory()
         let repository = GRDBLibraryRepository(database: database)

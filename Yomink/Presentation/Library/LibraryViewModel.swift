@@ -262,8 +262,7 @@ final class LibraryViewModel: ObservableObject {
 
     func updateLibrarySettings(
         _ settings: LibrarySettings,
-        repository: any LibraryRepository,
-        scope: LibraryScope
+        repository: any LibraryRepository
     ) {
         let previousSettings = self.settings
         guard settings != previousSettings else {
@@ -306,8 +305,7 @@ final class LibraryViewModel: ObservableObject {
 
     func moveSelectedBooks(
         to groupID: UUID?,
-        repository: any LibraryRepository,
-        scope: LibraryScope
+        repository: any LibraryRepository
     ) {
         let ids = selectedBookIDs
         guard !ids.isEmpty else {
@@ -343,48 +341,18 @@ final class LibraryViewModel: ObservableObject {
     func deleteBooks(
         ids: Set<UUID>,
         repository: any LibraryRepository,
-        fileStore: AppFileStore,
-        scope: LibraryScope
+        fileStore: AppFileStore
     ) {
-        let ids = ids.filter { id in
-            books.contains(where: { $0.id == id })
-        }
+        let ids = ids.intersection(books.map(\.id))
         guard !ids.isEmpty else {
             return
         }
 
         Task {
             do {
-                var stagedFiles: [(id: UUID, stagedURL: URL?)] = []
-                do {
-                    for id in ids {
-                        let stagedURL = try fileStore.stageBookFilesForDeletion(id: id)
-                        stagedFiles.append((id: id, stagedURL: stagedURL))
-                    }
-                } catch {
-                    for entry in stagedFiles.reversed() {
-                        if let stagedURL = entry.stagedURL {
-                            try? fileStore.restoreStagedBookFiles(stagedURL, id: entry.id)
-                        }
-                    }
-                    throw error
-                }
-
-                do {
-                    try await repository.deleteBooks(ids: Set(ids))
-                    for entry in stagedFiles {
-                        if let stagedURL = entry.stagedURL {
-                            try? fileStore.removeStagedBookFiles(stagedURL)
-                        }
-                    }
-                } catch {
-                    for entry in stagedFiles.reversed() {
-                        if let stagedURL = entry.stagedURL {
-                            try? fileStore.restoreStagedBookFiles(stagedURL, id: entry.id)
-                        }
-                    }
-                    throw error
-                }
+                try await BookDeletionService.deleteBooks(
+                    ids: Set(ids), fileStore: fileStore, repository: repository
+                )
                 exitSelection()
                 await reloadCurrentBooks(repository: repository)
             } catch {

@@ -731,166 +731,54 @@ struct GRDBLibraryRepository: LibraryRepository {
     }
 
     func fetchLibrarySettings() async throws -> LibrarySettings {
-        try await database.writer.read { db in
-            guard let value = try String.fetchOne(
-                db,
-                sql: """
-                SELECT value
-                FROM app_settings
-                WHERE key = ?
-                """,
-                arguments: [LibrarySettings.storageKey]
-            ) else {
-                return .default
-            }
-
-            guard let data = value.data(using: .utf8) else {
-                Self.settingsLogger.warning(
-                    "Stored app setting is not valid UTF-8: key=\(LibrarySettings.storageKey, privacy: .public)"
-                )
-                return .default
-            }
-
-            do {
-                return try JSONDecoder().decode(LibrarySettings.self, from: data)
-            } catch {
-                Self.settingsLogger.warning(
-                    "Failed to decode app setting: key=\(LibrarySettings.storageKey, privacy: .public), error=\(error.localizedDescription, privacy: .public)"
-                )
-                return .default
-            }
-        }
+        try await fetchSetting(key: LibrarySettings.storageKey, defaultValue: LibrarySettings.default)
     }
 
     func saveLibrarySettings(_ settings: LibrarySettings) async throws {
-        let data = try JSONEncoder().encode(settings)
-        guard let value = String(data: data, encoding: .utf8) else {
-            return
-        }
-
-        try await database.writer.write { db in
-            try db.execute(
-                sql: """
-                INSERT INTO app_settings (key, value)
-                VALUES (?, ?)
-                ON CONFLICT(key) DO UPDATE SET
-                    value = excluded.value
-                """,
-                arguments: [
-                    LibrarySettings.storageKey,
-                    value
-                ]
-            )
-        }
+        try await saveSetting(settings, key: LibrarySettings.storageKey)
     }
 
     func fetchRandomPickerState() async throws -> RandomPickerState {
-        try await database.writer.read { db in
-            guard let value = try String.fetchOne(
-                db,
-                sql: """
-                SELECT value
-                FROM app_settings
-                WHERE key = ?
-                """,
-                arguments: [RandomPickerState.storageKey]
-            ) else {
-                return .default
-            }
-
-            guard let data = value.data(using: .utf8) else {
-                Self.settingsLogger.warning(
-                    "Stored app setting is not valid UTF-8: key=\(RandomPickerState.storageKey, privacy: .public)"
-                )
-                return .default
-            }
-
-            do {
-                return try JSONDecoder().decode(RandomPickerState.self, from: data).normalized
-            } catch {
-                Self.settingsLogger.warning(
-                    "Failed to decode app setting: key=\(RandomPickerState.storageKey, privacy: .public), error=\(error.localizedDescription, privacy: .public)"
-                )
-                return .default
-            }
-        }
+        try await fetchSetting(key: RandomPickerState.storageKey, defaultValue: RandomPickerState.default).normalized
     }
 
     func saveRandomPickerState(_ state: RandomPickerState) async throws {
-        let normalizedState = state.normalized
-        let data = try JSONEncoder().encode(normalizedState)
-        guard let value = String(data: data, encoding: .utf8) else {
-            return
-        }
-
-        try await database.writer.write { db in
-            try db.execute(
-                sql: """
-                INSERT INTO app_settings (key, value)
-                VALUES (?, ?)
-                ON CONFLICT(key) DO UPDATE SET
-                    value = excluded.value
-                """,
-                arguments: [
-                    RandomPickerState.storageKey,
-                    value
-                ]
-            )
-        }
+        try await saveSetting(state.normalized, key: RandomPickerState.storageKey)
     }
 
     func fetchReaderSettings() async throws -> ReaderSettings {
+        try await fetchSetting(key: ReaderSettings.storageKey, defaultValue: ReaderSettings.default).normalized
+    }
+
+    func saveReaderSettings(_ settings: ReaderSettings) async throws {
+        try await saveSetting(settings.normalized, key: ReaderSettings.storageKey)
+    }
+
+    private struct AppSettingRecord: Codable, FetchableRecord, PersistableRecord, Sendable {
+        static let databaseTableName = "app_settings"
+        let key: String
+        let value: String
+    }
+
+    private func fetchSetting<Value: Decodable & Sendable>(key: String, defaultValue: Value) async throws -> Value {
         try await database.writer.read { db in
-            guard let value = try String.fetchOne(
-                db,
-                sql: """
-                SELECT value
-                FROM app_settings
-                WHERE key = ?
-                """,
-                arguments: [ReaderSettings.storageKey]
-            ) else {
-                return .default
-            }
-
-            guard let data = value.data(using: .utf8) else {
-                Self.settingsLogger.warning(
-                    "Stored app setting is not valid UTF-8: key=\(ReaderSettings.storageKey, privacy: .public)"
-                )
-                return .default
-            }
-
+            guard let record = try AppSettingRecord.fetchOne(db, key: key) else { return defaultValue }
             do {
-                return try JSONDecoder().decode(ReaderSettings.self, from: data).normalized
+                return try JSONDecoder().decode(Value.self, from: Data(record.value.utf8))
             } catch {
                 Self.settingsLogger.warning(
-                    "Failed to decode app setting: key=\(ReaderSettings.storageKey, privacy: .public), error=\(error.localizedDescription, privacy: .public)"
+                    "Failed to decode app setting: key=\(key, privacy: .public), error=\(error.localizedDescription, privacy: .public)"
                 )
-                return .default
+                return defaultValue
             }
         }
     }
 
-    func saveReaderSettings(_ settings: ReaderSettings) async throws {
-        let normalizedSettings = settings.normalized
-        let data = try JSONEncoder().encode(normalizedSettings)
-        guard let value = String(data: data, encoding: .utf8) else {
-            return
-        }
-
+    private func saveSetting<Value: Encodable>(_ value: Value, key: String) async throws {
+        let data = try JSONEncoder().encode(value)
+        let record = AppSettingRecord(key: key, value: String(decoding: data, as: UTF8.self))
         try await database.writer.write { db in
-            try db.execute(
-                sql: """
-                INSERT INTO app_settings (key, value)
-                VALUES (?, ?)
-                ON CONFLICT(key) DO UPDATE SET
-                    value = excluded.value
-                """,
-                arguments: [
-                    ReaderSettings.storageKey,
-                    value
-                ]
-            )
+            try record.save(db)
         }
     }
 
