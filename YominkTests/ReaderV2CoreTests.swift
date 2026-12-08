@@ -37,10 +37,10 @@ final class ReaderV2CoreTests: XCTestCase {
             ("sort_options", AnyView(LibraryGroupedList {
                 Section {
                     Button {} label: {
-                        HStack { Text("导入时间"); Spacer() }.foregroundColor(.primary).frame(minHeight: 50)
+                        HStack { Text("导入时间"); Spacer() }.foregroundColor(.primary)
                     }.libraryGroupedRow()
                     Button {} label: {
-                        HStack { Text("最近阅读").foregroundColor(.primary); Spacer(); Image(systemName: "checkmark") }.frame(minHeight: 50)
+                        HStack { Text("最近阅读").foregroundColor(.primary); Spacer(); Image(systemName: "checkmark") }
                     }.libraryGroupedRow()
                 }
             }.navigationTitle("书架排序")))

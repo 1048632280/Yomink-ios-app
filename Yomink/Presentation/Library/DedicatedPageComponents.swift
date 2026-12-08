@@ -48,13 +48,11 @@ struct LibraryPlainList<Content: View>: View {
 
 /// 分组卡片的高度、圆角和末行边界由系统 Section 统一管理。
 struct LibraryGroupedList<Content: View>: View {
-    @ScaledMetric(relativeTo: .body) private var rowHeight = LibraryPageStyle.rowHeight
     private let content: Content
     init(@ViewBuilder content: () -> Content) { self.content = content() }
     var body: some View {
         List { content }
             .listStyle(.insetGrouped)
-            .environment(\.defaultMinListRowHeight, rowHeight)
             .background(LibraryPageStyle.background)
     }
 }
@@ -281,8 +279,6 @@ extension String {
 
 
 enum SettingsPageStyle {
-    static let rowHeight: CGFloat = LibraryPageStyle.rowHeight
-
     static var separator: some View {
         Rectangle()
             .fill(Color(.systemGray4))

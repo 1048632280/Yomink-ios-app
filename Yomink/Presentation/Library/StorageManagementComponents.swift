@@ -440,7 +440,7 @@ private struct StorageBookUsageRow: View {
                 .lineLimit(1)
 
         }
-        .frame(maxWidth: .infinity, minHeight: LibraryPageStyle.rowHeight, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var displayTitle: String {

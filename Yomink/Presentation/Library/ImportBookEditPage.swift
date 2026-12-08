@@ -277,7 +277,7 @@ private struct ImportMetadataRow: View {
             }
 
         }
-        .frame(maxWidth: .infinity, minHeight: LibraryPageStyle.rowHeight, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
 

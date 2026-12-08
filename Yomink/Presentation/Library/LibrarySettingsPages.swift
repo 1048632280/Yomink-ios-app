@@ -196,7 +196,7 @@ private struct SettingsListRow: View {
                 .lineLimit(1)
 
         }
-        .frame(maxWidth: .infinity, minHeight: SettingsPageStyle.rowHeight, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
 }
@@ -219,7 +219,7 @@ private struct SettingsOptionRow: View {
                     .foregroundColor(.accentColor)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: SettingsPageStyle.rowHeight, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
 }
