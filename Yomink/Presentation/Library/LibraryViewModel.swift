@@ -9,6 +9,7 @@ final class LibraryViewModel: ObservableObject {
     @Published var groups: [BookGroup] = []
     @Published var settings = LibrarySettings.default
     @Published private(set) var hasLoadedInitialData = false
+    @Published private(set) var initialLoadError: String?
     @Published var selectedBookIDs: Set<UUID> = []
     @Published var isSelectionMode = false
     @Published var isImporting = false
@@ -82,7 +83,7 @@ final class LibraryViewModel: ObservableObject {
         }
     }
 
-    func bootstrap(
+    private func bootstrap(
         repository: any LibraryRepository,
         scope: LibraryScope
     ) async {
@@ -92,10 +93,13 @@ final class LibraryViewModel: ObservableObject {
         }
 
         let generation = nextLoadGeneration()
+        let settingsGeneration = settingsSaveGeneration
+        initialLoadError = nil
         do {
             async let fetchedSettings = repository.fetchLibrarySettings()
             async let fetchedGroups = repository.fetchGroups()
-            let settings = try await fetchedSettings
+            let storedSettings = try await fetchedSettings
+            let settings = settingsSaveGeneration == 0 ? storedSettings : self.settings
             async let fetchedAllBooks = repository.fetchBooks(
                 scope: .all,
                 sortOrder: settings.sortOrder
@@ -110,8 +114,11 @@ final class LibraryViewModel: ObservableObject {
             guard !Task.isCancelled, currentScope == scope, isCurrentLoadGeneration(generation) else {
                 return
             }
-            self.settings = settings
-            self.persistedSettings = settings
+            // 设置读取开始后，用户的新选择优先于数据库旧快照。
+            if settingsSaveGeneration == settingsGeneration, settingsGeneration == 0 {
+                self.settings = settings
+                self.persistedSettings = settings
+            }
             self.groups = groups
             self.allBooks = allBooks
             self.books = books
@@ -122,8 +129,7 @@ final class LibraryViewModel: ObservableObject {
             guard !Task.isCancelled, currentScope == scope, isCurrentLoadGeneration(generation) else {
                 return
             }
-            hasLoadedInitialData = true
-            showError(error, title: "library.error.title")
+            initialLoadError = error.localizedDescription
         }
     }
 
@@ -131,6 +137,10 @@ final class LibraryViewModel: ObservableObject {
         repository: any LibraryRepository,
         scope: LibraryScope
     ) async {
+        guard hasLoadedInitialData else {
+            await bootstrap(repository: repository, scope: scope)
+            return
+        }
         currentScope = scope
         guard !isImporting else {
             return

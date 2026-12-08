@@ -559,7 +559,7 @@ final class AppDatabase: @unchecked Sendable {
     }
 
     private func recoverStagedBookDeletionsIfNeeded() throws {
-        guard let fileStore else {
+        guard let fileStore, fileStore.hasStagedBookDeletions else {
             return
         }
 

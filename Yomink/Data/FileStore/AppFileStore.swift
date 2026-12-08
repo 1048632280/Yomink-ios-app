@@ -126,6 +126,10 @@ final class AppFileStore: @unchecked Sendable {
         try removeEmptyDeletionStagingDirectoryIfNeeded()
     }
 
+    var hasStagedBookDeletions: Bool {
+        FileManager.default.fileExists(atPath: deletionStagingURL().path)
+    }
+
     func recoverStagedBookDeletions(validBookIDs: Set<UUID>) throws {
         let stagingURL = deletionStagingURL()
         guard FileManager.default.fileExists(atPath: stagingURL.path) else {

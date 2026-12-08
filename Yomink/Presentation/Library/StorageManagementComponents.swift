@@ -178,6 +178,7 @@ struct StorageBookManagementCard: View {
     }
 
     var body: some View {
+        let visibleBooks = self.visibleBooks
         VStack(alignment: .leading, spacing: 12) {
             Text("storage.books.title")
                 .font(.headline)
@@ -197,7 +198,7 @@ struct StorageBookManagementCard: View {
                     .foregroundColor(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 86, alignment: .center)
             } else {
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
                     ForEach(Array(visibleBooks.enumerated()), id: \.element.id) { index, book in
                         NavigationLink {
                             StorageBookDetailPage(
@@ -218,7 +219,7 @@ struct StorageBookManagementCard: View {
                         }
                     }
                 }
-                .background(Color.white)
+                .background(Color(.secondarySystemGroupedBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
         }
@@ -403,7 +404,7 @@ private struct StorageBookUsageRow: View {
         }
         .padding(.horizontal, 14)
         .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
-        .background(Color.white)
+        .background(Color(.secondarySystemGroupedBackground))
     }
 
     private var displayTitle: String {
@@ -568,7 +569,7 @@ private struct StorageBookDetailPage: View {
             }
             .buttonStyle(.plain)
         }
-        .background(Color.white)
+        .background(Color(.secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
@@ -668,7 +669,7 @@ private struct StorageBookActionRow: View {
         }
         .padding(.horizontal, 14)
         .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
-        .background(Color.white)
+        .background(Color(.secondarySystemGroupedBackground))
         .contentShape(Rectangle())
     }
 }

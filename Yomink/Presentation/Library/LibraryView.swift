@@ -139,10 +139,12 @@ struct LibraryView: View {
 
                 ToolbarItem(placement: .navigationBarLeading) {
                     libraryLeadingToolbarContent
+                        .disabled(!isLibraryInteractive)
                 }
 
                 ToolbarItem(placement: .navigationBarTrailing) {
                     libraryTrailingToolbarContent
+                        .disabled(!isLibraryInteractive)
                 }
             }
             .background {
@@ -268,7 +270,7 @@ struct LibraryView: View {
             }
             .task(id: bootstrapTaskID) {
                 if case let .ready(services) = environment.bootstrapState {
-                    await viewModel.bootstrap(
+                    await viewModel.loadBooks(
                         repository: services.libraryRepository,
                         scope: selectedScope
                     )
@@ -343,6 +345,11 @@ struct LibraryView: View {
         }
     }
 
+    private var isLibraryInteractive: Bool {
+        if case .ready = environment.bootstrapState { return viewModel.hasLoadedInitialData }
+        return false
+    }
+
     private var currentRepository: (any LibraryRepository)? {
         switch environment.bootstrapState {
         case let .ready(services):
@@ -386,7 +393,6 @@ struct LibraryView: View {
                     selectedScope = scope
                     viewModel.exitSelection()
                     closeDrawer()
-                    reloadBooks(for: scope)
                 } onSettingsChanged: { settings in
                     viewModel.updateLibrarySettings(
                         settings,
@@ -641,8 +647,20 @@ struct LibraryView: View {
                 .buttonStyle(.borderedProminent)
                 Spacer(minLength: 0)
             }
-        case .ready:
-            if viewModel.hasLoadedInitialData {
+        case let .ready(services):
+            if let error = viewModel.initialLoadError, !viewModel.hasLoadedInitialData {
+                VStack(spacing: 16) {
+                    bootstrapErrorView(error)
+                    Button("bootstrap.retry") {
+                        Task {
+                            await viewModel.loadBooks(repository: services.libraryRepository, scope: selectedScope)
+                            processPendingSharedOpenURLIfReady()
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Spacer(minLength: 0)
+                }
+            } else if viewModel.hasLoadedInitialData {
                 if viewModel.books.isEmpty {
                     emptyShelfView
                 } else {
@@ -996,7 +1014,7 @@ struct LibraryView: View {
 
     private func processPendingSharedOpenURLIfReady() {
         guard let url = pendingSharedOpenURL,
-              case .ready = environment.bootstrapState
+              isLibraryInteractive
         else {
             return
         }
@@ -1110,24 +1128,12 @@ struct LibraryView: View {
         }
     }
 
-    private func reloadBooks(for scope: LibraryScope) {
-        if case let .ready(services) = environment.bootstrapState {
-            Task {
-                await viewModel.loadBooks(
-                    repository: services.libraryRepository,
-                    scope: scope
-                )
-            }
-        }
-    }
-
     private func normalizeFavoriteScopeIfNeeded() {
         guard selectedScope == .favorites,
               !viewModel.hasFavoriteBooks else {
             return
         }
         selectedScope = .ungrouped
-        reloadBooks(for: .ungrouped)
     }
 
     private func handleBookTap(_ book: Book) {

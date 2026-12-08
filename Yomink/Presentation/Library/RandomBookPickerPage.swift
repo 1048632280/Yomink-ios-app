@@ -22,19 +22,21 @@ struct RandomBookPickerPage: View {
                 Color(.systemGray6)
                     .ignoresSafeArea()
 
-                VStack(spacing: 0) {
-                    scopeSection
-                    Spacer(minLength: 8)
-                    carouselSection
-                    Spacer(minLength: 8)
-                    actionSection
-                    Spacer(minLength: 8)
-                    historySection
+                ScrollView(.vertical) {
+                    VStack(spacing: 0) {
+                        scopeSection
+                        Spacer(minLength: 8)
+                        carouselSection
+                        Spacer(minLength: 8)
+                        actionSection
+                        Spacer(minLength: 8)
+                        historySection
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, max(proxy.safeAreaInsets.bottom, 8))
+                    .frame(minHeight: max(proxy.size.height, 0), alignment: .top)
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, max(proxy.safeAreaInsets.bottom, 8))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
                 NavigationLink(
                     destination: RandomPickerStatsPage(
@@ -126,7 +128,7 @@ struct RandomBookPickerPage: View {
             }
         }
         .padding(12)
-        .background(Color.white)
+        .background(Color(.secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
@@ -192,7 +194,7 @@ struct RandomBookPickerPage: View {
             }
             .frame(maxWidth: .infinity)
             .frame(maxHeight: min(maxHeight * 0.58, 480), alignment: .top)
-            .background(Color.white)
+            .background(Color(.secondarySystemGroupedBackground))
             .clipShape(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
             )
@@ -272,7 +274,7 @@ struct RandomBookPickerPage: View {
         }
         .frame(height: model.cardHeight + 34)
         .padding(.vertical, 18)
-        .background(Color.white)
+        .background(Color(.secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
@@ -349,7 +351,7 @@ struct RandomBookPickerPage: View {
             }
         }
         .padding(12)
-        .background(Color.white)
+        .background(Color(.secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 

@@ -154,7 +154,7 @@ struct LibraryTagsPage: View {
                 .font(.headline)
                 .foregroundColor(.primary)
 
-            VStack(spacing: 0) {
+            LazyVStack(spacing: 0) {
                 ForEach(Array(tagUsages.enumerated()), id: \.element.id) { index, usage in
                     if isEditingTags {
                         LibraryTagListRow(

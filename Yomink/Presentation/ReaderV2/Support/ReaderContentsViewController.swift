@@ -105,16 +105,13 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
     private var searchText = ""
     private var needsSelectedChapterScroll = true
 
-    private var displayedChapterItems: [ChapterListItem] {
-        let allItems = chapters.enumerated().map { index, chapter in
-            ChapterListItem(chapter: chapter, originalIndex: index)
-        }
+    private let allChapterItems: [ChapterListItem]
+    private var displayedChapterItems: [ChapterListItem]
+
+    private func updateDisplayedChapters() {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard query.isEmpty == false else {
-            return allItems
-        }
-        return allItems.filter { item in
-            item.chapter.title.localizedCaseInsensitiveContains(query)
+        displayedChapterItems = query.isEmpty ? allChapterItems : allChapterItems.filter {
+            $0.chapter.title.localizedCaseInsensitiveContains(query)
         }
     }
 
@@ -133,6 +130,9 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
         self.bookID = bookID
         self.repository = repository
         self.chapters = chapters
+        let items = chapters.enumerated().map { ChapterListItem(chapter: $0.element, originalIndex: $0.offset) }
+        self.allChapterItems = items
+        self.displayedChapterItems = items
         self.selectedChapterIndex = selectedChapterIndex
         self.onBookmarksChanged = onBookmarksChanged
         self.onSelect = onSelect
@@ -393,6 +393,7 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
 
     private func clearCatalogSearch(animated: Bool) {
         searchText = ""
+        updateDisplayedChapters()
         searchBar.text = nil
         searchBar.resignFirstResponder()
         searchBar.setShowsCancelButton(false, animated: animated)
@@ -628,6 +629,7 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
         textDidChange searchText: String
     ) {
         self.searchText = searchText
+        updateDisplayedChapters()
         catalogJumpTarget = .bottom
         tableView.reloadData()
         updateCatalogJumpButton()

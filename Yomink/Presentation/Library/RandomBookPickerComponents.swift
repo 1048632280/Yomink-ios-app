@@ -153,7 +153,7 @@ struct RandomPickerStatsPage: View {
             if let item {
                 ZStack {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(rank == 1 ? Color.accentColor.opacity(0.2) : Color.white)
+                        .fill(rank == 1 ? Color.accentColor.opacity(0.2) : Color(.secondarySystemGroupedBackground))
 
                     VStack(spacing: 3) {
                         Text(verbatim: "\(rank)")
@@ -192,7 +192,7 @@ struct RandomPickerStatsPage: View {
                     }
                 }
             }
-            .background(Color.white)
+            .background(Color(.secondarySystemGroupedBackground))
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
     }
@@ -342,7 +342,7 @@ struct RandomPickerBookCard: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Color.white)
+        .background(Color(.secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 

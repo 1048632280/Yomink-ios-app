@@ -179,7 +179,7 @@ struct ImportBookEditPage: View {
             }
             .buttonStyle(.plain)
         }
-        .background(Color.white)
+        .background(Color(.secondarySystemGroupedBackground))
     }
 
     private var importingOverlay: some View {
@@ -287,7 +287,7 @@ private struct ImportMetadataRow: View {
         }
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        .background(Color.white)
+        .background(Color(.secondarySystemGroupedBackground))
         .contentShape(Rectangle())
     }
 
@@ -308,7 +308,7 @@ private struct ImportMetadataFieldEditor: View {
             .foregroundColor(.primary)
             .padding(.horizontal, 8)
             .padding(.top, 20)
-            .background(Color.white)
+            .background(Color(.secondarySystemGroupedBackground))
             .navigationBarBackButtonHidden(true)
             .background(InteractivePopGestureRestorer())
             .navigationBarTitleDisplayMode(.inline)

@@ -6,7 +6,7 @@ extension View {
     func storageCardStyle() -> some View {
         padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.white)
+            .background(Color(.secondarySystemGroupedBackground))
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
@@ -254,7 +254,7 @@ private struct DedicatedListRow: View {
         }
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity, minHeight: DedicatedPageStyle.rowHeight, alignment: .leading)
-        .background(Color.white)
+        .background(Color(.secondarySystemGroupedBackground))
         .overlay(alignment: .bottom) {
             DedicatedPageStyle.separator
         }
@@ -316,7 +316,7 @@ struct DedicatedGroupListRow: View {
         }
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity, minHeight: DedicatedPageStyle.rowHeight, alignment: .leading)
-        .background(isPressed ? Color(.systemGray5) : Color.white)
+        .background(isPressed ? Color(.systemGray5) : Color(.secondarySystemGroupedBackground))
         .overlay(alignment: .bottom) {
             DedicatedPageStyle.separator
         }

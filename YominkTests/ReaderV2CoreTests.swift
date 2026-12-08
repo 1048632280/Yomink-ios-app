@@ -5,6 +5,121 @@ import UIKit
 
 final class ReaderV2CoreTests: XCTestCase {
     @MainActor
+    func testInitialLibraryFailureCanRetrySettingsAndBooks() async throws {
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let settings = LibrarySettings(viewMode: .grid, sortOrder: .importedAt)
+        try await repository.saveLibrarySettings(settings)
+        let reads = StartupSettingsReads(failsFirst: true)
+        let delayed = ModuleReviewRepository(base: repository, settingsReads: reads)
+        let model = LibraryViewModel()
+        await model.loadBooks(repository: delayed, scope: .ungrouped)
+        XCTAssertFalse(model.hasLoadedInitialData)
+        XCTAssertNotNil(model.initialLoadError)
+        await model.loadBooks(repository: delayed, scope: .ungrouped)
+        XCTAssertTrue(model.hasLoadedInitialData)
+        XCTAssertNil(model.initialLoadError)
+        XCTAssertEqual(model.settings, settings)
+        let readCount = await reads.count
+        XCTAssertEqual(readCount, 2)
+    }
+
+    @MainActor
+    func testScopeRefreshDoesNotReinitializeLibrarySettings() async throws {
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let group = try await repository.createGroup(name: "目标分组")
+        let reads = StartupSettingsReads()
+        let delayed = ModuleReviewRepository(base: repository, settingsReads: reads)
+        let model = LibraryViewModel()
+        await model.loadBooks(repository: delayed, scope: .ungrouped)
+        await model.loadBooks(repository: delayed, scope: .group(group.id))
+        await model.loadBooks(repository: delayed, scope: .all)
+        let readCount = await reads.count
+        XCTAssertEqual(readCount, 1)
+        XCTAssertEqual(model.currentScope, .all)
+    }
+
+    @MainActor
+    func testInitialLibrarySnapshotCannotOverrideNewDisplaySettings() async throws {
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let readGate = ModuleReviewGate()
+        let saveGate = ModuleReviewGate()
+        addTeardownBlock { await readGate.release(); await saveGate.release() }
+        let delayed = ModuleReviewRepository(base: repository, settingsReadGate: readGate, settingsSaveGate: saveGate)
+        let model = LibraryViewModel()
+        let loading = Task { await model.loadBooks(repository: delayed, scope: .ungrouped) }
+        for _ in 0..<200 {
+            let entered = await readGate.entered
+            if entered { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let settings = LibrarySettings(viewMode: .grid, sortOrder: .importedAt)
+        model.updateLibrarySettings(settings, repository: delayed)
+        await readGate.release()
+        await loading.value
+        XCTAssertEqual(model.settings, settings)
+        await saveGate.release()
+        for _ in 0..<200 {
+            if try await repository.fetchLibrarySettings() == settings { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(model.settings, settings)
+    }
+
+    @MainActor
+    func testTagCloudKeepsLabelsAndFramesWhenDataIsUnchanged() {
+        let cloud = TagWordCloudUIKitView()
+        cloud.frame = CGRect(x: 0, y: 0, width: 320, height: 260)
+        let tags = (0..<20).map { index in
+            BookTagUsage(tag: BookTag(id: UUID(), name: "标签\(index)", createdAt: Date()), bookCount: index)
+        }
+        cloud.configure(tagUsages: tags, onSelect: { _ in })
+        cloud.layoutIfNeeded()
+        let labels = cloud.subviews.compactMap { $0 as? UILabel }
+        let frames = labels.map(\.frame)
+        cloud.configure(tagUsages: tags, onSelect: { _ in })
+        cloud.setNeedsLayout()
+        cloud.layoutIfNeeded()
+        XCTAssertEqual(cloud.subviews.map(ObjectIdentifier.init), labels.map(ObjectIdentifier.init))
+        XCTAssertEqual(labels.map(\.frame), frames)
+        cloud.frame.size.width = 240
+        cloud.layoutIfNeeded()
+        XCTAssertEqual(cloud.subviews.count, tags.count)
+        XCTAssertTrue(labels.allSatisfy { cloud.bounds.contains($0.frame) })
+    }
+
+    @MainActor
+    func testCatalogFilteringKeepsOriginalChapterSelection() throws {
+        let fixture = makeBookFixture()
+        let controller = ReaderContentsViewController(
+            bookID: fixture.book.id,
+            repository: PreviewLibraryRepository(), chapters: fixture.chapters,
+            selectedChapterIndex: 0, onBookmarksChanged: { _ in }, onSelect: { _ in }
+        )
+        controller.loadViewIfNeeded()
+        let table = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UITableView }.first)
+        let header = try XCTUnwrap(table.tableHeaderView)
+        let search = try XCTUnwrap(header.subviews.compactMap { $0 as? UISearchBar }.first)
+        controller.searchBar(search, textDidChange: fixture.chapters[1].title)
+        XCTAssertEqual(controller.tableView(table, numberOfRowsInSection: 0), 1)
+        let cell = controller.tableView(table, cellForRowAt: IndexPath(row: 0, section: 0))
+        XCTAssertEqual(cell.textLabel?.text, "2.\(fixture.chapters[1].title)")
+        controller.searchBar(search, textDidChange: "")
+        XCTAssertEqual(controller.tableView(table, numberOfRowsInSection: 0), fixture.chapters.count)
+    }
+
+    @MainActor
+    func testBookEditorScrollsFormWithinKeyboardLayout() throws {
+        let fixture = makeBookFixture()
+        let controller = ReaderBookDetailEditViewController(book: fixture.book, repository: PreviewLibraryRepository(), onSaved: { _ in })
+        controller.loadViewIfNeeded()
+        controller.view.frame = CGRect(x: 0, y: 0, width: 667, height: 210)
+        controller.view.layoutIfNeeded()
+        let scroll = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UIScrollView }.first)
+        XCTAssertEqual(scroll.keyboardDismissMode, .interactive)
+        XCTAssertGreaterThan(scroll.contentSize.height, scroll.bounds.height)
+    }
+
+    @MainActor
     func testPreloaderCancelledTaskCannotClearReplacement() async throws {
         let preloader = ReaderChapterPreloader()
         let oldGate = ModuleReviewGate()
@@ -2889,6 +3004,9 @@ private struct ModuleReviewRepository: LibraryRepository {
     var favoriteGate: ModuleReviewGate? = nil
     var deletionGate: ModuleReviewGate? = nil
     var pickerSaveGate: ModuleReviewGate? = nil
+    var settingsReadGate: ModuleReviewGate? = nil
+    var settingsSaveGate: ModuleReviewGate? = nil
+    var settingsReads: StartupSettingsReads? = nil
 
     func fetchBooks(scope: LibraryScope, sortOrder: LibrarySettings.SortOrder) async throws -> [Book] {
         return try await base.fetchBooks(scope: scope, sortOrder: sortOrder)
@@ -3026,10 +3144,14 @@ private struct ModuleReviewRepository: LibraryRepository {
     }
 
     func fetchLibrarySettings() async throws -> LibrarySettings {
-        return try await base.fetchLibrarySettings()
+        if let settingsReads { try await settingsReads.read() }
+        let value = try await base.fetchLibrarySettings()
+        if let settingsReadGate { await settingsReadGate.wait() }
+        return value
     }
 
     func saveLibrarySettings(_ settings: LibrarySettings) async throws {
+        if let settingsSaveGate { await settingsSaveGate.wait() }
         try await base.saveLibrarySettings(settings)
     }
 
@@ -3066,5 +3188,17 @@ private struct ModuleReviewRepository: LibraryRepository {
         if let deletionGate { await deletionGate.wait() }
         try Task.checkCancellation()
         try await base.deleteBooks(ids: ids)
+    }
+}
+
+private actor StartupSettingsReads {
+    private(set) var count = 0
+    let failsFirst: Bool
+    init(failsFirst: Bool = false) { self.failsFirst = failsFirst }
+    func read() throws {
+        count += 1
+        if failsFirst, count == 1 {
+            throw NSError(domain: "启动读取测试", code: 1)
+        }
     }
 }

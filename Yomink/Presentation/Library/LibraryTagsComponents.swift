@@ -169,20 +169,35 @@ final class TagWordCloudUIKitView: UIView {
     private var tagUsages: [BookTagUsage] = []
     private var wordLabels: [TagWordLabel] = []
     private var onSelect: ((BookTagUsage) -> Void)?
+    private var lastLayoutBounds = CGRect.null
+    private var minBookCount = 0
+    private var maxBookCount = 0
+    private struct CollisionCell: Hashable {
+        let x: Int
+        let y: Int
+    }
+    private var collisionCells: [CollisionCell: [CGRect]] = [:]
+    private let collisionCellSize: CGFloat = 48
 
     func configure(
         tagUsages: [BookTagUsage],
         onSelect: @escaping (BookTagUsage) -> Void
     ) {
-        self.tagUsages = tagUsages
         self.onSelect = onSelect
+        guard self.tagUsages != tagUsages else { return }
+        self.tagUsages = tagUsages
+        minBookCount = tagUsages.map(\.bookCount).min() ?? 0
+        maxBookCount = tagUsages.map(\.bookCount).max() ?? 0
         rebuildLabels()
+        lastLayoutBounds = .null
         setNeedsLayout()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        guard lastLayoutBounds != bounds, bounds.width > 20, bounds.height > 20 else { return }
         layoutWordLabels()
+        lastLayoutBounds = bounds
     }
 
     private func rebuildLabels() {
@@ -228,6 +243,7 @@ final class TagWordCloudUIKitView: UIView {
         }
 
         var placedFrames: [CGRect] = []
+        collisionCells.removeAll(keepingCapacity: true)
         let cloudBounds = bounds.insetBy(dx: 3, dy: 3)
         let center = CGPoint(
             x: cloudBounds.midX,
@@ -260,7 +276,11 @@ final class TagWordCloudUIKitView: UIView {
             }
 
             label.frame = frame.integral
-            placedFrames.append(frame.insetBy(dx: -4, dy: -2))
+            let collisionFrame = frame.insetBy(dx: -4, dy: -2)
+            placedFrames.append(collisionFrame)
+            for cell in cells(intersecting: collisionFrame) {
+                collisionCells[cell, default: []].append(collisionFrame)
+            }
         }
     }
 
@@ -394,13 +414,24 @@ final class TagWordCloudUIKitView: UIView {
         return distance + jitter
     }
 
+    private func cells(intersecting rect: CGRect) -> [CollisionCell] {
+        let left = Int(floor(rect.minX / collisionCellSize))
+        let right = Int(floor(rect.maxX / collisionCellSize))
+        let top = Int(floor(rect.minY / collisionCellSize))
+        let bottom = Int(floor(rect.maxY / collisionCellSize))
+        return (left...right).flatMap { x in
+            (top...bottom).map { CollisionCell(x: x, y: $0) }
+        }
+    }
+
     private func intersects(
         _ frame: CGRect,
-        with placedFrames: [CGRect]
+        with _: [CGRect]
     ) -> Bool {
         let hitFrame = frame.insetBy(dx: -3, dy: -1)
-        return placedFrames.contains { placedFrame in
-            placedFrame.intersects(hitFrame)
+        // 保持原碰撞边距，只查询候选框附近的已排布标签。
+        return cells(intersecting: hitFrame).contains { cell in
+            collisionCells[cell]?.contains(where: { $0.intersects(hitFrame) }) == true
         }
     }
 
@@ -468,14 +499,6 @@ final class TagWordCloudUIKitView: UIView {
 
         let progress = CGFloat(usage.bookCount - minBookCount) / CGFloat(maxBookCount - minBookCount)
         return 15 + progress * 20
-    }
-
-    private var minBookCount: Int {
-        tagUsages.map(\.bookCount).min() ?? 0
-    }
-
-    private var maxBookCount: Int {
-        tagUsages.map(\.bookCount).max() ?? 0
     }
 
     @objc private func wordTapped(_ recognizer: UITapGestureRecognizer) {

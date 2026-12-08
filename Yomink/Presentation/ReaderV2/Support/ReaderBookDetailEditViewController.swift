@@ -6,6 +6,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     private var book: Book
     private let repository: any LibraryRepository
     private let onSaved: (Book) -> Void
+    private let scrollView = UIScrollView()
     private let stackView = UIStackView()
     private let titleTextField = UITextField()
     private let authorTextField = UITextField()
@@ -126,7 +127,10 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
         stackView.axis = .vertical
         stackView.spacing = 14
         stackView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stackView)
+        scrollView.keyboardDismissMode = .interactive
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scrollView)
+        scrollView.addSubview(stackView)
 
         stackView.addArrangedSubview(
             fieldRow(
@@ -149,9 +153,14 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
         stackView.addArrangedSubview(introRow())
 
         NSLayoutConstraint.activate([
-            stackView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-            stackView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            stackView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
+            scrollView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            stackView.leadingAnchor.constraint(equalTo: scrollView.frameLayoutGuide.leadingAnchor, constant: 16),
+            stackView.trailingAnchor.constraint(equalTo: scrollView.frameLayoutGuide.trailingAnchor, constant: -16),
+            stackView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 16),
+            stackView.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -16),
 
             introTextView.heightAnchor.constraint(greaterThanOrEqualToConstant: 180)
         ])

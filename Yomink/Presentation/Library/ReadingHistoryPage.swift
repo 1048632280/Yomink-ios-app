@@ -227,8 +227,8 @@ private final class ReadingHistoryCell: UITableViewCell {
 
     private func configureViews() {
         selectionStyle = .default
-        backgroundColor = .white
-        contentView.backgroundColor = .white
+        backgroundColor = .secondarySystemGroupedBackground
+        contentView.backgroundColor = .secondarySystemGroupedBackground
 
         titleLabel.font = .preferredFont(forTextStyle: .body)
         titleLabel.adjustsFontForContentSizeCategory = true

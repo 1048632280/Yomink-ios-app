@@ -105,7 +105,7 @@ struct LibrarySettingsPage: View {
             }
             .buttonStyle(.plain)
         }
-        .background(Color.white)
+        .background(Color(.secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
@@ -181,7 +181,7 @@ private struct SettingsOptionListPage<Content: View>: View {
                 VStack(spacing: 0) {
                     content()
                 }
-                .background(Color.white)
+                .background(Color(.secondarySystemGroupedBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .padding(.horizontal, 16)
                 .padding(.top, 28)
@@ -216,7 +216,7 @@ private struct SettingsListRow: View {
         }
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity, minHeight: SettingsPageStyle.rowHeight, alignment: .leading)
-        .background(Color.white)
+        .background(Color(.secondarySystemGroupedBackground))
         .contentShape(Rectangle())
     }
 }
@@ -241,7 +241,7 @@ private struct SettingsOptionRow: View {
         }
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity, minHeight: SettingsPageStyle.rowHeight, alignment: .leading)
-        .background(Color.white)
+        .background(Color(.secondarySystemGroupedBackground))
         .contentShape(Rectangle())
     }
 }

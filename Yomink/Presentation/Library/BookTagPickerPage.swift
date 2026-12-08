@@ -109,7 +109,7 @@ struct BookTagPickerPage: View {
                 .ignoresSafeArea()
 
             ScrollView {
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
                     if tagUsages.isEmpty {
                         Text("tags.empty.message")
                             .font(.subheadline)
@@ -133,7 +133,7 @@ struct BookTagPickerPage: View {
                         }
                     }
                 }
-                .background(Color.white)
+                .background(Color(.secondarySystemGroupedBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .padding(.horizontal, 16)
                 .padding(.top, 28)
@@ -222,7 +222,7 @@ private struct BookTagSelectionRow: View {
         }
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
-        .background(Color.white)
+        .background(Color(.secondarySystemGroupedBackground))
         .contentShape(Rectangle())
     }
 
