@@ -80,7 +80,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     private var settingsSaveTask: Task<Void, Never>?
     private var favoriteTask: Task<Void, Never>?
     private var bookmarkTask: Task<Void, Never>?
-    private var preloadTasks: [Int: Task<Void, Never>] = [:]
+    private var preloadTasks: [Int: (id: UUID, task: Task<Void, Never>)] = [:]
 
     init(
         book: Book,
@@ -109,7 +109,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         settingsSaveTask?.cancel()
         favoriteTask?.cancel()
         bookmarkTask?.cancel()
-        preloadTasks.values.forEach { $0.cancel() }
+        preloadTasks.values.forEach { $0.task.cancel() }
         NotificationCenter.default.removeObserver(self)
         let autoReadController = autoReadController
         Task { @MainActor in
@@ -518,7 +518,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             return
         }
         openTask?.cancel()
-        preloadTasks.values.forEach { $0.cancel() }
+        preloadTasks.values.forEach { $0.task.cancel() }
         preloadTasks.removeAll()
         paginationCache.removeAll()
         loadedScrollChapterIndexes.removeAll()
@@ -781,7 +781,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         saveTask?.cancel()
         favoriteTask?.cancel()
         bookmarkTask?.cancel()
-        preloadTasks.values.forEach { $0.cancel() }
+        preloadTasks.values.forEach { $0.task.cancel() }
         preloadTasks.removeAll()
         stopAutoReading(animated: false)
         shouldStartAutoReadAfterOpen = false
@@ -855,7 +855,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         clearTextSelection()
         lastPaginationSize = size
         openTask?.cancel()
-        preloadTasks.values.forEach { $0.cancel() }
+        preloadTasks.values.forEach { $0.task.cancel() }
         preloadTasks.removeAll()
         paginationCache.removeAll()
         loadedScrollChapterIndexes.removeAll()
@@ -887,9 +887,9 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             showLoading(true)
         }
         openTask?.cancel()
+        preloadTasks.values.forEach { $0.task.cancel() }
+        preloadTasks.removeAll()
         if activeTurnPageType == .verticalContinuous {
-            preloadTasks.values.forEach { $0.cancel() }
-            preloadTasks.removeAll()
             loadedScrollChapterIndexes.removeAll()
         }
         openTask = Task { [weak self] in
@@ -1359,90 +1359,71 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         insertsAtBeginning: Bool
     ) {
         let generation = openGeneration
-        guard let pageSize = currentPaginationSize(for: .verticalContinuous) else {
-            return
-        }
-        preloadTasks[chapterIndex] = Task { [weak self] in
-            do {
-                guard let self else {
-                    return
+        guard let pageSize = currentPaginationSize(for: .verticalContinuous) else { return }
+        let taskID = UUID()
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.preloadTasks[chapterIndex]?.id == taskID {
+                    self.preloadTasks[chapterIndex] = nil
                 }
+            }
+            do {
                 let result = try await self.makeDivisionResult(
-                    forChapterAt: chapterIndex,
-                    pageSize: pageSize,
-                    returnsHeights: true
+                    forChapterAt: chapterIndex, pageSize: pageSize, returnsHeights: true
                 )
                 try Task.checkCancellation()
-                guard self.openGeneration == generation else {
-                    self.preloadTasks[chapterIndex] = nil
-                    return
-                }
+                guard self.openGeneration == generation,
+                      self.preloadTasks[chapterIndex]?.id == taskID else { return }
                 self.paginationCache[chapterIndex] = result
-                let inserted = self.insertLoadedScrollChapter(
-                    chapterIndex,
-                    atBeginning: insertsAtBeginning
-                )
-                if let scrollContainer = self.activeContainer as? ReaderScrollContainer {
-                    if inserted,
-                       let section = self.scrollSection(forChapterAt: chapterIndex) {
-                        if insertsAtBeginning {
-                            scrollContainer.prependSections([section]) { [weak self] in
-                                self?.prunePaginationCache()
-                            }
-                        } else {
-                            scrollContainer.appendSections([section]) { [weak self] in
-                                self?.prunePaginationCache()
-                            }
-                        }
+                let inserted = self.insertLoadedScrollChapter(chapterIndex, atBeginning: insertsAtBeginning)
+                if let scrollContainer = self.activeContainer as? ReaderScrollContainer,
+                   inserted, let section = self.scrollSection(forChapterAt: chapterIndex) {
+                    let completion: () -> Void = { [weak self] in self?.prunePaginationCache() }
+                    if insertsAtBeginning {
+                        scrollContainer.prependSections([section], completion: completion)
+                    } else {
+                        scrollContainer.appendSections([section], completion: completion)
                     }
                 }
-                self.preloadTasks[chapterIndex] = nil
             } catch is CancellationError {
-                self?.preloadTasks[chapterIndex] = nil
             } catch {
                 readerV2Logger.error("ReaderV2 scroll chapter load failed: \(error.localizedDescription, privacy: .public)")
-                self?.preloadTasks[chapterIndex] = nil
             }
         }
+        preloadTasks[chapterIndex] = (taskID, task)
     }
 
     private func preloadAround(chapterIndex: Int) {
         let generation = openGeneration
-        guard let pageSize = currentPaginationSize() else {
-            return
-        }
+        guard let pageSize = currentPaginationSize() else { return }
         let returnsHeights = activeTurnPageType == .verticalContinuous
         for index in [chapterIndex - 1, chapterIndex + 1] {
-            guard chapters.indices.contains(index),
-                  paginationCache[index] == nil,
-                  preloadTasks[index] == nil else {
-                continue
-            }
-            preloadTasks[index] = Task { [weak self] in
-                do {
-                    guard let self else {
-                        return
+            guard chapters.indices.contains(index), paginationCache[index] == nil,
+                  preloadTasks[index] == nil else { continue }
+            let taskID = UUID()
+            let task = Task { [weak self] in
+                guard let self else { return }
+                defer {
+                    if self.preloadTasks[index]?.id == taskID {
+                        self.preloadTasks[index] = nil
                     }
+                }
+                do {
                     let result = try await self.makeDivisionResult(
-                        forChapterAt: index,
-                        pageSize: pageSize,
-                        returnsHeights: returnsHeights
+                        forChapterAt: index, pageSize: pageSize, returnsHeights: returnsHeights
                     )
                     try Task.checkCancellation()
-                    guard self.openGeneration == generation else {
-                        self.preloadTasks[index] = nil
-                        return
-                    }
+                    guard self.openGeneration == generation,
+                          self.preloadTasks[index]?.id == taskID else { return }
                     self.paginationCache[index] = result
-                    self.preloadTasks[index] = nil
                     self.prunePaginationCache()
                 } catch is CancellationError {
-                    self?.preloadTasks[index] = nil
                 } catch {
                     readerV2Logger.error("ReaderV2 preload failed: \(error.localizedDescription, privacy: .public)")
-                    self?.preloadTasks[index] = nil
                 }
             }
+            preloadTasks[index] = (taskID, task)
         }
     }
 
@@ -1457,7 +1438,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             visibleIndexes: scrollContainer?.visibleChapterIndexes ?? []
         )
         for index in Array(preloadTasks.keys) where !retained.contains(index) {
-            preloadTasks.removeValue(forKey: index)?.cancel()
+            preloadTasks.removeValue(forKey: index)?.task.cancel()
         }
         scrollContainer?.retainChapters(retained)
         loadedScrollChapterIndexes.removeAll { !retained.contains($0) }
@@ -1836,7 +1817,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             let record = self.recordForCurrentPage()
             self.paginationCache.removeAll()
             self.loadedScrollChapterIndexes.removeAll()
-            self.preloadTasks.values.forEach { $0.cancel() }
+            self.preloadTasks.values.forEach { $0.task.cancel() }
             self.preloadTasks.removeAll()
             if let record {
                 self.open(record: record, animated: false)
@@ -2242,7 +2223,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         openGeneration += 1
         let generation = openGeneration
         openTask?.cancel()
-        preloadTasks.values.forEach { $0.cancel() }
+        preloadTasks.values.forEach { $0.task.cancel() }
         preloadTasks.removeAll()
         openTask = Task { [weak self] in
             do {
@@ -2284,7 +2265,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
                     return
                 }
 
-                self.preloadTasks.values.forEach { $0.cancel() }
+                self.preloadTasks.values.forEach { $0.task.cancel() }
                 self.preloadTasks.removeAll()
                 self.paginationCache.removeAll()
                 self.loadedScrollChapterIndexes.removeAll()
@@ -2335,7 +2316,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
                 if self.chapters.indices.contains(nextChapterIndex),
                    self.paginationCache[nextChapterIndex] == nil {
                     if let preloadTask = self.preloadTasks[nextChapterIndex] {
-                        preloadTask.cancel()
+                        preloadTask.task.cancel()
                         self.preloadTasks[nextChapterIndex] = nil
                     }
                     if let nextResult = try? await self.makeDivisionResult(
@@ -2461,7 +2442,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
            entryPageMode != .scroll {
             let record = recordForCurrentPage()
             openTask?.cancel()
-            preloadTasks.values.forEach { $0.cancel() }
+            preloadTasks.values.forEach { $0.task.cancel() }
             preloadTasks.removeAll()
             paginationCache.removeAll()
             loadedScrollChapterIndexes.removeAll()

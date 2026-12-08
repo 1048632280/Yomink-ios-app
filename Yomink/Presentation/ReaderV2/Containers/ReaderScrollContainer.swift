@@ -68,8 +68,10 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         widgetVisibility: ReaderSettings.WidgetVisibility = .default,
         preservesVisualPosition: Bool = false
     ) {
-        let oldContentHeight = tableView.contentSize.height
-        let oldOffset = tableView.contentOffset
+        let anchor = preservesVisualPosition ? visualAnchor() : nil
+        let wasProgrammatic = isProgrammaticScroll
+        isProgrammaticScroll = true
+        defer { isProgrammaticScroll = wasProgrammatic }
 
         self.sections = sections
         self.layout = layout
@@ -86,11 +88,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         tableView.reloadData()
         tableView.layoutIfNeeded()
 
-        if preservesVisualPosition {
-            let delta = tableView.contentSize.height - oldContentHeight
-            let nextOffset = CGPoint(x: oldOffset.x, y: oldOffset.y + delta)
-            tableView.setContentOffset(clampedContentOffset(nextOffset), animated: false)
-        }
+        restoreVisualAnchor(anchor)
         updateCurrentWidgetContent()
     }
 
@@ -125,8 +123,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
             completion?()
             return
         }
-        let oldContentHeight = tableView.contentSize.height
-        let oldOffset = tableView.contentOffset
+        let anchor = visualAnchor()
         sections.insert(contentsOf: newSections, at: 0)
         updateTableInsets()
         tableView.performBatchUpdates {
@@ -139,9 +136,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
                 return
             }
             self.tableView.layoutIfNeeded()
-            let delta = self.tableView.contentSize.height - oldContentHeight
-            let nextOffset = CGPoint(x: oldOffset.x, y: oldOffset.y + delta)
-            self.tableView.setContentOffset(self.clampedContentOffset(nextOffset), animated: false)
+            self.restoreVisualAnchor(anchor)
             self.updateCurrentWidgetContent()
             completion?()
         }
@@ -158,29 +153,53 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         guard retained.count != sections.count else {
             return
         }
-        // 删除屏幕上方的章节时，以同一行和行内偏移保持视觉位置。
-        let anchor = (tableView.indexPathsForVisibleRows ?? []).min {
-            $0.section == $1.section ? $0.row < $1.row : $0.section < $1.section
-        }
-        let anchorModel = anchor.flatMap { indexPath -> ReaderPageModel? in
-            guard sections.indices.contains(indexPath.section),
-                  sections[indexPath.section].pageModels.indices.contains(indexPath.row) else {
-                return nil
-            }
-            return sections[indexPath.section].pageModels[indexPath.row]
-        }
-        let anchorY = anchor.map { tableView.contentOffset.y - tableView.rectForRow(at: $0).minY } ?? 0
+        let anchor = visualAnchor()
         let wasProgrammatic = isProgrammaticScroll
         isProgrammaticScroll = true
         defer { isProgrammaticScroll = wasProgrammatic }
         sections = retained
         tableView.reloadData()
         tableView.layoutIfNeeded()
-        if let anchorModel, let newIndexPath = indexPath(for: anchorModel) {
-            let offset = CGPoint(x: tableView.contentOffset.x, y: tableView.rectForRow(at: newIndexPath).minY + anchorY)
-            tableView.setContentOffset(clampedContentOffset(offset), animated: false)
-        }
+        restoreVisualAnchor(anchor)
         updateCurrentWidgetContent()
+    }
+
+    private struct VisualAnchor {
+        let chapterIndex: Int
+        let pageIndex: Int
+        let offset: CGPoint
+    }
+
+    private func visualAnchor() -> VisualAnchor? {
+        guard let indexPath = (tableView.indexPathsForVisibleRows ?? []).min(by: {
+            $0.section == $1.section ? $0.row < $1.row : $0.section < $1.section
+        }), sections.indices.contains(indexPath.section),
+           sections[indexPath.section].pageModels.indices.contains(indexPath.row) else {
+            return nil
+        }
+        let model = sections[indexPath.section].pageModels[indexPath.row]
+        return VisualAnchor(
+            chapterIndex: model.chapterIndex,
+            pageIndex: model.pageIndex,
+            offset: CGPoint(
+                x: tableView.contentOffset.x,
+                y: tableView.contentOffset.y - tableView.rectForRow(at: indexPath).minY
+            )
+        )
+    }
+
+    private func restoreVisualAnchor(_ anchor: VisualAnchor?) {
+        guard let anchor,
+              let section = sections.firstIndex(where: { $0.chapterIndex == anchor.chapterIndex }),
+              let row = sections[section].pageModels.firstIndex(where: { $0.pageIndex == anchor.pageIndex }) else {
+            return
+        }
+        // 使用同一行的局部偏移，顶部插入、底部追加和淘汰章节都不会改变阅读位置。
+        let rowRect = tableView.rectForRow(at: IndexPath(row: row, section: section))
+        tableView.setContentOffset(
+            clampedContentOffset(CGPoint(x: anchor.offset.x, y: rowRect.minY + anchor.offset.y)),
+            animated: false
+        )
     }
 
     func display(

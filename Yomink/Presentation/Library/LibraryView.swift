@@ -1224,23 +1224,11 @@ struct LibraryView: View {
             return
         }
 
-        let scopeAfterChange: LibraryScope = selectedScope == .favorites
-            && viewModel.books.filter(\.isFavorite).count <= 1
-            ? .ungrouped
-            : selectedScope
-
-        Task {
-            do {
-                _ = try await repository.setBookFavorite(id: book.id, isFavorite: false)
-                selectedScope = scopeAfterChange
-                await viewModel.loadBooks(
-                    repository: repository,
-                    scope: scopeAfterChange
-                )
-            } catch {
-                viewModel.showError(error, title: "library.favorite.error.title")
-            }
-        }
+        viewModel.setBookFavorite(
+            id: book.id,
+            isFavorite: false,
+            repository: repository
+        )
     }
 
     private func requestDeleteBooks(_ ids: Set<UUID>) {

@@ -328,8 +328,7 @@ final class LibraryViewModel: ObservableObject {
     func setBookFavorite(
         id: UUID,
         isFavorite: Bool,
-        repository: any LibraryRepository,
-        scope: LibraryScope
+        repository: any LibraryRepository
     ) {
         Task {
             do {

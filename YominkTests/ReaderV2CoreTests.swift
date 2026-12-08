@@ -90,6 +90,39 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(model.books.map(\.id), [book.id])
     }
 
+    @MainActor
+    func testDelayedFavoriteRemovalRefreshesCurrentScope() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let group = try await repository.createGroup(name: "切换目标分组")
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        _ = try await repository.setBookFavorite(id: book.id, isFavorite: true)
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: repository, favoriteGate: gate)
+        let model = LibraryViewModel()
+        await model.loadBooks(repository: delayed, scope: .favorites)
+        XCTAssertEqual(model.books.map(\.id), [book.id])
+        model.setBookFavorite(id: book.id, isFavorite: false, repository: delayed)
+        var didEnter = false
+        for _ in 0..<200 {
+            didEnter = await gate.entered
+            if didEnter { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(didEnter)
+        await model.loadBooks(repository: delayed, scope: .group(group.id))
+        await gate.release()
+        for _ in 0..<200 {
+            if model.allBooks.first(where: { $0.id == book.id })?.isFavorite == false { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(model.currentScope, .group(group.id))
+        XCTAssertTrue(model.books.isEmpty)
+        XCTAssertEqual(model.allBooks.first(where: { $0.id == book.id })?.isFavorite, false)
+    }
+
     func testLastPageWidgetProgressMatchesPersistedOriginalAnchor() throws {
         let fixture = makeBookFixture()
         let bridge = ReaderProgressBridge(book: fixture.book, chapters: fixture.chapters)
@@ -253,6 +286,51 @@ final class ReaderV2CoreTests: XCTestCase {
         )
         XCTAssertEqual(retained, Set(47...55))
         XCTAssertTrue(ReaderPageCalculator.cachedChapterIndexes(around: 0, chapterCount: 0).isEmpty)
+    }
+
+    @MainActor
+    func testScrollReloadAppendingChapterPreservesVisiblePosition() {
+        let container = ReaderScrollContainer()
+        container.loadViewIfNeeded()
+        container.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let sections = (0..<3).map { index -> ReaderScrollSection in
+            let model = readerV2PageModel(pageIndex: 0, pageCount: 1, chapterIndex: index)
+            var section = readerV2ScrollSection(chapterIndex: index, model: model)
+            section.heights = [1200]
+            return section
+        }
+        container.reload(sections: Array(sections.prefix(2)), layout: .phone, theme: .standard)
+        container.view.layoutIfNeeded()
+        container.tableView.setContentOffset(CGPoint(x: 0, y: 300), animated: false)
+        container.tableView.layoutIfNeeded()
+        let visible = container.visibleChapterIndexes
+        let oldOffset = container.tableView.contentOffset.y
+        container.reload(sections: sections, layout: .phone, theme: .standard, preservesVisualPosition: true)
+        XCTAssertEqual(container.visibleChapterIndexes, visible)
+        XCTAssertEqual(container.tableView.contentOffset.y, oldOffset, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testScrollReloadPrependingChapterPreservesLocalRowOffset() {
+        let container = ReaderScrollContainer()
+        container.loadViewIfNeeded()
+        container.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let sections = (0..<3).map { index -> ReaderScrollSection in
+            let model = readerV2PageModel(pageIndex: 0, pageCount: 1, chapterIndex: index)
+            var section = readerV2ScrollSection(chapterIndex: index, model: model)
+            section.heights = [1200]
+            return section
+        }
+        container.reload(sections: Array(sections.suffix(2)), layout: .phone, theme: .standard)
+        container.view.layoutIfNeeded()
+        let oldRect = container.tableView.rectForRow(at: IndexPath(row: 0, section: 0))
+        container.tableView.setContentOffset(CGPoint(x: 0, y: oldRect.minY + 300), animated: false)
+        container.tableView.layoutIfNeeded()
+        let visible = container.visibleChapterIndexes
+        container.reload(sections: sections, layout: .phone, theme: .standard, preservesVisualPosition: true)
+        let newRect = container.tableView.rectForRow(at: IndexPath(row: 0, section: 1))
+        XCTAssertEqual(container.visibleChapterIndexes, visible)
+        XCTAssertEqual(container.tableView.contentOffset.y - newRect.minY, 300, accuracy: 0.5)
     }
 
     @MainActor
@@ -2599,6 +2677,7 @@ private struct ModuleReviewRepository: LibraryRepository {
     let base: any LibraryRepository
     var tagsGate: ModuleReviewGate? = nil
     var moveGate: ModuleReviewGate? = nil
+    var favoriteGate: ModuleReviewGate? = nil
 
     func fetchBooks(scope: LibraryScope, sortOrder: LibrarySettings.SortOrder) async throws -> [Book] {
         return try await base.fetchBooks(scope: scope, sortOrder: sortOrder)
@@ -2671,6 +2750,7 @@ private struct ModuleReviewRepository: LibraryRepository {
     }
 
     func setBookFavorite(id: UUID, isFavorite: Bool) async throws -> Book {
+        if let favoriteGate { await favoriteGate.wait() }
         return try await base.setBookFavorite(id: id, isFavorite: isFavorite)
     }
 

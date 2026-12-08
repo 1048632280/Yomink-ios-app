@@ -122,8 +122,7 @@ struct RandomBookPickerPage: View {
             await loadPickerData()
         }
         .onDisappear {
-            drawTask?.cancel()
-            drawTask = nil
+            cancelDraw()
         }
         .alert(
             "randomPicker.error.title",
@@ -590,8 +589,19 @@ struct RandomBookPickerPage: View {
             * (clampedProgress * (clampedProgress * 6 - 15) + 10)
     }
 
+    private func cancelDraw() {
+        drawGeneration += 1
+        drawTask?.cancel()
+        drawTask = nil
+        isDrawing = false
+        activeDrawBaseState = .default
+        resetMessageID = UUID()
+        showsCooldownResetMessage = false
+        refreshCarouselSeed()
+    }
+
     private func skipAnimation() {
-        guard let winner = carouselBooks.last else {
+        guard isDrawing, let winner = carouselBooks.last else {
             return
         }
         let targetIndex = max(carouselBooks.count - 1, 0)

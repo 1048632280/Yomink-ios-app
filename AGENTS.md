@@ -1,0 +1,53 @@
+# 项目协作规范
+
+## 文件处理
+
+- 所有文件读写使用 UTF-8 编码，修改文件时不要改变原有编码。
+- 执行本地 shell 命令默认使用 PowerShell 7。
+- 代码注释使用中文。
+
+## 代码逻辑与编码哲学规范
+
+以下原则用于指导代码设计、实现演进与依赖使用，防止过度设计、代码腐化与临时拼凑。
+
+### 一、演进与变更原则
+
+#### 1. 不保留向后兼容，直接清理废弃路径
+
+> Do not preserve backward compatibility. Remove obsolete paths instead of adding compatibility layers, fallbacks, or migrations.
+
+- 核心要求：需求或设计变更时，直接移除旧路径并同步更新调用方，保持代码库中只有一套干净的当前逻辑。
+- 避免做法：为了“稳妥”而保留废弃函数、增加兼容层（compatibility layers）、编写兜底回退逻辑（fallbacks）或冗余的迁移代码。
+
+#### 2. 渐进式分层演进
+
+> Grow the system in layers. Start from the smallest version that works end to end, and add each new capability on top of a product that already works. Never trade a working product for unfinished complexity.
+
+- 核心要求：从能够端到端跑通的最小可用版本起步，在已经能正常工作的产品之上逐层叠加新能力。
+- 避免做法：一次性铺开过大范围的重构或特性开发，导致系统长时间处于无法运行、半成品的复杂状态。
+
+### 二、设计与实现原则
+
+#### 3. 极简实现（YAGNI）
+
+> Choose the simplest implementation that fully meets the current requirements. Avoid speculative abstractions, configuration, and indirection.
+
+- 核心要求：选择能够完全满足当前需求的最简方案，降低代码的阅读与维护成本。
+- 避免做法：为假想的未来需求提前编写猜测性抽象（speculative abstractions）、多余的配置项和不必要的间接封装层（indirection）。
+
+#### 4. 模块化与关注点分离
+
+> Keep components modular and concerns clearly separated.
+
+- 核心要求：保持组件职责单一、边界清晰，不同关注点的逻辑相互解耦，便于独立理解、测试与替换。
+
+#### 5. 长期主义的架构决策
+
+> Make architectural decisions for the long term. Do not accept a stopgap that only works for now and is meant to be replaced later.
+
+- 核心要求：在涉及底层结构和模块边界的决策上着眼长远，一次做到位。
+- 避免做法：接受“先凑合用、以后再重构”的临时权宜方案（stopgap）。
+
+#### 如何平衡极简实现与长期架构
+
+极简不等于敷衍。不在功能上做超前抽象，但在模块边界与底层设计上不打折扣：既不写多余的未来代码，也不留明知要返工的技术债。
