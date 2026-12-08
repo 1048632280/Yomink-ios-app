@@ -4,6 +4,7 @@ import UIKit
 
 struct StorageUsageChartCard: View {
     let snapshot: StorageUsageSnapshot
+    @Environment(\.sizeCategory) private var sizeCategory
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -11,32 +12,47 @@ struct StorageUsageChartCard: View {
                 .font(.headline)
                 .foregroundColor(.primary)
 
-            HStack(spacing: 18) {
-                StorageDonutChart(categories: snapshot.categories)
-                    .frame(width: 132, height: 132)
-                    .overlay {
-                        VStack(spacing: 3) {
-                            Text(StorageByteCountFormatter.string(from: snapshot.totalBytes))
-                                .font(.system(size: 20, weight: .semibold))
-                                .foregroundColor(.primary)
-                                .minimumScaleFactor(0.64)
-                                .lineLimit(1)
-
-                            Text("storage.total")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                        .padding(.horizontal, 12)
-                    }
-
-                VStack(spacing: 8) {
-                    ForEach(snapshot.categories) { category in
-                        StorageLegendRow(category: category)
-                    }
+            if sizeCategory.isAccessibilityCategory {
+                total
+                chart
+                legend
+            } else {
+                HStack(spacing: 18) {
+                    chart.overlay { total.padding(.horizontal, 12) }
+                    legend
                 }
             }
         }
         .libraryCardStyle()
+    }
+
+    private var chart: some View {
+        StorageDonutChart(categories: snapshot.categories)
+            .frame(width: 132, height: 132)
+            .accessibilityHidden(true)
+    }
+
+    private var total: some View {
+        VStack(alignment: sizeCategory.isAccessibilityCategory ? .leading : .center, spacing: 3) {
+            Text(StorageByteCountFormatter.string(from: snapshot.totalBytes))
+                .font(sizeCategory.isAccessibilityCategory ? .title2.weight(.semibold) : .system(size: 20, weight: .semibold))
+                .foregroundColor(.primary)
+                .minimumScaleFactor(0.64)
+                .lineLimit(sizeCategory.isAccessibilityCategory ? nil : 1)
+
+            Text("storage.total")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var legend: some View {
+        VStack(spacing: 8) {
+            ForEach(snapshot.categories) { category in
+                StorageLegendRow(category: category)
+            }
+        }
     }
 }
 
@@ -91,30 +107,46 @@ private struct StorageDonutChart: View {
 
 private struct StorageLegendRow: View {
     let category: StorageUsageCategory
+    @Environment(\.sizeCategory) private var sizeCategory
 
     var body: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(category.kind.color)
-                .frame(width: 9, height: 9)
-
-            Text(category.kind.titleKey)
-                .font(.subheadline)
-                .foregroundColor(.primary)
-                .lineLimit(1)
-
-            Spacer(minLength: 8)
-
-            Text(verbatim: StorageByteCountFormatter.string(from: category.bytes))
-                .font(.subheadline.monospacedDigit())
-                .foregroundColor(.secondary)
-                .lineLimit(1)
+        if sizeCategory.isAccessibilityCategory {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    marker
+                    title
+                }
+                value
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
+            HStack(spacing: 8) {
+                marker
+                title.lineLimit(1)
+                Spacer(minLength: 8)
+                value.lineLimit(1)
+            }
         }
+    }
+
+    private var marker: some View {
+        Circle().fill(category.kind.color).frame(width: 9, height: 9)
+    }
+
+    private var title: some View {
+        Text(category.kind.titleKey).font(.subheadline).foregroundColor(.primary)
+    }
+
+    private var value: some View {
+        Text(verbatim: StorageByteCountFormatter.string(from: category.bytes))
+            .font(.subheadline.monospacedDigit()).foregroundColor(.secondary)
     }
 }
 
 struct StorageDashboardCard: View {
     let snapshot: StorageUsageSnapshot
+    @Environment(\.sizeCategory) private var sizeCategory
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -122,18 +154,18 @@ struct StorageDashboardCard: View {
                 .font(.headline)
                 .foregroundColor(.primary)
 
-            HStack(spacing: 12) {
-                StorageMetricTile(
-                    title: "storage.dashboard.books",
-                    value: "\(snapshot.bookCount)"
-                )
-                StorageMetricTile(
-                    title: "storage.dashboard.total",
-                    value: StorageByteCountFormatter.string(from: snapshot.totalBytes)
-                )
+            if sizeCategory.isAccessibilityCategory {
+                VStack(spacing: 12) { metrics }
+            } else {
+                HStack(spacing: 12) { metrics }
             }
         }
         .libraryCardStyle()
+    }
+
+    @ViewBuilder private var metrics: some View {
+        StorageMetricTile(title: "storage.dashboard.books", value: "\(snapshot.bookCount)")
+        StorageMetricTile(title: "storage.dashboard.total", value: StorageByteCountFormatter.string(from: snapshot.totalBytes))
     }
 }
 
@@ -161,6 +193,7 @@ private struct StorageMetricTile: View {
 }
 
 struct StorageBookManagementCard: View {
+    @Environment(\.sizeCategory) private var sizeCategory
     let repository: any LibraryRepository
     let snapshot: StorageUsageSnapshot
     private var books: [StorageBookUsage] { snapshot.books }
@@ -194,9 +227,10 @@ struct StorageBookManagementCard: View {
             Section {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("storage.books.title").font(.headline).foregroundColor(.primary)
-                    HStack(spacing: 10) {
-                        StorageSortMenu(sort: $sort)
-                        StorageFilterMenu(filter: $filter, groups: groups)
+                    if sizeCategory.isAccessibilityCategory {
+                        VStack(spacing: 10) { selectors }
+                    } else {
+                        HStack(spacing: 10) { selectors }
                     }
                 }
                 .padding(.vertical, LibraryPageStyle.cardInset)
@@ -223,6 +257,11 @@ struct StorageBookManagementCard: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder private var selectors: some View {
+        StorageSortMenu(sort: $sort)
+        StorageFilterMenu(filter: $filter, groups: groups)
     }
 }
 
@@ -326,6 +365,7 @@ private struct StorageFilterMenu: View {
 }
 
 private struct StorageSelectorLabel: View {
+    @Environment(\.sizeCategory) private var sizeCategory
     let title: LocalizedStringKey
     let value: Text
     let systemImage: String
@@ -364,7 +404,8 @@ private struct StorageSelectorLabel: View {
                 value
                     .font(.subheadline.weight(.medium))
                     .foregroundColor(.primary)
-                    .lineLimit(1)
+                    .lineLimit(sizeCategory.isAccessibilityCategory ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Spacer(minLength: 4)
@@ -374,6 +415,7 @@ private struct StorageSelectorLabel: View {
                 .foregroundColor(Color(.tertiaryLabel))
         }
         .padding(.horizontal, 10)
+        .padding(.vertical, 8)
         .frame(maxWidth: .infinity, minHeight: LibraryPageStyle.rowHeight, alignment: .leading)
         .background(LibraryPageStyle.background)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))

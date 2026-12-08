@@ -76,11 +76,30 @@ final class ReaderV2CoreTests: XCTestCase {
                 attachment.name = "library_\(name)_\(variant)"
                 attachment.lifetime = .keepAlways
                 add(attachment)
-                if let scroll = scrolls.first(where: { $0.contentSize.height > $0.bounds.height + 1 }) {
-                    scroll.setContentOffset(CGPoint(x: 0, y: max(-scroll.adjustedContentInset.top,
-                        scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)), animated: false)
-                    try await Task.sleep(nanoseconds: 100_000_000)
-                    window.layoutIfNeeded()
+                if let scroll = scrolls.max(by: { $0.contentSize.height < $1.contentSize.height }) {
+                    // 系统列表滚动后会修正预估行高，重复定位末行以覆盖真实底部。
+                    for _ in 0..<4 {
+                        if let collection = scroll as? UICollectionView,
+                           let section = (0..<collection.numberOfSections).last(where: { collection.numberOfItems(inSection: $0) > 0 }) {
+                            collection.scrollToItem(at: IndexPath(item: collection.numberOfItems(inSection: section) - 1, section: section),
+                                                    at: .bottom, animated: false)
+                        } else if let table = scroll as? UITableView,
+                                  let section = (0..<table.numberOfSections).last(where: { table.numberOfRows(inSection: $0) > 0 }) {
+                            table.scrollToRow(at: IndexPath(row: table.numberOfRows(inSection: section) - 1, section: section),
+                                              at: .bottom, animated: false)
+                        }
+                        try await Task.sleep(nanoseconds: 100_000_000)
+                        window.layoutIfNeeded()
+                    }
+                    if let collection = scroll as? UICollectionView,
+                       let section = (0..<collection.numberOfSections).last(where: { collection.numberOfItems(inSection: $0) > 0 }) {
+                        let last = IndexPath(item: collection.numberOfItems(inSection: section) - 1, section: section)
+                        XCTAssertTrue(collection.indexPathsForVisibleItems.contains(last), "\(name)-\(variant)末行不可见")
+                    } else if let table = scroll as? UITableView,
+                              let section = (0..<table.numberOfSections).last(where: { table.numberOfRows(inSection: $0) > 0 }) {
+                        let last = IndexPath(row: table.numberOfRows(inSection: section) - 1, section: section)
+                        XCTAssertTrue(table.indexPathsForVisibleRows?.contains(last) == true, "\(name)-\(variant)末行不可见")
+                    }
                     let bottom = renderer.image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
                     let bottomAttachment = XCTAttachment(image: bottom)
                     bottomAttachment.name = "library_\(name)_\(variant)_bottom"
