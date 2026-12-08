@@ -51,3 +51,19 @@
 #### 如何平衡极简实现与长期架构
 
 极简不等于敷衍。不在功能上做超前抽象，但在模块边界与底层设计上不打折扣：既不写多余的未来代码，也不留明知要返工的技术债。
+
+### 三、依赖与复用原则
+
+#### 6. 优先采用成熟可靠的外部库
+
+> Prefer established, well-maintained libraries when they reduce overall complexity or improve reliability. Do not reimplement common functionality without a clear reason.
+
+- 核心要求：当成熟、维护良好的第三方库能够降低整体复杂度或提升可靠性时，优先直接采用。
+- 避免做法：在没有明确理由的情况下，重复造轮子去实现通用基础功能。
+
+#### 7. 优先挖掘项目现有依赖
+
+> Lean on the dependencies already in the project before writing your own implementation or adding packages. Do not assume a library lacks a capability without checking its documentation and types.
+
+- 核心要求：在自己手写实现或引入新包之前，先充分检查和利用项目已有的依赖。
+- 避免做法：未查阅文档或类型定义就主观臆断现有库不支持某项能力，导致重复实现或依赖膨胀。
