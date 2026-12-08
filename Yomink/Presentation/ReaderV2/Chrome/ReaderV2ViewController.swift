@@ -188,6 +188,8 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        // 确保嵌入的阅读控制器已进入窗口后，根容器收到最新状态栏颜色。
+        updateSystemAppearance()
         restoreReaderInteractivePopGesture()
         bindReaderGesturesToInteractivePopIfNeeded()
         if navigationController?.topViewController === navigationStackControllerForReader() {

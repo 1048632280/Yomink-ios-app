@@ -2595,6 +2595,7 @@ final class ReaderV2CoreTests: XCTestCase {
             isAutoReading: false
         )
         XCTAssertFalse(controller.prefersStatusBarHidden)
+        XCTAssertEqual(controller.preferredStatusBarStyle, .lightContent)
 
         controller.update(
             settings: settings,
@@ -2679,6 +2680,61 @@ final class ReaderV2CoreTests: XCTestCase {
 
         controller.reset()
         XCTAssertFalse(controller.prefersStatusBarHidden)
+    }
+
+    @MainActor
+    func testReaderStatusBarStyleTracksTopMenuAndRestoresThroughSwiftUIHosting() async throws {
+        let reader = UIViewController()
+        let root = YominkHostingController(rootView:
+            NavigationView {
+                StatusBarReaderTestHost(controller: reader).navigationBarHidden(true)
+            }.navigationViewStyle(.stack)
+        )
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertTrue(reader.viewIfLoaded?.window === window)
+        let appearance = ReaderSystemAppearanceController(hostViewController: reader)
+        var settings = ReaderSettings.default
+        settings.autoHideStatusBar = false
+
+        for systemStyle in [UIUserInterfaceStyle.light, .dark] {
+            root.overrideUserInterfaceStyle = systemStyle
+            root.view.layoutIfNeeded()
+            let originalStyle = root.preferredStatusBarStyle
+            let originalChild = root.childForStatusBarStyle
+            let states: [(ReaderTheme, Bool, UIStatusBarStyle)] = [
+                (.standard, false, .darkContent),
+                (.standard, true, .lightContent),
+                (.standard, false, .darkContent),
+                (.dark, false, .lightContent),
+                (.dark, true, .lightContent)
+            ]
+            for (theme, menuVisible, expectedStyle) in states {
+                appearance.update(settings: settings, theme: theme, isViewVisible: true,
+                                  isTopBarVisible: menuVisible, isSettingsPanelVisible: false,
+                                  isAutoReadPanelVisible: false, isAutoReading: false)
+                XCTAssertFalse(appearance.prefersStatusBarHidden)
+                XCTAssertEqual(root.preferredStatusBarStyle, expectedStyle)
+                XCTAssertNil(root.childForStatusBarStyle)
+            }
+
+            // 打开辅助页或退出阅读时，恢复宿主原有规则；返回阅读时重新接管。
+            appearance.update(settings: settings, theme: .dark, isViewVisible: false,
+                              isTopBarVisible: true, isSettingsPanelVisible: false,
+                              isAutoReadPanelVisible: false, isAutoReading: false)
+            XCTAssertEqual(root.preferredStatusBarStyle, originalStyle)
+            XCTAssertTrue(root.childForStatusBarStyle === originalChild)
+            appearance.update(settings: settings, theme: .standard, isViewVisible: true,
+                              isTopBarVisible: true, isSettingsPanelVisible: false,
+                              isAutoReadPanelVisible: false, isAutoReading: false)
+            XCTAssertEqual(root.preferredStatusBarStyle, .lightContent)
+            appearance.reset()
+            XCTAssertEqual(root.preferredStatusBarStyle, originalStyle)
+            XCTAssertTrue(root.childForStatusBarStyle === originalChild)
+        }
     }
 
     @MainActor
@@ -3383,4 +3439,11 @@ private actor StartupSettingsReads {
             throw NSError(domain: "启动读取测试", code: 1)
         }
     }
+}
+
+@MainActor
+private struct StatusBarReaderTestHost: UIViewControllerRepresentable {
+    let controller: UIViewController
+    func makeUIViewController(context: Context) -> UIViewController { controller }
+    func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
 }

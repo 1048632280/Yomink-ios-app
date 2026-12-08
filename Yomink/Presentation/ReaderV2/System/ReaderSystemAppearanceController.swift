@@ -1,5 +1,11 @@
 import UIKit
 
+/// 由应用根容器承接阅读页的状态栏颜色，避免 SwiftUI 中间容器忽略子控制器偏好。
+@MainActor
+protocol ReaderStatusBarStyleHosting: AnyObject {
+    func setReaderStatusBarStyle(_ style: UIStatusBarStyle?)
+}
+
 struct ReaderSystemAppearanceState {
     var settings: ReaderSettings
     var theme: ReaderTheme
@@ -40,7 +46,7 @@ final class ReaderSystemAppearanceController {
     }
 
     var preferredStatusBarStyle: UIStatusBarStyle {
-        state.theme.isDark ? .lightContent : .darkContent
+        state.isTopBarVisible || state.theme.isDark ? .lightContent : .darkContent
     }
 
     func update(
@@ -117,7 +123,10 @@ final class ReaderSystemAppearanceController {
                 ancestor = current.parent
             }
 
-            if let rootViewController = hostViewController.view.window?.rootViewController {
+            if let rootViewController = hostViewController.viewIfLoaded?.window?.rootViewController {
+                (rootViewController as? ReaderStatusBarStyleHosting)?.setReaderStatusBarStyle(
+                    state.isViewVisible ? preferredStatusBarStyle : nil
+                )
                 controllers.append(rootViewController)
             }
         }

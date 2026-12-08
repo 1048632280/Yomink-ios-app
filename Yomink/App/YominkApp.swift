@@ -20,7 +20,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             .environmentObject(environment)
 
         let window = UIWindow(frame: UIScreen.main.bounds)
-        window.rootViewController = UIHostingController(rootView: rootView)
+        window.rootViewController = YominkHostingController(rootView: rootView)
         self.window = window
         window.makeKeyAndVisible()
 
@@ -46,6 +46,26 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func applicationOpenURL(_ url: URL) {
         ExternalOpenURLRelay.shared.receive(url)
+    }
+}
+
+/// 阅读期间由根容器直接提供状态栏颜色，离开后恢复 SwiftUI 默认行为。
+final class YominkHostingController<Content: View>: UIHostingController<Content>, ReaderStatusBarStyleHosting {
+    private var readerStatusBarStyle: UIStatusBarStyle?
+
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        readerStatusBarStyle ?? super.preferredStatusBarStyle
+    }
+
+    override var childForStatusBarStyle: UIViewController? {
+        if readerStatusBarStyle != nil { return nil }
+        return super.childForStatusBarStyle
+    }
+
+    func setReaderStatusBarStyle(_ style: UIStatusBarStyle?) {
+        guard readerStatusBarStyle != style else { return }
+        readerStatusBarStyle = style
+        setNeedsStatusBarAppearanceUpdate()
     }
 }
 
