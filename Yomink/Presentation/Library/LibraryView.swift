@@ -625,13 +625,7 @@ struct LibraryView: View {
     private var contentView: some View {
         switch environment.bootstrapState {
         case .bootstrapping:
-            VStack(spacing: 12) {
-                ProgressView()
-                Text("bootstrap.loading.message")
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
-                Spacer(minLength: 0)
-            }
+            EmptyView()
         case let .failed(bootstrapError):
             VStack(spacing: 16) {
                 bootstrapErrorView(bootstrapError)
@@ -648,12 +642,12 @@ struct LibraryView: View {
                 Spacer(minLength: 0)
             }
         case .ready:
-            if !viewModel.hasLoadedInitialData {
-                shelfSkeletonView
-            } else if viewModel.books.isEmpty {
-                emptyShelfView
-            } else {
-                shelfContentView
+            if viewModel.hasLoadedInitialData {
+                if viewModel.books.isEmpty {
+                    emptyShelfView
+                } else {
+                    shelfContentView
+                }
             }
         }
     }
@@ -785,44 +779,6 @@ struct LibraryView: View {
         }
         .padding(-24)
         .background(Color(.systemGray6))
-    }
-
-    private var shelfSkeletonView: some View {
-        VStack(spacing: 12) {
-            ForEach(0..<5, id: \.self) { _ in
-                HStack(spacing: 14) {
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(Color(.tertiarySystemFill))
-                        .frame(width: 42, height: 58)
-
-                    VStack(alignment: .leading, spacing: 9) {
-                        RoundedRectangle(cornerRadius: 3)
-                            .fill(Color(.tertiarySystemFill))
-                            .frame(height: 13)
-                            .frame(maxWidth: 180, alignment: .leading)
-
-                        RoundedRectangle(cornerRadius: 3)
-                            .fill(Color(.tertiarySystemFill))
-                            .frame(height: 10)
-                            .frame(maxWidth: 112, alignment: .leading)
-
-                        RoundedRectangle(cornerRadius: 3)
-                            .fill(Color(.tertiarySystemFill))
-                            .frame(height: 10)
-                            .frame(maxWidth: 220, alignment: .leading)
-                    }
-
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 2)
-                .padding(.vertical, 8)
-            }
-
-            Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 
     private var selectionActionBar: some View {
