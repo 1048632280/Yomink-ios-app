@@ -116,64 +116,65 @@ struct ImportBookEditPage: View {
     }
 
     private var metadataRows: some View {
-        LibraryPlainList {
-            NavigationLink {
-                ImportMetadataFieldEditor(
-                    title: "import.field.title",
-                    text: $title
-                )
-            } label: {
-                ImportMetadataRow(
-                    title: "import.field.title",
-                    value: title
-                )
-            }
-            .buttonStyle(.plain)
-            .libraryListRow()
+        LibraryGroupedList {
+            Section {
+                NavigationLink {
+                    ImportMetadataFieldEditor(
+                        title: "import.field.title",
+                        text: $title
+                    )
+                } label: {
+                    ImportMetadataRow(
+                        title: "import.field.title",
+                        value: title
+                    )
+                }
+                .buttonStyle(.plain)
+                .libraryGroupedRow()
 
-            NavigationLink {
-                ImportMetadataFieldEditor(
-                    title: "import.field.author",
-                    text: $author
-                )
-            } label: {
-                ImportMetadataRow(
-                    title: "import.field.author",
-                    value: author
-                )
-            }
-            .buttonStyle(.plain)
-            .libraryListRow()
+                NavigationLink {
+                    ImportMetadataFieldEditor(
+                        title: "import.field.author",
+                        text: $author
+                    )
+                } label: {
+                    ImportMetadataRow(
+                        title: "import.field.author",
+                        value: author
+                    )
+                }
+                .buttonStyle(.plain)
+                .libraryGroupedRow()
 
-            NavigationLink {
-                ImportMetadataFieldEditor(
-                    title: "import.field.intro",
-                    text: $intro
-                )
-            } label: {
-                ImportMetadataRow(
-                    title: "import.field.intro",
-                    value: intro
-                )
-            }
-            .buttonStyle(.plain)
-            .libraryListRow()
+                NavigationLink {
+                    ImportMetadataFieldEditor(
+                        title: "import.field.intro",
+                        text: $intro
+                    )
+                } label: {
+                    ImportMetadataRow(
+                        title: "import.field.intro",
+                        value: intro
+                    )
+                }
+                .buttonStyle(.plain)
+                .libraryGroupedRow()
 
-            NavigationLink {
-                BookTagPickerPage(
-                    repository: repository,
-                    selectedTagIDs: $selectedTagIDs
-                )
-            } label: {
-                ImportMetadataRow(
-                    title: "tags.field.title",
-                    value: selectedTagsSummary
-                )
+                NavigationLink {
+                    BookTagPickerPage(
+                        repository: repository,
+                        selectedTagIDs: $selectedTagIDs
+                    )
+                } label: {
+                    ImportMetadataRow(
+                        title: "tags.field.title",
+                        value: selectedTagsSummary
+                    )
+                }
+                .buttonStyle(.plain)
+                .libraryGroupedRow()
             }
-            .buttonStyle(.plain)
-            .libraryListRow()
         }
-        .background(LibraryPageStyle.surface)
     }
 
     private var importingOverlay: some View {
@@ -276,9 +277,7 @@ private struct ImportMetadataRow: View {
             }
 
         }
-        .padding(.horizontal, LibraryPageStyle.horizontalInset)
         .frame(maxWidth: .infinity, minHeight: LibraryPageStyle.rowHeight, alignment: .leading)
-        .background(LibraryPageStyle.surface)
         .contentShape(Rectangle())
     }
 

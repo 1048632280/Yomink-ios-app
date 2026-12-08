@@ -36,9 +36,9 @@ struct LibrarySettingsPage: View {
             LibraryPageStyle.background
                 .ignoresSafeArea()
 
-            LibraryCardList(rowCount: 3) { settingsSection }
-                .padding(.horizontal, LibraryPageStyle.horizontalInset)
-                .padding(.top, LibraryPageStyle.topInset)
+            LibraryGroupedList {
+                Section { settingsSection }
+            }
 
         }
         .navigationBarBackButtonHidden(true)
@@ -71,7 +71,7 @@ struct LibrarySettingsPage: View {
                 )
             }
             .buttonStyle(.plain)
-            .libraryListRow()
+            .libraryGroupedRow()
 
             NavigationLink {
                 SettingsViewModePage(selection: $settings.viewMode)
@@ -82,7 +82,7 @@ struct LibrarySettingsPage: View {
                 )
             }
             .buttonStyle(.plain)
-            .libraryListRow()
+            .libraryGroupedRow()
 
             NavigationLink {
                 StorageManagementPage(
@@ -98,7 +98,7 @@ struct LibrarySettingsPage: View {
                 )
             }
             .buttonStyle(.plain)
-            .libraryListRow()
+            .libraryGroupedRow()
         }
 
     }
@@ -121,7 +121,7 @@ private struct SettingsSortOrderPage: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .libraryListRow()
+                .libraryGroupedRow()
 
             }
         }
@@ -143,7 +143,7 @@ private struct SettingsViewModePage: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .libraryListRow()
+                .libraryGroupedRow()
 
             }
         }
@@ -167,9 +167,9 @@ private struct SettingsOptionListPage<Content: View>: View {
             LibraryPageStyle.background
                 .ignoresSafeArea()
 
-            LibraryCardList(rowCount: 2) { content() }
-                .padding(.horizontal, LibraryPageStyle.horizontalInset)
-                .padding(.top, LibraryPageStyle.topInset)
+            LibraryGroupedList {
+                Section { content() }
+            }
 
         }
         .navigationTitle(title)
@@ -196,9 +196,7 @@ private struct SettingsListRow: View {
                 .lineLimit(1)
 
         }
-        .padding(.horizontal, LibraryPageStyle.horizontalInset)
         .frame(maxWidth: .infinity, minHeight: SettingsPageStyle.rowHeight, alignment: .leading)
-        .background(LibraryPageStyle.surface)
         .contentShape(Rectangle())
     }
 }
@@ -221,9 +219,7 @@ private struct SettingsOptionRow: View {
                     .foregroundColor(.accentColor)
             }
         }
-        .padding(.horizontal, LibraryPageStyle.horizontalInset)
         .frame(maxWidth: .infinity, minHeight: SettingsPageStyle.rowHeight, alignment: .leading)
-        .background(LibraryPageStyle.surface)
         .contentShape(Rectangle())
     }
 }

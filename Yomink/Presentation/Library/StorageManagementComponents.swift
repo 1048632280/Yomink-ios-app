@@ -162,15 +162,14 @@ private struct StorageMetricTile: View {
 
 struct StorageBookManagementCard: View {
     let repository: any LibraryRepository
-    let books: [StorageBookUsage]
-    let groups: [BookGroup]
+    let snapshot: StorageUsageSnapshot
+    private var books: [StorageBookUsage] { snapshot.books }
+    private var groups: [BookGroup] { snapshot.groups }
     @Binding var sort: StorageBookSort
     @Binding var filter: StorageBookFilter
     let onOpenBook: (Book) -> Void
     let onExportBook: (Book) -> Void
     let onDeleteBook: (Book) -> Void
-
-    let summary: AnyView
 
     private var visibleBooks: [StorageBookUsage] {
         let now = Date()
@@ -181,38 +180,46 @@ struct StorageBookManagementCard: View {
 
     var body: some View {
         let visibleBooks = self.visibleBooks
-        LibraryPlainList {
-            summary
-                .listRowInsets(EdgeInsets(top: 20, leading: 16, bottom: 18, trailing: 16))
-                .listRowBackground(LibraryPageStyle.background)
-                .listRowSeparator(.hidden)
-            VStack(alignment: .leading, spacing: 12) {
-                Text("storage.books.title").font(.headline).foregroundColor(.primary)
-                HStack(spacing: 10) {
-                    StorageSortMenu(sort: $sort)
-                    StorageFilterMenu(filter: $filter, groups: groups)
-                }
+        LibraryGroupedList {
+            Section {
+                StorageUsageChartCard(snapshot: snapshot)
+                    .listRowInsets(EdgeInsets())
+                    .libraryGroupedRow()
             }
-            .libraryCardStyle()
-            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-            .listRowBackground(LibraryPageStyle.background)
-            .listRowSeparator(.hidden)
-            if visibleBooks.isEmpty {
-                Text("storage.books.empty")
-                    .font(.subheadline).foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 86)
-                    .libraryListRow()
-            } else {
-                ForEach(visibleBooks) { book in
-                    NavigationLink {
-                        StorageBookDetailPage(
-                            repository: repository, bookUsage: book, groups: groups,
-                            onOpenBook: onOpenBook, onExportBook: onExportBook, onDeleteBook: onDeleteBook
-                        )
-                    } label: {
-                        StorageBookUsageRow(book: book)
+            Section {
+                StorageDashboardCard(snapshot: snapshot)
+                    .listRowInsets(EdgeInsets())
+                    .libraryGroupedRow()
+            }
+            Section {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("storage.books.title").font(.headline).foregroundColor(.primary)
+                    HStack(spacing: 10) {
+                        StorageSortMenu(sort: $sort)
+                        StorageFilterMenu(filter: $filter, groups: groups)
                     }
-                    .libraryListRow()
+                }
+                .padding(.vertical, LibraryPageStyle.cardInset)
+                .listRowSeparator(.hidden)
+                .libraryGroupedRow()
+                if visibleBooks.isEmpty {
+                    Text("storage.books.empty")
+                        .font(.subheadline).foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 86)
+                        .listRowSeparator(.hidden)
+                        .libraryGroupedRow()
+                } else {
+                    ForEach(visibleBooks) { book in
+                        NavigationLink {
+                            StorageBookDetailPage(
+                                repository: repository, bookUsage: book, groups: groups,
+                                onOpenBook: onOpenBook, onExportBook: onExportBook, onDeleteBook: onDeleteBook
+                            )
+                        } label: {
+                            StorageBookUsageRow(book: book)
+                        }
+                        .libraryGroupedRow()
+                    }
                 }
             }
         }
@@ -391,9 +398,7 @@ private struct StorageBookUsageRow: View {
                 .lineLimit(1)
 
         }
-        .padding(.horizontal, 14)
         .frame(maxWidth: .infinity, minHeight: LibraryPageStyle.rowHeight, alignment: .leading)
-        .background(LibraryPageStyle.surface)
     }
 
     private var displayTitle: String {

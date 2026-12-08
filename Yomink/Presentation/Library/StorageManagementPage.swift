@@ -26,13 +26,9 @@ struct StorageManagementPage: View {
 
             if let snapshot {
                 StorageBookManagementCard(
-                    repository: repository, books: snapshot.books, groups: snapshot.groups,
+                    repository: repository, snapshot: snapshot,
                     sort: $sort, filter: $filter, onOpenBook: onOpenBook,
-                    onExportBook: exportBook, onDeleteBook: deleteBook,
-                    summary: AnyView(VStack(spacing: 18) {
-                        StorageUsageChartCard(snapshot: snapshot)
-                        StorageDashboardCard(snapshot: snapshot)
-                    })
+                    onExportBook: exportBook, onDeleteBook: deleteBook
                 )
                 .refreshable { await reloadStorage() }
             } else {

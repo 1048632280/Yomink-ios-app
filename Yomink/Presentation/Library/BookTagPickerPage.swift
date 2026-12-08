@@ -109,27 +109,28 @@ struct BookTagPickerPage: View {
             LibraryPageStyle.background
                 .ignoresSafeArea()
 
-            LibraryCardList(rowCount: tagUsages.isEmpty ? 3 : tagUsages.count) {
-                if !hasLoadedData {
-                    EmptyView()
-                } else if tagUsages.isEmpty {
-                    Text("tags.empty.message")
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 140)
-                        .libraryListRow()
-                } else {
-                    ForEach(tagUsages) { usage in
-                        Button { toggleTag(usage.tag) } label: {
-                            BookTagSelectionRow(usage: usage, isSelected: selectedTagIDs.contains(usage.id))
+            if hasLoadedData {
+                LibraryGroupedList {
+                    Section {
+                        if tagUsages.isEmpty {
+                            Text("tags.empty.message")
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                                .frame(maxWidth: .infinity, minHeight: 140)
+                                .listRowSeparator(.hidden)
+                                .libraryGroupedRow()
+                        } else {
+                            ForEach(tagUsages) { usage in
+                                Button { toggleTag(usage.tag) } label: {
+                                    BookTagSelectionRow(usage: usage, isSelected: selectedTagIDs.contains(usage.id))
+                                }
+                                .buttonStyle(.plain)
+                                .libraryGroupedRow()
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .libraryListRow()
                     }
                 }
             }
-            .padding(.horizontal, LibraryPageStyle.horizontalInset)
-            .padding(.top, LibraryPageStyle.topInset)
 
             if tagNameEditorPresented {
                 LibraryTextPrompt(
@@ -209,9 +210,7 @@ private struct BookTagSelectionRow: View {
                 .font(.body.weight(.semibold))
                 .foregroundColor(isSelected ? .accentColor : Color(.tertiaryLabel))
         }
-        .padding(.horizontal, LibraryPageStyle.horizontalInset)
         .frame(maxWidth: .infinity, minHeight: LibraryPageStyle.rowHeight, alignment: .leading)
-        .background(LibraryPageStyle.surface)
         .contentShape(Rectangle())
     }
 

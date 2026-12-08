@@ -154,6 +154,7 @@ jobs:
       - name: Run unit tests
         run: |
           xcodebuild test-without-building \
+            -resultBundlePath build/TestResults.xcresult \
             -project "$PROJECT" \
             -scheme "$SCHEME" \
             -configuration "$CONFIGURATION" \
@@ -161,3 +162,19 @@ jobs:
             -parallel-testing-enabled NO \
             -maximum-concurrent-test-simulator-destinations 1 \
             CODE_SIGNING_ALLOWED=NO
+
+      - name: Export UI regression screenshots
+        if: always()
+        run: |
+          if [ -d build/TestResults.xcresult ]; then
+            xcrun xcresulttool export attachments --path build/TestResults.xcresult --output-path artifacts/ui-previews
+          fi
+
+      - name: Upload UI regression screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Yomink-ui-previews-${{ github.run_number }}
+          path: artifacts/ui-previews
+          if-no-files-found: warn
+          retention-days: 14

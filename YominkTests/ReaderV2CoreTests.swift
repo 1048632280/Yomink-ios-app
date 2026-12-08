@@ -6,6 +6,76 @@ import SwiftUI
 
 final class ReaderV2CoreTests: XCTestCase {
     @MainActor
+    func testGroupedLibraryScreensRenderWithoutEstimatedHeightClipping() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        let snapshot = StorageUsageSnapshot(
+            categories: [StorageUsageCategory(kind: .database, bytes: 705 * 1024)], books: [], groups: []
+        )
+        let screens: [(String, AnyView)] = [
+            ("settings", AnyView(LibrarySettingsPage(
+                repository: repository, fileStore: fixture.fileStore, settings: .default,
+                onOpenBook: { _ in }, onLibraryChanged: {}, onChange: { _ in }
+            ))),
+            ("tag_picker_empty", AnyView(BookTagPickerPage(repository: repository, selectedTagIDs: .constant([])))),
+            ("storage_empty", AnyView(StorageBookManagementCard(
+                repository: repository, snapshot: snapshot, sort: .constant(.size), filter: .constant(.all),
+                onOpenBook: { _ in }, onExportBook: { _ in }, onDeleteBook: { _ in }
+            ).navigationTitle("storage.title"))),
+            ("import", AnyView(ImportBookEditPage(
+                preview: ImportBookPreview(sourceURL: fixture.fileStore.contentURL(for: fixture.book.id),
+                                           fileName: "测试书籍.txt", title: "测试书籍", author: "作者", intro: "简介"),
+                importService: service, repository: repository, onImported: {}, onOpenExistingBook: { _ in }, onCancel: {}
+            ))),
+            ("sort_options", AnyView(LibraryGroupedList {
+                Section {
+                    Button {} label: {
+                        HStack { Text("导入时间"); Spacer() }.frame(minHeight: 50)
+                    }.libraryGroupedRow()
+                    Button {} label: {
+                        HStack { Text("最近阅读"); Spacer(); Image(systemName: "checkmark") }.frame(minHeight: 50)
+                    }.libraryGroupedRow()
+                }
+            }.navigationTitle("书架排序")))
+        ]
+        let variants: [(String, CGSize, UIUserInterfaceStyle, ContentSizeCategory)] = [
+            ("portrait", CGSize(width: 390, height: 844), .light, .large),
+            ("small_dark_large_text", CGSize(width: 375, height: 667), .dark, .accessibilityExtraExtraExtraLarge),
+            ("landscape", CGSize(width: 667, height: 375), .light, .large)
+        ]
+        func descendants(of view: UIView) -> [UIView] {
+            [view] + view.subviews.flatMap { descendants(of: $0) }
+        }
+        for (name, content) in screens {
+            for (variant, size, style, textSize) in variants {
+                let root = NavigationView { content }.navigationViewStyle(.stack)
+                    .environment(\.sizeCategory, textSize)
+                let controller = UIHostingController(rootView: root)
+                controller.overrideUserInterfaceStyle = style
+                let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+                window.rootViewController = controller
+                window.makeKeyAndVisible()
+                controller.view.frame = window.bounds
+                controller.view.setNeedsLayout()
+                controller.view.layoutIfNeeded()
+                try await Task.sleep(nanoseconds: 350_000_000)
+                controller.view.layoutIfNeeded()
+                let scrolls = descendants(of: controller.view).compactMap { $0 as? UIScrollView }
+                XCTAssertTrue(scrolls.contains { $0.bounds.height > 0 && $0.contentSize.height > 0 }, "\(name)-\(variant)没有列表内容")
+                let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
+                let screenshot = renderer.image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
+                let attachment = XCTAttachment(image: screenshot)
+                attachment.name = "library_\(name)_\(variant)"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+        }
+    }
+
+    @MainActor
     func testNativeTextPromptValidatesInputAndUpdatesDraft() async throws {
         var draft = ""
         let prompt = LibraryTextPrompt(

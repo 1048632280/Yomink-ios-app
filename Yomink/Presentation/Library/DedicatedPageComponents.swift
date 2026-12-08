@@ -21,6 +21,11 @@ extension View {
             .clipShape(RoundedRectangle(cornerRadius: LibraryPageStyle.cardRadius, style: .continuous))
     }
 
+    func libraryGroupedRow() -> some View {
+        listRowBackground(LibraryPageStyle.surface)
+            .listRowSeparatorTint(Color(uiColor: .separator))
+    }
+
     func libraryListRow() -> some View {
         listRowInsets(EdgeInsets())
             .listRowBackground(LibraryPageStyle.surface)
@@ -41,21 +46,16 @@ struct LibraryPlainList<Content: View>: View {
     }
 }
 
-/// 短卡片按内容收缩，长卡片仍由系统列表滚动，避免空白行面板铺满屏幕。
-struct LibraryCardList<Content: View>: View {
-    let rowCount: Int
+/// 分组卡片的高度、圆角和末行边界由系统 Section 统一管理。
+struct LibraryGroupedList<Content: View>: View {
     @ScaledMetric(relativeTo: .body) private var rowHeight = LibraryPageStyle.rowHeight
     private let content: Content
-    init(rowCount: Int, @ViewBuilder content: () -> Content) {
-        self.rowCount = rowCount
-        self.content = content()
-    }
+    init(@ViewBuilder content: () -> Content) { self.content = content() }
     var body: some View {
-        GeometryReader { proxy in
-            LibraryPlainList { content }
-                .frame(height: min(CGFloat(max(rowCount, 1)) * rowHeight, max(proxy.size.height, 0)))
-                .clipShape(RoundedRectangle(cornerRadius: LibraryPageStyle.cardRadius, style: .continuous))
-        }
+        List { content }
+            .listStyle(.insetGrouped)
+            .environment(\.defaultMinListRowHeight, rowHeight)
+            .background(LibraryPageStyle.background)
     }
 }
 
