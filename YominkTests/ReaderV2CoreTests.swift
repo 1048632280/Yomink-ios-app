@@ -11,7 +11,13 @@ final class ReaderV2CoreTests: XCTestCase {
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
         let snapshot = StorageUsageSnapshot(
-            categories: [StorageUsageCategory(kind: .database, bytes: 705 * 1024)], books: [], groups: []
+            categories: [
+                StorageUsageCategory(kind: .txt, bytes: 0),
+                StorageUsageCategory(kind: .database, bytes: 705 * 1024),
+                StorageUsageCategory(kind: .temporaryExport, bytes: 0),
+                StorageUsageCategory(kind: .indexCache, bytes: 0),
+                StorageUsageCategory(kind: .other, bytes: 0)
+            ], books: [], groups: []
         )
         let screens: [(String, AnyView)] = [
             ("settings", AnyView(LibrarySettingsPage(
@@ -31,10 +37,10 @@ final class ReaderV2CoreTests: XCTestCase {
             ("sort_options", AnyView(LibraryGroupedList {
                 Section {
                     Button {} label: {
-                        HStack { Text("导入时间"); Spacer() }.frame(minHeight: 50)
+                        HStack { Text("导入时间"); Spacer() }.foregroundColor(.primary).frame(minHeight: 50)
                     }.libraryGroupedRow()
                     Button {} label: {
-                        HStack { Text("最近阅读"); Spacer(); Image(systemName: "checkmark") }.frame(minHeight: 50)
+                        HStack { Text("最近阅读").foregroundColor(.primary); Spacer(); Image(systemName: "checkmark") }.frame(minHeight: 50)
                     }.libraryGroupedRow()
                 }
             }.navigationTitle("书架排序")))
@@ -49,8 +55,9 @@ final class ReaderV2CoreTests: XCTestCase {
         }
         for (name, content) in screens {
             for (variant, size, style, textSize) in variants {
-                let root = NavigationView { content }.navigationViewStyle(.stack)
+                let root = NavigationView { content.navigationBarTitleDisplayMode(.inline) }.navigationViewStyle(.stack)
                     .environment(\.sizeCategory, textSize)
+                    .environment(\.locale, Locale(identifier: "zh_Hans"))
                 let controller = UIHostingController(rootView: root)
                 controller.overrideUserInterfaceStyle = style
                 let window = UIWindow(frame: CGRect(origin: .zero, size: size))
@@ -69,6 +76,17 @@ final class ReaderV2CoreTests: XCTestCase {
                 attachment.name = "library_\(name)_\(variant)"
                 attachment.lifetime = .keepAlways
                 add(attachment)
+                if let scroll = scrolls.first(where: { $0.contentSize.height > $0.bounds.height + 1 }) {
+                    scroll.setContentOffset(CGPoint(x: 0, y: max(-scroll.adjustedContentInset.top,
+                        scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)), animated: false)
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                    window.layoutIfNeeded()
+                    let bottom = renderer.image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
+                    let bottomAttachment = XCTAttachment(image: bottom)
+                    bottomAttachment.name = "library_\(name)_\(variant)_bottom"
+                    bottomAttachment.lifetime = .keepAlways
+                    add(bottomAttachment)
+                }
                 window.isHidden = true
                 window.rootViewController = nil
             }

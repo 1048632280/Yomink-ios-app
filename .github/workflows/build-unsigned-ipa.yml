@@ -155,6 +155,8 @@ jobs:
         run: |
           xcodebuild test-without-building \
             -resultBundlePath build/TestResults.xcresult \
+            -testLanguage zh-Hans \
+            -testRegion CN \
             -project "$PROJECT" \
             -scheme "$SCHEME" \
             -configuration "$CONFIGURATION" \
