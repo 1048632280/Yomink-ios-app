@@ -23,6 +23,7 @@ struct ImportedBookDraft: Equatable, Sendable {
     var importSourceDisplayPath: String?
     var sourcePath: String
     var groupID: UUID?
+    var tagIDs: Set<UUID>
 
     init(
         id: UUID,
@@ -38,7 +39,8 @@ struct ImportedBookDraft: Equatable, Sendable {
         importedAt: Date,
         importSourceDisplayPath: String?,
         sourcePath: String,
-        groupID: UUID? = nil
+        groupID: UUID? = nil,
+        tagIDs: Set<UUID> = []
     ) {
         self.id = id
         self.title = title
@@ -54,6 +56,7 @@ struct ImportedBookDraft: Equatable, Sendable {
         self.importSourceDisplayPath = importSourceDisplayPath
         self.sourcePath = sourcePath
         self.groupID = groupID
+        self.tagIDs = tagIDs
     }
 }
 

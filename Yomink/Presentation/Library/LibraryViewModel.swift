@@ -12,6 +12,7 @@ final class LibraryViewModel: ObservableObject {
     @Published var selectedBookIDs: Set<UUID> = []
     @Published var isSelectionMode = false
     @Published var isImporting = false
+    @Published private(set) var isExporting = false
     @Published var importErrorTitle: LocalizedStringKey = "library.error.title"
     @Published var importErrorMessage: String?
     @Published var importPreview: ImportBookPreview?
@@ -19,6 +20,7 @@ final class LibraryViewModel: ObservableObject {
     @Published var batchImportProgress: ImportBatchProgress?
     private var currentImportTask: Task<Void, Never>?
     private var loadGeneration = 0
+    private(set) var currentScope: LibraryScope = .all
     private var settingsSaveTask: Task<Void, Never>?
     private var settingsSaveGeneration = 0
     private var persistedSettings = LibrarySettings.default
@@ -84,6 +86,7 @@ final class LibraryViewModel: ObservableObject {
         repository: any LibraryRepository,
         scope: LibraryScope
     ) async {
+        currentScope = scope
         guard !isImporting else {
             return
         }
@@ -104,7 +107,7 @@ final class LibraryViewModel: ObservableObject {
             let groups = try await fetchedGroups
             let allBooks = try await fetchedAllBooks
             let books = try await fetchedBooks
-            guard isCurrentLoadGeneration(generation) else {
+            guard !Task.isCancelled, currentScope == scope, isCurrentLoadGeneration(generation) else {
                 return
             }
             self.settings = settings
@@ -116,7 +119,7 @@ final class LibraryViewModel: ObservableObject {
             pruneSelection()
         } catch is CancellationError {
         } catch {
-            guard isCurrentLoadGeneration(generation) else {
+            guard !Task.isCancelled, currentScope == scope, isCurrentLoadGeneration(generation) else {
                 return
             }
             hasLoadedInitialData = true
@@ -128,6 +131,7 @@ final class LibraryViewModel: ObservableObject {
         repository: any LibraryRepository,
         scope: LibraryScope
     ) async {
+        currentScope = scope
         guard !isImporting else {
             return
         }
@@ -147,7 +151,7 @@ final class LibraryViewModel: ObservableObject {
             let groups = try await fetchedGroups
             let allBooks = try await fetchedAllBooks
             let books = try await fetchedBooks
-            guard isCurrentLoadGeneration(generation) else {
+            guard !Task.isCancelled, currentScope == scope, isCurrentLoadGeneration(generation) else {
                 return
             }
             self.groups = groups
@@ -157,12 +161,16 @@ final class LibraryViewModel: ObservableObject {
             pruneSelection()
         } catch is CancellationError {
         } catch {
-            guard isCurrentLoadGeneration(generation) else {
+            guard !Task.isCancelled, currentScope == scope, isCurrentLoadGeneration(generation) else {
                 return
             }
             hasLoadedInitialData = true
             showError(error, title: "library.error.title")
         }
+    }
+
+    private func reloadCurrentBooks(repository: any LibraryRepository) async {
+        await loadBooks(repository: repository, scope: currentScope)
     }
 
     func handleImportResult(
@@ -278,7 +286,7 @@ final class LibraryViewModel: ObservableObject {
                 guard isCurrentSettingsSaveGeneration(generation) else {
                     return
                 }
-                await loadBooks(repository: repository, scope: scope)
+                await reloadCurrentBooks(repository: repository)
                 if isCurrentSettingsSaveGeneration(generation) {
                     settingsSaveTask = nil
                 }
@@ -309,7 +317,7 @@ final class LibraryViewModel: ObservableObject {
         Task {
             do {
                 try await repository.moveBooks(ids: ids, to: groupID)
-                await loadBooks(repository: repository, scope: scope)
+                await reloadCurrentBooks(repository: repository)
                 exitSelection()
             } catch {
                 showError(error, title: "library.move.error.title")
@@ -326,7 +334,7 @@ final class LibraryViewModel: ObservableObject {
         Task {
             do {
                 _ = try await repository.setBookFavorite(id: id, isFavorite: isFavorite)
-                await loadBooks(repository: repository, scope: scope)
+                await reloadCurrentBooks(repository: repository)
             } catch {
                 showError(error, title: "library.favorite.error.title")
             }
@@ -379,18 +387,19 @@ final class LibraryViewModel: ObservableObject {
                     throw error
                 }
                 exitSelection()
-                await loadBooks(repository: repository, scope: scope)
+                await reloadCurrentBooks(repository: repository)
             } catch {
                 showError(error, title: "library.delete.error.title")
             }
         }
     }
 
-    func exportURLs(fileStore: AppFileStore) throws -> BookExportService.ExportedFiles {
-        try BookExportService.exportURLs(
-            for: books.filter { selectedBookIDs.contains($0.id) },
-            fileStore: fileStore
-        )
+    func exportURLs(fileStore: AppFileStore) async throws -> BookExportService.ExportedFiles {
+        guard !isExporting else { throw CancellationError() }
+        isExporting = true
+        defer { isExporting = false }
+        let selectedBooks = books.filter { selectedBookIDs.contains($0.id) }
+        return try await BookExportService.prepareExport(for: selectedBooks, fileStore: fileStore)
     }
 
     @discardableResult

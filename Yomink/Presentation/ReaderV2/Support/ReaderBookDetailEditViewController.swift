@@ -13,6 +13,8 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     private let introTextView = UITextView()
     private var availableTagNames: [UUID: String] = [:]
     private var selectedTagIDs: Set<UUID> = []
+    private var hasLoadedTags = false
+    private var isLoadingTags = false
 
     init(
         book: Book,
@@ -41,9 +43,18 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
             target: self,
             action: #selector(saveButtonTapped)
         )
+        navigationItem.rightBarButtonItem?.isEnabled = false
         configureFields()
+        tagsButton.isEnabled = false
         configureLayout()
         loadTags()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if !hasLoadedTags, isViewLoaded {
+            loadTags()
+        }
     }
 
     private func configureFields() {
@@ -210,6 +221,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     }
 
     @objc private func tagsButtonTapped() {
+        guard hasLoadedTags else { return }
         let navigationActions = BookTagPickerNavigationActions()
         let picker = ReaderBookTagPickerHostView(
             repository: repository,
@@ -243,6 +255,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     }
 
     @objc private func saveButtonTapped() {
+        guard hasLoadedTags, navigationItem.rightBarButtonItem?.isEnabled == true else { return }
         view.endEditing(true)
         navigationItem.rightBarButtonItem?.isEnabled = false
         let title = titleTextField.text ?? book.title
@@ -259,10 +272,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
                     id: book.id,
                     title: title,
                     author: author,
-                    intro: intro
-                )
-                try await repository.setBookTags(
-                    bookID: book.id,
+                    intro: intro,
                     tagIDs: tagIDs
                 )
                 await MainActor.run {
@@ -280,6 +290,8 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     }
 
     private func loadTags() {
+        guard !isLoadingTags, !hasLoadedTags else { return }
+        isLoadingTags = true
         let bookID = book.id
         let repository = repository
         Task { [weak self] in
@@ -302,10 +314,15 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
                         self.availableTagNames[tag.id] = tag.name
                     }
                     self.selectedTagIDs = Set(bookTags.map(\.id))
+                    self.isLoadingTags = false
+                    self.hasLoadedTags = true
+                    self.tagsButton.isEnabled = true
+                    self.navigationItem.rightBarButtonItem?.isEnabled = true
                     self.updateTagsButtonTitle()
                 }
             } catch {
                 await MainActor.run {
+                    self?.isLoadingTags = false
                     self?.showError(error)
                 }
             }

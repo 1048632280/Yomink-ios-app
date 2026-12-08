@@ -31,6 +31,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
     }()
     private var results: [ReaderSearchResult] = []
     private var resultSections: [SearchResultSection] = []
+    private var searchGeneration = 0
     private var searchTask: Task<Void, Never>?
     private var searchDebounceTask: Task<Void, Never>?
     private var keyword = ""
@@ -268,6 +269,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
     }
 
     func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
+        searchGeneration += 1
         searchDebounceTask?.cancel()
         searchTask?.cancel()
         keyword = ""
@@ -287,6 +289,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
     }
 
     private func restartSearch() {
+        searchGeneration += 1
         searchDebounceTask?.cancel()
         searchTask?.cancel()
         results = []
@@ -294,6 +297,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         scannedChapterCache = nil
         lastSearchError = nil
         nextScanPosition = .start
+        state = .idle
         tableView.reloadData()
         guard !keyword.isEmpty else {
             resultHighlightKeyword = ""
@@ -307,6 +311,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
     }
 
     private func scheduleSearchRestart() {
+        searchGeneration += 1
         searchDebounceTask?.cancel()
         searchTask?.cancel()
         let keyword = keyword
@@ -345,6 +350,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         state = .scanning
         updateFooter()
         updateBackgroundView()
+        let generation = searchGeneration
         let startPosition = nextScanPosition
         let keyword = keyword
         let chapters = chapters
@@ -366,7 +372,9 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
                     fileStore: fileStore
                 )
                 await MainActor.run {
-                    guard let self,
+                    guard !Task.isCancelled,
+                          let self,
+                          self.searchGeneration == generation,
                           self.keyword == keyword
                     else {
                         return
@@ -385,7 +393,9 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
             } catch is CancellationError {
             } catch {
                 await MainActor.run {
-                    guard let self,
+                    guard !Task.isCancelled,
+                          let self,
+                          self.searchGeneration == generation,
                           self.keyword == keyword
                     else {
                         return

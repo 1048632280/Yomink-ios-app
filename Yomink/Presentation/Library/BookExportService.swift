@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 enum BookExportService {
-    struct ExportedFiles {
+    struct ExportedFiles: Sendable {
         let urls: [URL]
         let directoryURL: URL
     }
@@ -11,6 +11,25 @@ enum BookExportService {
     struct ExportedFile {
         let url: URL
         let directoryURL: URL
+    }
+
+    static func prepareExport(for books: [Book], fileStore: AppFileStore) async throws -> ExportedFiles {
+        let task = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            return try exportURLs(for: books, fileStore: fileStore)
+        }
+        let result = try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        do {
+            try Task.checkCancellation()
+            return result
+        } catch {
+            cleanupExportDirectory(result.directoryURL)
+            throw error
+        }
     }
 
     static func exportURL(for book: Book, fileStore: AppFileStore) throws -> ExportedFile {
@@ -35,6 +54,7 @@ enum BookExportService {
 
         var usedFileNames: Set<String> = []
         let urls = try books.map { book in
+            try Task.checkCancellation()
             let contentURL = try fileStore.url(forRelativePath: book.sourcePath)
             let destinationURL = exportDirectory.appendingPathComponent(
                 exportFileName(for: book, contentURL: contentURL, usedFileNames: &usedFileNames),
@@ -43,6 +63,7 @@ enum BookExportService {
             try FileManager.default.copyItem(at: contentURL, to: destinationURL)
             return destinationURL
         }
+        try Task.checkCancellation()
         completed = true
         return ExportedFiles(urls: urls, directoryURL: exportDirectory)
     }

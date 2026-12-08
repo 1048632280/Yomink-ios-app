@@ -61,6 +61,9 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     private var pendingInitialRecord: ReaderRecord?
     private var lastPaginationSize = CGSize.zero
     private var isViewVisible = false
+    private var isApplicationActive = UIApplication.shared.applicationState == .active
+    private(set) var isPreparingAutoRead = false
+    var isAutoReading: Bool { autoReadController.isReading }
     private var shouldStartAutoReadAfterOpen = false
     private var autoReadEntryPageMode: ReaderSettings.PageMode?
     private var didRecordOpenHistory = false
@@ -205,6 +208,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         super.viewWillDisappear(animated)
         clearTextSelection()
         isViewVisible = false
+        cancelPendingAutoRead()
         pauseAutoReadingForBackground()
         saveProgressImmediately()
         updateSystemAppearance()
@@ -417,6 +421,12 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     }
 
     private func configureLifecycleObservers() {
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(applicationWillResignActive),
+            name: UIApplication.willResignActiveNotification,
+            object: nil
+        )
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(applicationDidEnterBackground),
@@ -870,6 +880,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         closesMenuOnSuccess: Bool = false,
         onSuccess: (() -> Void)? = nil
     ) {
+        cancelPendingAutoRead()
         openGeneration += 1
         let generation = openGeneration
         if showsLoading {
@@ -1070,15 +1081,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             return nil
         }
         let controller = ReaderPageViewController()
-        let fullProgress = globalProgress(
-            chapterIndex: pageModel.chapterIndex,
-            chapterProgress: ReaderPageCalculator.pageProgress(
-                pageCount: pageModel.pageCount,
-                pageIndex: pageModel.pageIndex,
-                progress: pageModel.chapterProgress,
-                usesPageIndex: pageModel.usesPageIndex
-            )
-        )
+        let fullProgress = progressBridge?.readingProgress(from: pageModel)?.globalProgress ?? 0
         controller.configure(
             page: result.pages[pageModel.pageIndex],
             pageModel: pageModel,
@@ -1614,14 +1617,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         let pageModel = currentPageModel
         menuView.configure(bookTitle: book.title)
         if let pageModel {
-            let chapterProgress = pageModel.originalByteOffset == nil
-                ? ReaderPageCalculator.pageProgress(
-                    pageCount: pageModel.pageCount,
-                    pageIndex: pageModel.pageIndex,
-                    progress: pageModel.chapterProgress,
-                    usesPageIndex: pageModel.usesPageIndex
-                )
-                : pageModel.chapterProgress
+            let chapterProgress = progressBridge?.chapterProgress(from: pageModel) ?? pageModel.chapterProgress
             menuView.updateProgress(
                 chapterTitle: chapterTitle(at: pageModel.chapterIndex),
                 chapterProgress: chapterProgress,
@@ -2220,7 +2216,8 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         requestStartAutoReading()
     }
 
-    private func requestStartAutoReading() {
+    func requestStartAutoReading() {
+        guard isViewVisible, isApplicationActive else { return }
         clearTextSelection()
         setMenuVisible(false, animated: true)
         setSettingsPanelVisible(false, animated: true)
@@ -2241,6 +2238,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     }
 
     private func prepareVerticalContainerAndStartAutoRead(record: ReaderRecord) {
+        isPreparingAutoRead = true
         openGeneration += 1
         let generation = openGeneration
         openTask?.cancel()
@@ -2282,7 +2280,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
                 }
 
                 try Task.checkCancellation()
-                guard self.openGeneration == generation else {
+                guard self.canFinishAutoReadPreparation(generation: generation) else {
                     return
                 }
 
@@ -2307,18 +2305,20 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
                     reloadsSections: false
                 )
             } catch is CancellationError {
+                if self?.openGeneration == generation { self?.cancelPendingAutoRead() }
             } catch {
                 guard let self,
                       self.openGeneration == generation else {
                     return
                 }
-                self.autoReadEntryPageMode = nil
+                self.cancelPendingAutoRead()
                 self.showError(error)
             }
         }
     }
 
     private func prepareCurrentVerticalContainerAndStartAutoRead() {
+        isPreparingAutoRead = true
         openGeneration += 1
         let generation = openGeneration
         openTask?.cancel()
@@ -2343,7 +2343,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
                         pageSize: pageSize,
                         returnsHeights: true
                     ) {
-                        guard self.openGeneration == generation else {
+                        guard self.canFinishAutoReadPreparation(generation: generation) else {
                             return
                         }
                         self.paginationCache[nextChapterIndex] = nextResult
@@ -2354,7 +2354,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
                     }
                 }
             }
-            guard self.openGeneration == generation else {
+            guard self.canFinishAutoReadPreparation(generation: generation) else {
                 return
             }
             self.updateCurrentPageModelFromTopVisibleScrollAnchor()
@@ -2366,6 +2366,10 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         showsPanel: Bool = false,
         reloadsSections: Bool = true
     ) {
+        guard isViewVisible, isApplicationActive, !Task.isCancelled else {
+            cancelPendingAutoRead()
+            return
+        }
         clearTextSelection()
         guard let scrollContainer = activeContainer as? ReaderScrollContainer else {
             shouldStartAutoReadAfterOpen = true
@@ -2385,6 +2389,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             )
             primeNextScrollChapterForAutoRead()
         }
+        isPreparingAutoRead = false
         autoReadPanelView.setSpeed(readerSettings.normalized.autoReadSpeed)
         autoReadController.start(
             scrollView: scrollContainer.tableView,
@@ -2393,6 +2398,21 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         setAutoReadPanelVisible(showsPanel, animated: showsPanel)
         updateMenuState()
         updateSystemAppearance()
+    }
+
+    private func canFinishAutoReadPreparation(generation: Int) -> Bool {
+        !Task.isCancelled && isPreparingAutoRead && openGeneration == generation
+            && isViewVisible && isApplicationActive
+    }
+
+    private func cancelPendingAutoRead() {
+        guard isPreparingAutoRead else { return }
+        // 使已完成但尚未回写的分页结果失效，返回页面时也不能复活旧请求。
+        isPreparingAutoRead = false
+        openGeneration += 1
+        openTask?.cancel()
+        shouldStartAutoReadAfterOpen = false
+        autoReadEntryPageMode = nil
     }
 
     private func primeNextScrollChapterForAutoRead() {
@@ -2406,6 +2426,10 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         animated: Bool,
         restoresEntryPageMode: Bool = true
     ) {
+        if isPreparingAutoRead {
+            cancelPendingAutoRead()
+            return
+        }
         guard autoReadController.isReading
             || autoReadController.hasDisplayLink
             || autoReadPanelView.isPanelVisible
@@ -2464,6 +2488,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     }
 
     private func resumeAutoReadingAfterPauseIfNeeded() {
+        guard isViewVisible, isApplicationActive else { return }
         guard let scrollContainer = activeContainer as? ReaderScrollContainer else {
             return
         }
@@ -2520,13 +2545,22 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         }
     }
 
+    @objc private func applicationWillResignActive() {
+        isApplicationActive = false
+        cancelPendingAutoRead()
+        pauseAutoReadingForBackground()
+    }
+
     @objc private func applicationDidEnterBackground() {
+        isApplicationActive = false
+        cancelPendingAutoRead()
         pauseAutoReadingForBackground()
         saveProgressImmediately(protectingBackgroundSave: true)
         updateSystemAppearance()
     }
 
     @objc private func applicationDidBecomeActive() {
+        isApplicationActive = true
         guard isViewVisible else {
             return
         }
@@ -2746,6 +2780,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         delta: Int,
         animated: Bool
     ) {
+        cancelPendingAutoRead()
         let direction: ReaderPageTurnDirection = delta > 0 ? .forward : .reverse
         openTask?.cancel()
         openTask = Task { [weak self] in

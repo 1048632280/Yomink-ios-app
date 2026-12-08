@@ -216,20 +216,14 @@ struct ImportBookEditPage: View {
                 switch try await importService.importBookCheckingDuplicate(
                     from: preview.sourceURL,
                     metadata: metadata,
-                    targetGroupID: targetGroupID
+                    targetGroupID: targetGroupID,
+                    tagIDs: tagIDsToApply
                 ) {
                 case let .duplicate(existingBook):
                     try Task.checkCancellation()
                     isImporting = false
                     duplicateBook = existingBook
-                case let .imported(book):
-                    try Task.checkCancellation()
-                    if !tagIDsToApply.isEmpty {
-                        try await repository.setBookTags(
-                            bookID: book.id,
-                            tagIDs: tagIDsToApply
-                        )
-                    }
+                case .imported:
                     try Task.checkCancellation()
                     isImporting = false
                     onImported()

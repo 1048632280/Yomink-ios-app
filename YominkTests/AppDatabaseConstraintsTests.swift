@@ -507,6 +507,47 @@ final class AppFileStoreDeletionStagingTests: XCTestCase {
 }
 
 final class BookExportServiceTests: XCTestCase {
+    func testAsyncExportReturnsFilesAndCleansFailedCopies() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("AsyncExport-\(UUID())")
+        let fileStore = try AppFileStore.preview(rootURL: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try makeBook(title: "异步", content: "后台正文", fileStore: fileStore)
+        let export = try await BookExportService.prepareExport(for: [book], fileStore: fileStore)
+        defer { BookExportService.cleanupExportDirectory(export.directoryURL) }
+        XCTAssertEqual(try String(contentsOf: export.urls[0], encoding: .utf8), "后台正文")
+        let missing = try makeBook(title: "缺失", content: "正文", fileStore: fileStore)
+        try FileManager.default.removeItem(at: fileStore.contentURL(for: missing.id))
+        let before = Set(try FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)
+            .filter { $0.hasPrefix("YominkExports-") })
+        do {
+            _ = try await BookExportService.prepareExport(for: [book, missing], fileStore: fileStore)
+            XCTFail("缺失正文必须使导出失败")
+        } catch { }
+        let after = Set(try FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)
+            .filter { $0.hasPrefix("YominkExports-") })
+        XCTAssertEqual(after, before)
+    }
+
+    @MainActor
+    func testCancelledAsyncExportDoesNotLeaveTemporaryDirectory() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("CancelledExport-\(UUID())")
+        let fileStore = try AppFileStore.preview(rootURL: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try makeBook(title: "取消", content: "正文", fileStore: fileStore)
+        let before = Set(try FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)
+            .filter { $0.hasPrefix("YominkExports-") })
+        let task = Task { try await BookExportService.prepareExport(for: [book], fileStore: fileStore) }
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("取消的导出不应成功返回")
+        } catch is CancellationError {
+        }
+        let after = Set(try FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)
+            .filter { $0.hasPrefix("YominkExports-") })
+        XCTAssertEqual(after, before)
+    }
+
     func testFailedBatchExportRemovesPartiallyCopiedFiles() throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("YominkTests-\(UUID().uuidString)", isDirectory: true)
@@ -1158,5 +1199,73 @@ private actor ImportBatchProgressRecorder {
 
     func append(_ progress: ImportBatchProgress) {
         storedEvents.append(progress)
+    }
+}
+
+final class ModuleReviewPersistenceTests: XCTestCase {
+    func testMetadataAndTagsRollbackTogetherWhenTagWriteFails() async throws {
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await repository.insertImportedBook(makeDraft())
+        let tag = try await repository.createTag(name: "原标签")
+        try await repository.setBookTags(bookID: book.id, tagIDs: [tag.id])
+        do {
+            _ = try await repository.updateBookDetails(
+                id: book.id, title: "不应提交", author: "新作者", intro: "新简介", tagIDs: [UUID()]
+            )
+            XCTFail("不存在的标签必须使整个保存失败")
+        } catch { }
+        let books = try await repository.fetchBooks(scope: .all, sortOrder: .importedAt)
+        let tags = try await repository.fetchTags(bookID: book.id)
+        XCTAssertEqual(books.first?.title, book.title)
+        XCTAssertEqual(books.first?.author, book.author)
+        XCTAssertEqual(tags.map(\.id), [tag.id])
+    }
+
+    func testAtomicMetadataUpdatePreservesOrExplicitlyReplacesTags() async throws {
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await repository.insertImportedBook(makeDraft())
+        let tag = try await repository.createTag(name: "标签")
+        _ = try await repository.updateBookDetails(
+            id: book.id, title: "新标题", author: nil, intro: nil, tagIDs: [tag.id]
+        )
+        _ = try await repository.updateBookDetails(id: book.id, title: "保留标签", author: nil, intro: nil)
+        let preserved = try await repository.fetchTags(bookID: book.id)
+        XCTAssertEqual(preserved.map(\.id), [tag.id])
+        _ = try await repository.updateBookDetails(
+            id: book.id, title: "主动清空", author: nil, intro: nil, tagIDs: []
+        )
+        let cleared = try await repository.fetchTags(bookID: book.id)
+        XCTAssertTrue(cleared.isEmpty)
+    }
+
+    func testImportTagFailureRollsBackBookAndFilesAndRetryAppliesTags() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ModuleReview-\(UUID())")
+        let fileStore = try AppFileStore.preview(rootURL: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: fileStore, libraryRepository: repository)
+        let url = root.appendingPathComponent("source.txt")
+        try "原子导入正文".write(to: url, atomically: true, encoding: .utf8)
+        do {
+            _ = try await service.importBookCheckingDuplicate(from: url, tagIDs: [UUID()])
+            XCTFail("标签写入失败必须回滚导入")
+        } catch { }
+        let failedBooks = try await repository.fetchBooks(scope: .all, sortOrder: .importedAt)
+        XCTAssertTrue(failedBooks.isEmpty)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: fileStore.booksURL.path).isEmpty)
+        let tag = try await repository.createTag(name: "导入标签")
+        let result = try await service.importBookCheckingDuplicate(from: url, tagIDs: [tag.id])
+        guard case let .imported(book) = result else { return XCTFail("失败后的重试不应被当成重复书籍") }
+        let tags = try await repository.fetchTags(bookID: book.id)
+        XCTAssertEqual(tags.map(\.id), [tag.id])
+    }
+
+    private func makeDraft() -> ImportedBookDraft {
+        ImportedBookDraft(
+            id: UUID(), title: "原标题", author: "原作者", intro: nil,
+            fileName: "source.txt", fileSize: 10, encoding: "utf-8", wordCount: 4,
+            contentHash: UUID().uuidString, chapters: [], importedAt: Date(),
+            importSourceDisplayPath: nil, sourcePath: "Books/test/content.txt"
+        )
     }
 }

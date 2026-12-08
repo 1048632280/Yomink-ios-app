@@ -60,6 +60,19 @@ struct ReaderProgressBridge: Sendable {
         )
     }
 
+    func chapterProgress(from pageModel: ReaderPageModel) -> Double {
+        if chapters.indices.contains(pageModel.chapterIndex), let offset = pageModel.originalByteOffset {
+            let length = chapters[pageModel.chapterIndex].byteLength
+            return Self.progress(offset: min(max(offset, 0), max(length - 1, 0)), byteLength: length)
+        }
+        return ReaderPageCalculator.pageProgress(
+            pageCount: pageModel.pageCount,
+            pageIndex: pageModel.pageIndex,
+            progress: pageModel.chapterProgress,
+            usesPageIndex: pageModel.usesPageIndex
+        )
+    }
+
     func readingProgress(from pageModel: ReaderPageModel) -> ReadingProgress? {
         guard pageModel.isNormal,
               chapters.indices.contains(pageModel.chapterIndex) else {

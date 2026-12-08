@@ -4,6 +4,139 @@ import UIKit
 @testable import Yomink
 
 final class ReaderV2CoreTests: XCTestCase {
+    @MainActor
+    func testSearchRestartsWhenKeywordChangesBeforeInitialScanCompletes() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let controller = ReaderContentSearchViewController(
+            book: fixture.book, fileStore: fixture.fileStore, chapters: fixture.chapters,
+            filterRules: [], initialKeyword: "Chapter", onSelect: { _ in }
+        )
+        controller.loadViewIfNeeded()
+        let searchBar = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UISearchBar }.first)
+        let table = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UITableView }.first)
+        // 在初始扫描挂起时替换为另一个非空关键词。
+        controller.searchBar(searchBar, textDidChange: "下一页")
+        for _ in 0..<200 {
+            if table.numberOfSections > 0 { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(table.numberOfSections, 1)
+        if table.numberOfSections > 0 { XCTAssertEqual(table.numberOfRows(inSection: 0), 1) }
+    }
+
+    @MainActor
+    func testBookEditorWaitsForExistingTagsBeforeSaving() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let tag = try await repository.createTag(name: "已有标签")
+        try await repository.setBookTags(bookID: book.id, tagIDs: [tag.id])
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: repository, tagsGate: gate)
+        var didSave = false
+        let controller = ReaderBookDetailEditViewController(book: book, repository: delayed) { _ in didSave = true }
+        controller.loadViewIfNeeded()
+        let button = try XCTUnwrap(controller.navigationItem.rightBarButtonItem)
+        XCTAssertFalse(button.isEnabled)
+        _ = controller.perform(try XCTUnwrap(button.action))
+        XCTAssertFalse(didSave)
+        await gate.release()
+        for _ in 0..<200 {
+            if button.isEnabled { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(button.isEnabled)
+        _ = controller.perform(try XCTUnwrap(button.action))
+        for _ in 0..<200 {
+            if didSave { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(didSave)
+        let savedTags = try await repository.fetchTags(bookID: book.id)
+        XCTAssertEqual(savedTags.map(\.id), [tag.id])
+    }
+
+    @MainActor
+    func testDelayedMoveRefreshesCurrentScopeInsteadOfCapturedScope() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let groupA = try await repository.createGroup(name: "A")
+        let groupB = try await repository.createGroup(name: "B")
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id), targetGroupID: groupA.id)
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: repository, moveGate: gate)
+        let model = LibraryViewModel()
+        await model.loadBooks(repository: delayed, scope: .group(groupA.id))
+        model.beginSelection(with: book.id)
+        model.moveSelectedBooks(to: groupB.id, repository: delayed, scope: .group(groupA.id))
+        for _ in 0..<200 {
+            let entered = await gate.entered
+            if entered { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        await model.loadBooks(repository: delayed, scope: .group(groupB.id))
+        XCTAssertTrue(model.books.isEmpty)
+        await gate.release()
+        for _ in 0..<200 {
+            if model.books.map(\.id) == [book.id] && !model.isSelecting { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertFalse(model.isSelecting)
+        XCTAssertEqual(model.currentScope, .group(groupB.id))
+        XCTAssertEqual(model.books.map(\.id), [book.id])
+    }
+
+    func testLastPageWidgetProgressMatchesPersistedOriginalAnchor() throws {
+        let fixture = makeBookFixture()
+        let bridge = ReaderProgressBridge(book: fixture.book, chapters: fixture.chapters)
+        let page = ReaderPageModel(
+            chapterCount: 2, chapterIndex: 1, pageCount: 2, pageIndex: 1,
+            chapterProgress: 1, usesPageIndex: true, originalByteOffset: 100
+        )
+        let progress = try XCTUnwrap(bridge.readingProgress(from: page))
+        XCTAssertEqual(bridge.chapterProgress(from: page), 0.5, accuracy: 0.0001)
+        XCTAssertEqual(progress.globalProgress, 2.0 / 3.0, accuracy: 0.0001)
+    }
+
+    @MainActor
+    func testAutoReadPreparationCannotStartAfterLeavingOrBackgrounding() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let controller = ReaderV2ViewController(
+            book: book, fileStore: fixture.fileStore, repository: repository,
+            onClose: {}, onStatusBarHiddenChange: { _ in }
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        for _ in 0..<200 {
+            if try await repository.fetchReadingHistory(limit: 1).isEmpty == false { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        controller.requestStartAutoReading()
+        XCTAssertTrue(controller.isPreparingAutoRead)
+        controller.viewWillDisappear(false)
+        XCTAssertFalse(controller.isPreparingAutoRead)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(controller.isAutoReading)
+        controller.viewWillAppear(false)
+        controller.requestStartAutoReading()
+        XCTAssertTrue(controller.isPreparingAutoRead)
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        XCTAssertFalse(controller.isPreparingAutoRead)
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(controller.isAutoReading)
+    }
+
     func testPaginationMapPreservesOriginalOffsetsThroughFilteringAndTitleFormatting() throws {
         let rawText = "广告广告\r\n\r\n  第一章  \r\n  中文🙂é 正文  \r\n\r\n  目标段落  \r\n"
         let rule = TextFilterRule(id: UUID(), bookID: UUID(), source: "广告广告", replacement: nil, createdAt: Date())
@@ -2442,5 +2575,202 @@ final class ReaderV2CoreTests: XCTestCase {
             )
         ]
         return (book, chapters, fileStore, firstText, secondText)
+    }
+}
+
+private actor ModuleReviewGate {
+    private(set) var entered = false
+    private var released = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func wait() async {
+        entered = true
+        guard !released else { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func release() {
+        released = true
+        let pending = waiters
+        waiters.removeAll()
+        pending.forEach { $0.resume() }
+    }
+}
+
+private struct ModuleReviewRepository: LibraryRepository {
+    let base: any LibraryRepository
+    var tagsGate: ModuleReviewGate? = nil
+    var moveGate: ModuleReviewGate? = nil
+
+    func fetchBooks(scope: LibraryScope, sortOrder: LibrarySettings.SortOrder) async throws -> [Book] {
+        return try await base.fetchBooks(scope: scope, sortOrder: sortOrder)
+    }
+
+    func findBook(contentHash: String) async throws -> Book? {
+        return try await base.findBook(contentHash: contentHash)
+    }
+
+    func searchBooks(keyword: String, sortOrder: LibrarySettings.SortOrder) async throws -> [Book] {
+        return try await base.searchBooks(keyword: keyword, sortOrder: sortOrder)
+    }
+
+    func fetchSearchHistory() async throws -> [SearchHistoryItem] {
+        return try await base.fetchSearchHistory()
+    }
+
+    func saveSearchKeyword(_ keyword: String) async throws {
+        try await base.saveSearchKeyword(keyword)
+    }
+
+    func clearSearchHistory() async throws {
+        try await base.clearSearchHistory()
+    }
+
+    func fetchTagsWithUsage() async throws -> [BookTagUsage] {
+        return try await base.fetchTagsWithUsage()
+    }
+
+    func fetchTags(bookID: UUID) async throws -> [BookTag] {
+        if let tagsGate { await tagsGate.wait() }
+        return try await base.fetchTags(bookID: bookID)
+    }
+
+    func createTag(name: String) async throws -> BookTag {
+        return try await base.createTag(name: name)
+    }
+
+    func deleteTag(id: UUID) async throws {
+        try await base.deleteTag(id: id)
+    }
+
+    func setBookTags(bookID: UUID, tagIDs: Set<UUID>) async throws {
+        try await base.setBookTags(bookID: bookID, tagIDs: tagIDs)
+    }
+
+    func fetchGroups() async throws -> [BookGroup] {
+        return try await base.fetchGroups()
+    }
+
+    func createGroup(name: String) async throws -> BookGroup {
+        return try await base.createGroup(name: name)
+    }
+
+    func renameGroup(id: UUID, name: String) async throws {
+        try await base.renameGroup(id: id, name: name)
+    }
+
+    func deleteGroup(id: UUID) async throws {
+        try await base.deleteGroup(id: id)
+    }
+
+    func reorderGroups(ids: [UUID]) async throws {
+        try await base.reorderGroups(ids: ids)
+    }
+
+    func moveBooks(ids: Set<UUID>, to groupID: UUID?) async throws {
+        if let moveGate { await moveGate.wait() }
+        try await base.moveBooks(ids: ids, to: groupID)
+    }
+
+    func setBookFavorite(id: UUID, isFavorite: Bool) async throws -> Book {
+        return try await base.setBookFavorite(id: id, isFavorite: isFavorite)
+    }
+
+    func updateBookDetails(id: UUID, title: String, author: String?, intro: String?) async throws -> Book {
+        return try await base.updateBookDetails(id: id, title: title, author: author, intro: intro)
+    }
+
+    func updateBookDetails(id: UUID, title: String, author: String?, intro: String?, tagIDs: Set<UUID>?) async throws -> Book {
+        return try await base.updateBookDetails(id: id, title: title, author: author, intro: intro, tagIDs: tagIDs)
+    }
+
+    func fetchChapters(bookID: UUID) async throws -> [Chapter] {
+        return try await base.fetchChapters(bookID: bookID)
+    }
+
+    func fetchBookmarks(bookID: UUID) async throws -> [Bookmark] {
+        return try await base.fetchBookmarks(bookID: bookID)
+    }
+
+    func createBookmark(bookID: UUID, chapterID: UUID?, offset: Int, preview: String) async throws -> Bookmark {
+        return try await base.createBookmark(bookID: bookID, chapterID: chapterID, offset: offset, preview: preview)
+    }
+
+    func deleteBookmark(id: UUID) async throws {
+        try await base.deleteBookmark(id: id)
+    }
+
+    func fetchFilterRules(bookID: UUID) async throws -> [TextFilterRule] {
+        return try await base.fetchFilterRules(bookID: bookID)
+    }
+
+    func createFilterRule(bookID: UUID, source: String, replacement: String?) async throws -> TextFilterRule {
+        return try await base.createFilterRule(bookID: bookID, source: source, replacement: replacement)
+    }
+
+    func updateFilterRule(id: UUID, source: String, replacement: String?) async throws -> TextFilterRule {
+        return try await base.updateFilterRule(id: id, source: source, replacement: replacement)
+    }
+
+    func deleteFilterRule(id: UUID) async throws {
+        try await base.deleteFilterRule(id: id)
+    }
+
+    func fetchReadingProgress(bookID: UUID) async throws -> ReadingProgress? {
+        return try await base.fetchReadingProgress(bookID: bookID)
+    }
+
+    func saveReadingProgress(_ progress: ReadingProgress) async throws {
+        try await base.saveReadingProgress(progress)
+    }
+
+    func fetchReadingHistory(limit: Int) async throws -> [ReadingHistoryItem] {
+        return try await base.fetchReadingHistory(limit: limit)
+    }
+
+    func deleteReadingHistory(bookID: UUID) async throws {
+        try await base.deleteReadingHistory(bookID: bookID)
+    }
+
+    func clearReadingHistory() async throws {
+        try await base.clearReadingHistory()
+    }
+
+    func fetchLibrarySettings() async throws -> LibrarySettings {
+        return try await base.fetchLibrarySettings()
+    }
+
+    func saveLibrarySettings(_ settings: LibrarySettings) async throws {
+        try await base.saveLibrarySettings(settings)
+    }
+
+    func fetchRandomPickerState() async throws -> RandomPickerState {
+        return try await base.fetchRandomPickerState()
+    }
+
+    func saveRandomPickerState(_ state: RandomPickerState) async throws {
+        try await base.saveRandomPickerState(state)
+    }
+
+    func fetchReaderSettings() async throws -> ReaderSettings {
+        return try await base.fetchReaderSettings()
+    }
+
+    func saveReaderSettings(_ settings: ReaderSettings) async throws {
+        try await base.saveReaderSettings(settings)
+    }
+
+    func markBookOpened(id: UUID, at date: Date) async throws {
+        try await base.markBookOpened(id: id, at: date)
+    }
+
+    func insertImportedBook(_ draft: ImportedBookDraft) async throws -> Book {
+        return try await base.insertImportedBook(draft)
+    }
+
+    func deleteBook(id: UUID) async throws {
+        try await base.deleteBook(id: id)
+    }
+
+    func deleteBooks(ids: Set<UUID>) async throws {
+        try await base.deleteBooks(ids: ids)
     }
 }

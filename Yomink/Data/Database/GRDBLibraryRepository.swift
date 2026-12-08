@@ -217,39 +217,22 @@ struct GRDBLibraryRepository: LibraryRepository {
     }
 
     func setBookTags(bookID: UUID, tagIDs: Set<UUID>) async throws {
-        let tagIDStrings = Set(tagIDs.map(\.uuidString))
-        let createdAt = DatabaseDateFormatter.string(from: Date())
-
         try await database.writer.write { db in
-            guard try Row.fetchOne(
-                db,
-                sql: "SELECT 1 FROM books WHERE id = ?",
-                arguments: [bookID.uuidString]
-            ) != nil else {
+            guard try Row.fetchOne(db, sql: "SELECT 1 FROM books WHERE id = ?", arguments: [bookID.uuidString]) != nil else {
                 throw Self.bookNotFoundError()
             }
+            try Self.replaceBookTags(db, bookID: bookID, tagIDs: tagIDs)
+        }
+    }
 
+    private static func replaceBookTags(_ db: Database, bookID: UUID, tagIDs: Set<UUID>) throws {
+        try db.execute(sql: "DELETE FROM book_tags WHERE bookId = ?", arguments: [bookID.uuidString])
+        let createdAt = DatabaseDateFormatter.string(from: Date())
+        for tagID in tagIDs.map(\.uuidString).sorted() {
             try db.execute(
-                sql: """
-                DELETE FROM book_tags
-                WHERE bookId = ?
-                """,
-                arguments: [bookID.uuidString]
+                sql: "INSERT INTO book_tags (bookId, tagId, createdAt) VALUES (?, ?, ?)",
+                arguments: [bookID.uuidString, tagID, createdAt]
             )
-
-            for tagIDString in tagIDStrings.sorted() {
-                try db.execute(
-                    sql: """
-                    INSERT INTO book_tags (bookId, tagId, createdAt)
-                    VALUES (?, ?, ?)
-                    """,
-                    arguments: [
-                        bookID.uuidString,
-                        tagIDString,
-                        createdAt
-                    ]
-                )
-            }
         }
     }
 
@@ -394,6 +377,16 @@ struct GRDBLibraryRepository: LibraryRepository {
         author: String?,
         intro: String?
     ) async throws -> Book {
+        try await updateBookDetails(id: id, title: title, author: author, intro: intro, tagIDs: nil)
+    }
+
+    func updateBookDetails(
+        id: UUID,
+        title: String,
+        author: String?,
+        intro: String?,
+        tagIDs: Set<UUID>?
+    ) async throws -> Book {
         let normalizedTitle = Self.normalizedBookTitle(title)
         let normalizedAuthor = Self.normalizedOptionalText(author)
         let normalizedIntro = Self.normalizedOptionalText(intro)
@@ -423,6 +416,9 @@ struct GRDBLibraryRepository: LibraryRepository {
                 throw Self.bookNotFoundError()
             }
 
+            if let tagIDs {
+                try Self.replaceBookTags(db, bookID: id, tagIDs: tagIDs)
+            }
             return book
         }
     }
@@ -1019,6 +1015,7 @@ struct GRDBLibraryRepository: LibraryRepository {
                 )
             }
             try progress.insert(db)
+            try Self.replaceBookTags(db, bookID: draft.id, tagIDs: draft.tagIDs)
 
             return Book(
                 id: draft.id,

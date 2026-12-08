@@ -14,6 +14,7 @@ struct StorageManagementPage: View {
     @State private var sort: StorageBookSort = .size
     @State private var filter: StorageBookFilter = .all
     @State private var isLoading = true
+    @State private var isExporting = false
     @State private var errorTitle: LocalizedStringKey = "storage.error.title"
     @State private var errorMessage: String?
     @State private var exportPayload: StorageExportPayload?
@@ -48,6 +49,9 @@ struct StorageManagementPage: View {
             .refreshable {
                 await reloadStorage()
             }
+        }
+        .overlay {
+            if isExporting { ProgressView().padding().background(.regularMaterial).cornerRadius(8) }
         }
         .navigationBarBackButtonHidden(true)
         .background(InteractivePopGestureRestorer())
@@ -111,15 +115,18 @@ struct StorageManagementPage: View {
     }
 
     private func exportBook(_ book: Book) {
-        do {
-            let export = try BookExportService.exportURL(for: book, fileStore: fileStore)
-            exportPayload = StorageExportPayload(
-                url: export.url,
-                directoryURL: export.directoryURL
-            )
-        } catch {
-            errorTitle = "library.export.error.title"
-            errorMessage = error.localizedDescription
+        guard !isExporting else { return }
+        isExporting = true
+        Task {
+            defer { isExporting = false }
+            do {
+                let export = try await BookExportService.prepareExport(for: [book], fileStore: fileStore)
+                exportPayload = StorageExportPayload(url: export.urls[0], directoryURL: export.directoryURL)
+            } catch is CancellationError {
+            } catch {
+                errorTitle = "library.export.error.title"
+                errorMessage = error.localizedDescription
+            }
         }
     }
 

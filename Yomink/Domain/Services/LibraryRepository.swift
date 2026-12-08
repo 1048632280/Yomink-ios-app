@@ -45,6 +45,14 @@ protocol LibraryRepository: Sendable {
         author: String?,
         intro: String?
     ) async throws -> Book
+    // 元数据与标签在同一事务中提交，避免部分保存。
+    func updateBookDetails(
+        id: UUID,
+        title: String,
+        author: String?,
+        intro: String?,
+        tagIDs: Set<UUID>?
+    ) async throws -> Book
     func fetchChapters(bookID: UUID) async throws -> [Chapter]
     func fetchBookmarks(bookID: UUID) async throws -> [Bookmark]
     func createBookmark(

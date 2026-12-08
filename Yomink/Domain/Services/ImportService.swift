@@ -48,7 +48,8 @@ final class ImportService {
     func importBookCheckingDuplicate(
         from sourceURL: URL,
         metadata: ImportBookMetadata? = nil,
-        targetGroupID: UUID? = nil
+        targetGroupID: UUID? = nil,
+        tagIDs: Set<UUID> = []
     ) async throws -> ImportResult {
         let candidate = try await prepareImportCandidate(
             from: sourceURL,
@@ -63,7 +64,7 @@ final class ImportService {
             return .duplicate(existingBook)
         }
 
-        let preparedImport = try await finalizeImport(from: candidate)
+        let preparedImport = try await finalizeImport(from: candidate, tagIDs: tagIDs)
         do {
             try Task.checkCancellation()
             let book = try await libraryRepository.insertImportedBook(preparedImport.draft)
@@ -86,7 +87,8 @@ final class ImportService {
     func importBook(
         from sourceURL: URL,
         metadata: ImportBookMetadata? = nil,
-        targetGroupID: UUID? = nil
+        targetGroupID: UUID? = nil,
+        tagIDs: Set<UUID> = []
     ) async throws -> Book {
         let candidate = try await prepareImportCandidate(
             from: sourceURL,
@@ -94,7 +96,7 @@ final class ImportService {
             targetGroupID: targetGroupID
         )
         try Task.checkCancellation()
-        let preparedImport = try await finalizeImport(from: candidate)
+        let preparedImport = try await finalizeImport(from: candidate, tagIDs: tagIDs)
         do {
             try Task.checkCancellation()
             let book = try await libraryRepository.insertImportedBook(preparedImport.draft)
@@ -365,7 +367,8 @@ final class ImportService {
     }
 
     private func finalizeImport(
-        from candidate: ImportPreparationCandidate
+        from candidate: ImportPreparationCandidate,
+        tagIDs: Set<UUID>
     ) async throws -> PreparedImport {
         let chapterIndexer = chapterIndexer
         return try await Task.detached(priority: .userInitiated) {
@@ -404,7 +407,8 @@ final class ImportService {
                     importedAt: importedAt,
                     importSourceDisplayPath: candidate.sourceDisplayPath,
                     sourcePath: candidate.contentPath,
-                    groupID: candidate.targetGroupID
+                    groupID: candidate.targetGroupID,
+                    tagIDs: tagIDs
                 )
                 return PreparedImport(
                     draft: draft,

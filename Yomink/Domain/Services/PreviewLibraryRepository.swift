@@ -167,6 +167,16 @@ struct PreviewLibraryRepository: LibraryRepository {
         return book
     }
 
+    func updateBookDetails(
+        id: UUID,
+        title: String,
+        author: String?,
+        intro: String?,
+        tagIDs: Set<UUID>?
+    ) async throws -> Book {
+        try await updateBookDetails(id: id, title: title, author: author, intro: intro)
+    }
+
     func fetchChapters(bookID: UUID) async throws -> [Chapter] {
         [
             Chapter(

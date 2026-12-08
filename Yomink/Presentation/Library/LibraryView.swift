@@ -838,7 +838,7 @@ struct LibraryView: View {
             .foregroundColor(
                 viewModel.selectedBookIDs.isEmpty ? Color(.tertiaryLabel) : .red.opacity(0.82)
             )
-            .disabled(viewModel.selectedBookIDs.isEmpty)
+            .disabled(viewModel.selectedBookIDs.isEmpty || viewModel.isExporting)
 
             Menu {
                 Button {
@@ -874,13 +874,16 @@ struct LibraryView: View {
             Button {
                 exportSelectedBooks()
             } label: {
-                Text("library.selection.export")
-                    .frame(maxWidth: .infinity, minHeight: 54)
+                HStack {
+                    if viewModel.isExporting { ProgressView() }
+                    Text("library.selection.export")
+                }
+                .frame(maxWidth: .infinity, minHeight: 54)
             }
             .foregroundColor(
                 viewModel.selectedBookIDs.isEmpty ? Color(.tertiaryLabel) : .accentColor
             )
-            .disabled(viewModel.selectedBookIDs.isEmpty)
+            .disabled(viewModel.selectedBookIDs.isEmpty || viewModel.isExporting)
         }
         .font(.body)
         .buttonStyle(.plain)
@@ -1265,22 +1268,20 @@ struct LibraryView: View {
     }
 
     private func exportSelectedBooks() {
-        guard let fileStore = currentFileStore else {
-            return
-        }
-
-        do {
-            let export = try viewModel.exportURLs(fileStore: fileStore)
-            guard !export.urls.isEmpty else {
-                return
+        guard let fileStore = currentFileStore, !viewModel.isExporting else { return }
+        Task {
+            do {
+                let export = try await viewModel.exportURLs(fileStore: fileStore)
+                guard !export.urls.isEmpty else {
+                    BookExportService.cleanupExportDirectory(export.directoryURL)
+                    return
+                }
+                exportPayload = ExportPayload(urls: export.urls, directoryURL: export.directoryURL)
+                viewModel.exitSelection()
+            } catch is CancellationError {
+            } catch {
+                viewModel.showError(error, title: "library.export.error.title")
             }
-            exportPayload = ExportPayload(
-                urls: export.urls,
-                directoryURL: export.directoryURL
-            )
-            viewModel.exitSelection()
-        } catch {
-            viewModel.showError(error, title: "library.export.error.title")
         }
     }
 
