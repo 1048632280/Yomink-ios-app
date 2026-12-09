@@ -218,6 +218,45 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: source), original)
     }
 
+    func testSharedImportReadsWithoutAskingReadOnlyProviderToSave() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let source = fixture.fileStore.contentURL(for: fixture.book.id)
+        let original = try Data(contentsOf: source)
+        let presenter = ReadOnlyImportFilePresenter(url: source)
+        NSFileCoordinator.addFilePresenter(presenter)
+        defer { NSFileCoordinator.removeFilePresenter(presenter) }
+
+        // 对照旧行为：默认协调读取先请求保存，提供方返回与用户反馈相同的 513。
+        let control = await Task.detached { () -> (NSError?, Bool) in
+            var error: NSError?
+            var didRead = false
+            NSFileCoordinator().coordinate(readingItemAt: source, options: [], error: &error) { _ in
+                didRead = true
+            }
+            return (error, didRead)
+        }.value
+        let error = try XCTUnwrap(control.0)
+        XCTAssertEqual(error.domain, NSCocoaErrorDomain)
+        XCTAssertEqual(error.code, CocoaError.Code.fileWriteNoPermission.rawValue)
+        XCTAssertFalse(control.1)
+        let saveRequests = presenter.saveRequests
+        XCTAssertGreaterThan(saveRequests, 0)
+
+        // 新链路仍协调文件提供器，但只读原件，不再触发保存请求。
+        let staged = try await Task.detached { try SharedImportFile.stage(from: source) }.value
+        defer { SharedImportFile.discard(staged) }
+        XCTAssertEqual(try Data(contentsOf: staged), original)
+        XCTAssertEqual(presenter.saveRequests, saveRequests)
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        let preview = try await service.previewImport(from: source)
+        XCTAssertEqual(preview.sourceURL, source)
+        let imported = try await service.importBook(from: source)
+        XCTAssertEqual(try Data(contentsOf: fixture.fileStore.contentURL(for: imported.id)), original)
+        XCTAssertEqual(presenter.saveRequests, saveRequests)
+        XCTAssertEqual(try Data(contentsOf: source), original)
+    }
+
     @MainActor
     func testGroupedLibraryScreensRenderWithoutEstimatedHeightClipping() async throws {
         let fixture = try makeFileBackedBookFixture()
@@ -3716,6 +3755,33 @@ private struct ModuleReviewRepository: LibraryRepository {
         if let deletionGate { await deletionGate.wait() }
         try Task.checkCancellation()
         try await base.deleteBooks(ids: ids)
+    }
+}
+
+/// 模拟外部文件提供方：允许读取，但请求保存原件时拒绝写入。
+private final class ReadOnlyImportFilePresenter: NSObject, NSFilePresenter, @unchecked Sendable {
+    let presentedItemURL: URL?
+    let presentedItemOperationQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        return queue
+    }()
+    private let lock = NSLock()
+    private var saveRequestCount = 0
+
+    init(url: URL) { presentedItemURL = url }
+
+    var saveRequests: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return saveRequestCount
+    }
+
+    func savePresentedItemChanges(completionHandler: @escaping @Sendable (Error?) -> Void) {
+        lock.lock()
+        saveRequestCount += 1
+        lock.unlock()
+        completionHandler(CocoaError(.fileWriteNoPermission))
     }
 }
 

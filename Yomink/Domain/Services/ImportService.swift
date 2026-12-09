@@ -543,7 +543,8 @@ final class ImportService {
         let coordinator = NSFileCoordinator(filePresenter: nil)
         var coordinatorError: NSError?
         var result: Result<Value, Error>?
-        coordinator.coordinate(readingItemAt: sourceURL, options: [], error: &coordinatorError) { coordinatedURL in
+        // 导入只读取已交付的文件，不要求提供方先保存，避免只读分享触发源目录的写权限错误。
+        coordinator.coordinate(readingItemAt: sourceURL, options: .withoutChanges, error: &coordinatorError) { coordinatedURL in
             result = Result { try read(coordinatedURL) }
         }
         if let coordinatorError { throw coordinatorError }

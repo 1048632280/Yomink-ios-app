@@ -168,3 +168,13 @@
 - 移除外部分享多余的二次询问及旧文案；文件接收/预览准备显示进度；错误提示移到页面根层。复制失败保留系统错误信息、domain 和 code，不再全部压成同一句无法读取。
 - 开启 Files 原位文档交付支持，仍在安全作用域内经 NSFileCoordinator 读取，按 1MB 数据块写入 App 副本，避免要求提供器支持复制源文件属性/类型元数据。原件和副本清理边界不变；文件提供器的具体失败原因尚未通过真机确认，以新增错误详情辅助定位。
 - 新增回归用例覆盖根页面挂载前收到分享、已活跃且设置页在前台时弹出导入确认页、前台读取失败展示错误，以及多块数据复制的完整性。Windows 本机未执行 iOS 测试，仍需云端 Xcode 测试和真机文件提供器验收。按用户要求不主动追踪推送后的 Actions。
+
+### 2026-12-09 分享导入 513 与布局选项排列
+
+- 用户确认同一 TXT 在 App 内选择导入正常，外部分享提示向“下载”存储时被拒绝（NSCocoaErrorDomain 513）；问题范围集中在外部源文件的交付与协调访问。
+- 已将 BookPlayer、Readium Swift Toolkit、vreader、FolioReaderKit 浅克隆至系统临时目录研究，未加入项目依赖。FolioReaderKit 示例未找到可对照的外部分享接收链路，因此不作为修复依据。
+- [BookPlayer 的外部文件复制](https://github.com/TortugaPower/BookPlayer/blob/5841a39afddb6de14d06d46feb25a829f6d41eea/BookPlayer/Coordinators/MainCoordinator.swift#L255)在持有安全作用域时使用 `.withoutChanges` 协调读取，复制到自身暂存目录后再交付导入；这是本次修复的主要参考。
+- [Readium 的书架导入](https://github.com/readium/swift-toolkit/blob/4a52c7f2f7d31ffa75432c773fcc5465fd0dd7bb/TestApp/Sources/Library/LibraryService.swift#L97)持有源 URL 安全作用域，复制外部文件并保留原件；[vreader 的导入器](https://github.com/lllyys/vreader/blob/b996ab4d828a180ae4b23d0b07d045b3d318c34f/vreader/Services/BookImporter.swift#L135)也持有安全作用域，但其可读性预检查和仅记录分享错误的处理不适合直接采用。
+- 当前协调读取的默认选项会要求文件呈现方先保存；[Apple 的 `.withoutChanges` 文档](https://developer.apple.com/documentation/foundation/nsfilecoordinator/readingoptions/withoutchanges)明确说明可跳过这一保存请求。改为只读取交付的磁盘内容，保留文件协调、后台复制和原件保护。
+- 新增真实 NSFilePresenter 回归用例：先用默认读取复现提供方保存被拒绝的 513，再验证暂存、预览、完整导入均不触发保存且内容不变。此测试尚未在 Windows 执行，用户设备的具体触发原因与修复效果仍待真机验收。
+- 布局选择改为左右等宽列，112pt 缩略图分别居中于各自列；从上到下排列为缩略图、选项圆圈、文字。未选中为空心圆，选中时圆圈中心出现实心圆；文字保持系统正文颜色与常规字重。沿用缩略图描边、设置保存链路和无障碍选中语义。

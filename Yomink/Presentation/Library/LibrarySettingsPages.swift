@@ -138,19 +138,19 @@ struct SettingsViewModePage: View {
                     Button {
                         selection = mode
                     } label: {
-                        VStack(spacing: 10) {
+                        VStack(spacing: 12) {
                             SettingsViewModeThumbnail(mode: mode, isSelected: selection == mode)
-                            HStack(spacing: 8) {
-                                Image(systemName: selection == mode ? "checkmark.circle.fill" : "circle")
-                                    .foregroundColor(selection == mode ? .accentColor : Color(uiColor: .tertiaryLabel))
-                                Text(mode.localizedTitle)
-                                    .foregroundColor(selection == mode ? .accentColor : .primary)
-                                    .fontWeight(selection == mode ? .semibold : .regular)
-                            }
-                            .font(.body)
-                            .fixedSize(horizontal: false, vertical: true)
+                                .frame(width: 112)
+                            Image(systemName: selection == mode ? "largecircle.fill.circle" : "circle")
+                                .font(.system(size: 22))
+                                .foregroundColor(selection == mode ? .accentColor : Color(uiColor: .tertiaryLabel))
+                                .accessibilityHidden(true)
+                            Text(mode.localizedTitle)
+                                .font(.body)
+                                .foregroundColor(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        .frame(maxWidth: 112)
+                        .frame(maxWidth: .infinity)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
