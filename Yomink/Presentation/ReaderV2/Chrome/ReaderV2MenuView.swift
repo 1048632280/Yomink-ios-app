@@ -28,6 +28,8 @@ final class ReaderV2MenuView: UIView {
     private let moreMenuContainer = UIView()
     private let moreMenuStack = UIStackView()
 
+    private var menuTransitionID = 0
+    private var isAnimatingMenu = false
     private var isTrackingProgressSlider = false
     private var lastChapterTitle = ""
     private var lastChapterProgress: Double = 0
@@ -72,7 +74,8 @@ final class ReaderV2MenuView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        applyMenuPosition()
+        // 动画期间的位置由动画管理，布局不能把菜单提前移到目标位置。
+        if !isAnimatingMenu { applyMenuPosition() }
     }
 
     override func point(
@@ -246,38 +249,7 @@ final class ReaderV2MenuView: UIView {
         _ visible: Bool,
         animated: Bool
     ) {
-        if !visible {
-            setMoreMenuVisible(false, animated: animated)
-        }
-
-        isMenuVisible = visible
-        isTopBarVisible = visible
-        isBottomBarVisible = visible
-        isFloatingActionStackVisible = visible
-        updateMenuInteraction()
-        isUserInteractionEnabled = visible
-        isHidden = false
-        layoutIfNeeded()
-
-        let changes = {
-            self.applyMenuPosition()
-        }
-        let completion: (Bool) -> Void = { _ in
-            self.isHidden = !visible
-        }
-
-        if animated {
-            UIView.animate(
-                withDuration: 0.24,
-                delay: 0,
-                options: [.beginFromCurrentState, .curveEaseOut],
-                animations: changes,
-                completion: completion
-            )
-        } else {
-            changes()
-            completion(true)
-        }
+        setBarsVisible(top: visible, bottom: visible, floatingActions: visible, animated: animated)
     }
 
     func setBarsVisible(
@@ -286,10 +258,14 @@ final class ReaderV2MenuView: UIView {
         floatingActions: Bool,
         animated: Bool
     ) {
+        // 先按旧状态完成布局，保留动画反向切换时的当前位置。
+        layoutIfNeeded()
         if !top {
             setMoreMenuVisible(false, animated: animated)
         }
 
+        menuTransitionID += 1
+        let transitionID = menuTransitionID
         isMenuVisible = top || bottom || floatingActions
         isTopBarVisible = top
         isBottomBarVisible = bottom
@@ -297,25 +273,28 @@ final class ReaderV2MenuView: UIView {
         updateMenuInteraction()
         isUserInteractionEnabled = isMenuVisible
         isHidden = false
-        layoutIfNeeded()
+        isAnimatingMenu = animated
 
-        let changes = {
-            self.applyMenuPosition()
-        }
-        let completion: (Bool) -> Void = { _ in
+        let changes = { self.applyMenuPosition() }
+        let completion: (Bool) -> Void = { [weak self] _ in
+            // 被新动画替代的回调不能再隐藏菜单或结束当前过渡。
+            guard let self, self.menuTransitionID == transitionID else { return }
+            self.isAnimatingMenu = false
             self.isHidden = !self.isMenuVisible
+            self.setNeedsLayout()
         }
 
         if animated {
             UIView.animate(
                 withDuration: 0.24,
                 delay: 0,
-                options: [.beginFromCurrentState, .curveEaseOut],
+                options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction],
                 animations: changes,
                 completion: completion
             )
         } else {
-            changes()
+            [topBar, bottomBar, floatingActionStack].forEach { $0.layer.removeAllAnimations() }
+            UIView.performWithoutAnimation(changes)
             completion(true)
         }
     }

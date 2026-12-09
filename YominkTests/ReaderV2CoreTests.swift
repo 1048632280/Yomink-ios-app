@@ -2569,6 +2569,70 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testReaderMenuReversesInFlightAnimationWithoutJumpingOrHiding() async throws {
+        let controller = UIViewController()
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        let menu = ReaderV2MenuView(frame: controller.view.bounds)
+        menu.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        controller.view.addSubview(menu)
+        controller.view.layoutIfNeeded()
+        menu.setMenuVisible(true, animated: false)
+        // 放慢测试动画以便在云端采样中间帧，不改变产品动画时长。
+        menu.layer.speed = 0.25
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let bars = menu.subviews.compactMap { $0 as? UIVisualEffectView }
+        XCTAssertEqual(bars.count, 2)
+        let top = try XCTUnwrap(bars.first)
+        let bottom = try XCTUnwrap(bars.last)
+        func offset(_ view: UIView) throws -> CGFloat {
+            CGFloat(try XCTUnwrap(view.layer.presentation()).transform.m42)
+        }
+
+        for partial in [false, true] {
+            if partial {
+                menu.setBarsVisible(top: false, bottom: true, floatingActions: false, animated: true)
+            } else {
+                menu.setMenuVisible(false, animated: true)
+            }
+            try await Task.sleep(nanoseconds: 140_000_000)
+            let closingOffset = try offset(top)
+            XCTAssertLessThan(closingOffset, -1)
+            XCTAssertGreaterThan(closingOffset, -(top.bounds.height + 1))
+            menu.setMenuVisible(true, animated: true)
+            menu.setNeedsLayout()
+            menu.layoutIfNeeded()
+            let reversingOffset = try offset(top)
+            XCTAssertEqual(reversingOffset, closingOffset, accuracy: 6)
+            XCTAssertFalse(menu.isHidden)
+            try await Task.sleep(nanoseconds: 180_000_000)
+            let openingOffset = try offset(top)
+            XCTAssertGreaterThan(openingOffset, closingOffset)
+            XCTAssertLessThan(openingOffset, -0.1)
+            XCTAssertFalse(menu.isHidden)
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            XCTAssertTrue(menu.isMenuVisible)
+            XCTAssertFalse(menu.isHidden)
+            XCTAssertTrue(top.transform.isIdentity)
+            XCTAssertTrue(bottom.transform.isIdentity)
+        }
+
+        // 动画进行中立即切换到无动画状态，旧回调也不能覆盖最后一次请求。
+        menu.setMenuVisible(false, animated: true)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        menu.setMenuVisible(true, animated: false)
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        XCTAssertTrue(menu.isMenuVisible)
+        XCTAssertFalse(menu.isHidden)
+        XCTAssertTrue(top.transform.isIdentity)
+        menu.setMenuVisible(false, animated: true)
+        try await Task.sleep(nanoseconds: 1_100_000_000)
+        XCTAssertFalse(menu.isMenuVisible)
+        XCTAssertTrue(menu.isHidden)
+    }
+
+    @MainActor
     func testReaderSystemAppearanceControllerFollowsReaderRules() {
         let controller = ReaderSystemAppearanceController()
         var settings = ReaderSettings.default
