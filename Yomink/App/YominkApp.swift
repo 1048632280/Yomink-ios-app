@@ -45,6 +45,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         )
         self.window = window
         window.makeKeyAndVisible()
+        externalOpenURLRelay.setSceneActive(windowScene.activationState == .foregroundActive)
         // 冷启动的 URL 只在连接上下文中交付，不能等待后续 openURLContexts 回调。
         receive(connectionOptions.urlContexts)
     }
@@ -55,6 +56,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidBecomeActive(_ scene: UIScene) {
         externalOpenURLRelay.setSceneActive(true)
+        externalOpenURLRelay.receivePendingInboxFileIfIdle()
     }
 
     func sceneWillResignActive(_ scene: UIScene) {
@@ -62,9 +64,17 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     private func receive(_ contexts: Set<UIOpenURLContext>) {
-        for context in contexts {
-            externalOpenURLRelay.receive(context.url, openInPlace: context.options.openInPlace)
-        }
+        let items = contexts.map { (url: $0.url, openInPlace: $0.options.openInPlace) }
+        guard let selected = Self.selectIncomingURL(from: items) else { return }
+        externalOpenURLRelay.receive(selected.url, openInPlace: selected.openInPlace)
+    }
+
+    /// 一次收到多个外部文件时优先选择支持的文本文件，避免循环并发相互取消。
+    static func selectIncomingURL(
+        from items: [(url: URL, openInPlace: Bool)]
+    ) -> (url: URL, openInPlace: Bool)? {
+        let ordered = items.sorted { $0.url.absoluteString < $1.url.absoluteString }
+        return ordered.first { $0.url.isFileURL && ImportService.isSupportedTextFile($0.url) } ?? ordered.first
     }
 }
 
@@ -99,7 +109,14 @@ final class ExternalOpenURLRelay: ObservableObject {
         isSceneActive = active
     }
 
-    func receive(_ url: URL, openInPlace: Bool? = nil) {
+    func receivePendingInboxFileIfIdle(in inboxDirectory: URL? = nil) {
+        guard !isReceiving, event == nil,
+              let inboxURL = SharedImportFile.pendingInboxFileURL(in: inboxDirectory)
+        else { return }
+        receive(inboxURL, openInPlace: false, inboxDirectory: inboxDirectory)
+    }
+
+    func receive(_ url: URL, openInPlace: Bool? = nil, inboxDirectory: URL? = nil) {
         // 每次系统交付都独立处理，同一路径的新 URL 可能携带新的访问授权。
         let requestID = UUID()
         incomingID = requestID
@@ -108,7 +125,7 @@ final class ExternalOpenURLRelay: ObservableObject {
         }
         event = nil
 
-        guard url.isFileURL, url.pathExtension.lowercased() == "txt" else {
+        guard url.isFileURL, ImportService.isSupportedTextFile(url) else {
             isReceiving = false
             event = ExternalOpenURLEvent(result: .success(url))
             return
@@ -123,7 +140,12 @@ final class ExternalOpenURLRelay: ObservableObject {
                     if accessGranted { url.stopAccessingSecurityScopedResource() }
                 }
                 return Result {
-                    try SharedImportFile.stage(from: url, securityScopeGranted: accessGranted, openInPlace: openInPlace)
+                    try SharedImportFile.stage(
+                        from: url,
+                        securityScopeGranted: accessGranted,
+                        openInPlace: openInPlace,
+                        inboxDirectory: inboxDirectory
+                    )
                 }
             }.value
             guard incomingID == requestID else {
@@ -131,12 +153,15 @@ final class ExternalOpenURLRelay: ObservableObject {
                 return
             }
             isReceiving = false
-            event = ExternalOpenURLEvent(result: result)
+            event = ExternalOpenURLEvent(result: result, inboxSourceURL: url, inboxDirectory: inboxDirectory)
         }
     }
 
     func clear(_ event: ExternalOpenURLEvent) {
         guard self.event?.id == event.id else { return }
+        if case .success = event.result, let sourceURL = event.inboxSourceURL {
+            SharedImportFile.cleanupInboxFileIfNeeded(sourceURL, inboxDirectory: event.inboxDirectory)
+        }
         // 消费后副本归导入页面所有，不能在这里删除。
         self.event = nil
     }
@@ -145,4 +170,6 @@ final class ExternalOpenURLRelay: ObservableObject {
 struct ExternalOpenURLEvent: Identifiable {
     let id = UUID()
     let result: Result<URL, Error>
+    var inboxSourceURL: URL? = nil
+    var inboxDirectory: URL? = nil
 }

@@ -348,13 +348,17 @@
 
 "import.shared.fileAccessError" = "无法接收分享文件：%@（%@，错误码 %ld）。";
 "import.shared.preparing" = "正在接收分享文件…";
-"import.shared.accessDiagnostics" = "失败环节：%@\n安全作用域：%@\n系统交付：%@\n系统错误链：%@";
+"import.shared.accessDiagnostics" = "失败环节：%@\n来源位置：%@\n安全作用域：%@\n系统交付：%@\n系统错误链：%@";
 "import.shared.delivery.original" = "原位打开原文件";
 "import.shared.delivery.copy" = "按副本方式交付";
 "import.shared.delivery.unspecified" = "回调未提供交付方式";
+"import.shared.location.inbox" = "沙盒 Inbox";
+"import.shared.location.ubiquitous" = "iCloud 文件";
+"import.shared.location.external" = "外部文件";
 "import.shared.build" = "构建：%@";
 "import.shared.scopeGranted" = "已取得";
 "import.shared.scopeNotGranted" = "未取得（App 内文件或系统副本可能无需此授权）";
+"import.shared.step.downloadingUbiquitous" = "触发 iCloud 下载";
 "import.shared.step.preparingCopy" = "创建 App 暂存目录";
 "import.shared.step.coordinatingRead" = "协调外部文件读取";
 "import.shared.step.openingSource" = "以只读方式打开原文件";

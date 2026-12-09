@@ -506,8 +506,7 @@ final class ImportService {
         }
     }
 
-    private static func requestUbiquitousDownloadIfNeeded(_ sourceURL: URL) throws {
-        let fileManager = FileManager.default
+    static func triggerUbiquitousDownloadIfNeeded(_ sourceURL: URL) throws {
         let initialValues = try? sourceURL.resourceValues(
             forKeys: [
                 .isUbiquitousItemKey,
@@ -522,8 +521,12 @@ final class ImportService {
             return
         }
 
+        try FileManager.default.startDownloadingUbiquitousItem(at: sourceURL)
+    }
+
+    private static func requestUbiquitousDownloadIfNeeded(_ sourceURL: URL) throws {
         do {
-            try fileManager.startDownloadingUbiquitousItem(at: sourceURL)
+            try triggerUbiquitousDownloadIfNeeded(sourceURL)
         } catch {
             throw ImportError.cannotReadFile
         }
@@ -564,7 +567,7 @@ final class ImportService {
         }.value
     }
 
-    private static func isSupportedTextFile(_ url: URL) -> Bool {
+    static func isSupportedTextFile(_ url: URL) -> Bool {
         let pathExtension = url.pathExtension.lowercased()
         if pathExtension == "txt" {
             return true
@@ -582,7 +585,7 @@ final class ImportService {
         return title.isEmpty ? NSLocalizedString("book.untitled", comment: "") : title
     }
 
-    private static func sourceFileName(from url: URL) -> String {
+    static func sourceFileName(from url: URL) -> String {
         var fileName = url.lastPathComponent
         if url.pathExtension.lowercased() == "icloud" {
             fileName = url.deletingPathExtension().lastPathComponent
@@ -657,7 +660,7 @@ private struct ImportPreparationCandidate: Sendable {
     let contentHash: String
 }
 
-/// 外部分享只向界面交付私有副本，清理操作不得触及原始文档。
+/// 外部分享只向界面交付私有副本，清理操作不得触及原始文档（沙盒 Inbox 系统副本除外）。
 enum SharedImportFile {
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Yomink", category: "SharedImport")
 
@@ -665,15 +668,30 @@ enum SharedImportFile {
         FileManager.default.temporaryDirectory.appendingPathComponent("YominkSharedImports", isDirectory: true)
     }
 
+    static var defaultInboxDirectory: URL? {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Inbox", isDirectory: true)
+    }
+
     /// 调用方须在接收 URL 时尝试取得安全作用域，成功后保持到复制完成，并传入获取结果用于诊断。
-    static func stage(from sourceURL: URL, securityScopeGranted: Bool, openInPlace: Bool? = nil) throws -> URL {
-        guard sourceURL.isFileURL, sourceURL.pathExtension.lowercased() == "txt" else {
+    static func stage(
+        from sourceURL: URL,
+        securityScopeGranted: Bool,
+        openInPlace: Bool? = nil,
+        inboxDirectory: URL? = nil
+    ) throws -> URL {
+        guard sourceURL.isFileURL, ImportService.isSupportedTextFile(sourceURL) else {
             throw ImportService.ImportError.unsupportedFileType
         }
+        let sourceLocation = SourceLocation.classify(sourceURL, inboxDirectory: inboxDirectory)
         let directory = stagingRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let destination = directory.appendingPathComponent(sourceURL.lastPathComponent, isDirectory: false)
-        var step = AccessStep.preparingCopy
+        let fileName = ImportService.sourceFileName(from: sourceURL)
+        let destination = directory.appendingPathComponent(fileName, isDirectory: false)
+        var step = AccessStep.downloadingUbiquitous
         do {
+            // 来自 iCloud 云盘的占位或云端文件需先触发下载，再通过文件协调读取。
+            try ImportService.triggerUbiquitousDownloadIfNeeded(sourceURL)
+            step = .preparingCopy
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             step = .coordinatingRead
             try ImportService.withCoordinatedRead(from: sourceURL) { coordinatedURL in
@@ -697,14 +715,84 @@ enum SharedImportFile {
             return destination
         } catch {
             let failure = error as NSError
-            logger.error("外部文件暂存失败：环节 \(step.rawValue, privacy: .public)，安全作用域 \(securityScopeGranted)，\(failure.domain, privacy: .public)，错误码 \(failure.code)")
+            logger.error("外部文件暂存失败：环节 \(step.rawValue, privacy: .public)，来源 \(sourceLocation.rawValue, privacy: .public)，安全作用域 \(securityScopeGranted)，\(failure.domain, privacy: .public)，错误码 \(failure.code)")
             try? FileManager.default.removeItem(at: directory)
-            throw AccessError(underlying: failure, step: step, securityScopeGranted: securityScopeGranted, openInPlace: openInPlace)
+            throw AccessError(
+                underlying: failure,
+                step: step,
+                securityScopeGranted: securityScopeGranted,
+                openInPlace: openInPlace,
+                sourceLocation: sourceLocation
+            )
+        }
+    }
+
+    /// 查找系统投递到沙盒 Documents/Inbox 且尚未处理的 TXT 文件。
+    static func pendingInboxFileURL(in inboxDirectory: URL? = nil) -> URL? {
+        guard let inbox = inboxDirectory ?? defaultInboxDirectory,
+              FileManager.default.fileExists(atPath: inbox.path),
+              let items = try? FileManager.default.contentsOfDirectory(
+                  at: inbox,
+                  includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey],
+                  options: []
+              )
+        else { return nil }
+
+        let candidates = items.filter { url in
+            guard ImportService.isSupportedTextFile(url),
+                  let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                  values.isDirectory != true,
+                  values.isSymbolicLink != true
+            else { return false }
+            return true
+        }
+        return candidates.max { lhs, rhs in
+            let lhsDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let rhsDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if lhsDate != rhsDate { return lhsDate < rhsDate }
+            return lhs.lastPathComponent < rhs.lastPathComponent
+        }
+    }
+
+    static func isInboxFile(_ url: URL, inboxDirectory: URL? = nil) -> Bool {
+        guard url.isFileURL,
+              let inbox = inboxDirectory ?? defaultInboxDirectory else { return false }
+        let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
+        guard values?.isSymbolicLink != true, values?.isDirectory != true else { return false }
+        let resolvedInbox = inbox.standardizedFileURL.resolvingSymlinksInPath()
+        let resolvedParent = url.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
+        return resolvedParent == resolvedInbox
+    }
+
+    /// 只能在当前接收事件已被界面确认接收后清理，后台暂存和过期请求不得删除投递文件。
+    static func cleanupInboxFileIfNeeded(_ sourceURL: URL, inboxDirectory: URL? = nil) {
+        guard isInboxFile(sourceURL, inboxDirectory: inboxDirectory) else { return }
+        try? FileManager.default.removeItem(at: sourceURL)
+    }
+
+    enum SourceLocation: String {
+        case inbox
+        case ubiquitous
+        case external
+
+        var localizedDescription: String {
+            NSLocalizedString("import.shared.location.\(rawValue)", comment: "")
+        }
+
+        static func classify(_ url: URL, inboxDirectory: URL? = nil) -> SourceLocation {
+            if SharedImportFile.isInboxFile(url, inboxDirectory: inboxDirectory) {
+                return .inbox
+            }
+            if url.pathExtension.lowercased() == "icloud"
+                || (try? url.resourceValues(forKeys: [.isUbiquitousItemKey]).isUbiquitousItem) == true {
+                return .ubiquitous
+            }
+            return .external
         }
     }
 
     enum AccessStep: String {
-        case preparingCopy, coordinatingRead, openingSource, openingCopy, readingSource, writingCopy
+        case downloadingUbiquitous, preparingCopy, coordinatingRead, openingSource, openingCopy, readingSource, writingCopy
 
         var localizedDescription: String {
             NSLocalizedString("import.shared.step.\(rawValue)", comment: "")
@@ -716,6 +804,7 @@ enum SharedImportFile {
         let step: AccessStep
         let securityScopeGranted: Bool
         var openInPlace: Bool? = nil
+        var sourceLocation: SourceLocation = .external
 
         var errorDescription: String? {
             let message = String(format: NSLocalizedString("import.shared.fileAccessError", comment: ""),
@@ -728,7 +817,8 @@ enum SharedImportFile {
             case nil: deliveryKey = "import.shared.delivery.unspecified"
             }
             let detail = String(format: NSLocalizedString("import.shared.accessDiagnostics", comment: ""),
-                                step.localizedDescription, scope, NSLocalizedString(deliveryKey, comment: ""), errorCodes)
+                                step.localizedDescription, sourceLocation.localizedDescription, scope,
+                                NSLocalizedString(deliveryKey, comment: ""), errorCodes)
             let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
             let buildDetail = String(format: NSLocalizedString("import.shared.build", comment: ""), build)
             return message + "\n\n" + detail + "\n" + buildDetail

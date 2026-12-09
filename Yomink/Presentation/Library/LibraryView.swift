@@ -71,6 +71,7 @@ struct LibraryView: View {
         }
         .onAppear {
             consumeExternalOpenURLEventIfNeeded()
+            processPendingSharedOpenURLIfReady()
         }
         // 接收发布的事件，避免导航页未重绘时 onChange 无法触发；下一轮消费以避开 @Published 的 willSet。
         .onReceive(externalOpenURLRelay.$event.receive(on: RunLoop.main)) { _ in
@@ -86,26 +87,30 @@ struct LibraryView: View {
         .onChange(of: viewModel.importErrorMessage) { _ in processPendingSharedOpenURLIfReady() }
         .onChange(of: pendingBookDeletion?.id) { _ in processPendingSharedOpenURLIfReady() }
         .onChange(of: isPreparingSharedImport) { _ in processPendingSharedOpenURLIfReady() }
-        .sheet(item: $sharedImportPreview, onDismiss: {
-            if let url = sharedImportCleanupURL { cleanupSharedImportIfNeeded(for: url) }
-            sharedImportTargetGroupID = nil
-            processPendingSharedOpenURLIfReady()
-        }) { preview in
-            if case let .ready(services) = environment.bootstrapState {
-                NavigationView {
-                    ImportBookEditPage(
-                        preview: preview, importService: services.importService,
-                        repository: services.libraryRepository, targetGroupID: sharedImportTargetGroupID,
-                        onImported: { sharedImportPreview = nil; reloadBooksIfReady() },
-                        onOpenExistingBook: { book in
-                            sharedImportPreview = nil
-                            openBookAfterRouteDismissal(book)
-                        },
-                        onCancel: { sharedImportPreview = nil }
-                    )
+        // iOS 15 上将 .sheet 与 .alert 拆到不同视图节点，避免同一节点并发呈现互相吞掉。
+        .background {
+            Color.clear
+                .sheet(item: $sharedImportPreview, onDismiss: {
+                    if let url = sharedImportCleanupURL { cleanupSharedImportIfNeeded(for: url) }
+                    sharedImportTargetGroupID = nil
+                    processPendingSharedOpenURLIfReady()
+                }) { preview in
+                    if case let .ready(services) = environment.bootstrapState {
+                        NavigationView {
+                            ImportBookEditPage(
+                                preview: preview, importService: services.importService,
+                                repository: services.libraryRepository, targetGroupID: sharedImportTargetGroupID,
+                                onImported: { sharedImportPreview = nil; reloadBooksIfReady() },
+                                onOpenExistingBook: { book in
+                                    sharedImportPreview = nil
+                                    openBookAfterRouteDismissal(book)
+                                },
+                                onCancel: { sharedImportPreview = nil }
+                            )
+                        }
+                        .navigationViewStyle(.stack)
+                    }
                 }
-                .navigationViewStyle(.stack)
-            }
         }
         .overlay {
             if externalOpenURLRelay.isReceiving || isPreparingSharedImport {
@@ -1063,9 +1068,11 @@ struct LibraryView: View {
             viewModel.showError(SharedImportOpenError.unsupportedFile(fileName: url.lastPathComponent), title: "import.error.title")
             return
         }
-        switch url.pathExtension.lowercased() {
-        case "txt":
+        if ImportService.isSupportedTextFile(url) {
             beginSharedTextImport(from: url)
+            return
+        }
+        switch url.pathExtension.lowercased() {
         case "ymk":
             viewModel.showError(SharedImportOpenError.unsupportedYMK(fileName: url.lastPathComponent), title: "import.error.title")
             SharedImportFile.discard(url)

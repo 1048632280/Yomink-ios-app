@@ -2,6 +2,7 @@ import XCTest
 import CoreText
 import UIKit
 import SwiftUI
+import Combine
 @testable import Yomink
 
 final class ReaderV2CoreTests: XCTestCase {
@@ -13,9 +14,15 @@ final class ReaderV2CoreTests: XCTestCase {
         let content = Data("第一章 开始\n分享文件正文。".utf8)
         try content.write(to: source)
         let relay = ExternalOpenURLRelay()
-        // 分享导入仅保留自己的副本，App 不声明需要编辑或原位打开外部原件。
-        XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "LSSupportsOpeningDocumentsInPlace") as? Bool, false)
-        relay.receive(source, openInPlace: false)
+        // 声明支持原位打开文件提供器文档，并用纯文本 Alternate 注册类型；业务侧仍只读取并暂存私有副本。
+        XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "LSSupportsOpeningDocumentsInPlace") as? Bool, true)
+        let documentTypes = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "CFBundleDocumentTypes") as? [[String: Any]])
+        let textType = try XCTUnwrap(documentTypes.first)
+        XCTAssertEqual(textType["LSHandlerRank"] as? String, "Alternate")
+        let contentTypes = try XCTUnwrap(textType["LSItemContentTypes"] as? [String])
+        XCTAssertTrue(contentTypes.contains("public.plain-text"))
+        XCTAssertFalse(contentTypes.contains("public.data"))
+        relay.receive(source, openInPlace: true)
         for _ in 0..<500 {
             if relay.event != nil { break }
             try await Task.sleep(nanoseconds: 10_000_000)
@@ -174,22 +181,126 @@ final class ReaderV2CoreTests: XCTestCase {
                                  userInfo: [NSFilePathErrorKey: "/private/provider/secret.txt"])
         let failure = NSError(domain: NSCocoaErrorDomain, code: 513,
                               userInfo: [NSLocalizedDescriptionKey: "文件访问失败", NSUnderlyingErrorKey: underlying])
-        let deliveries: [(Bool?, String)] = [
-            (true, "import.shared.delivery.original"),
-            (false, "import.shared.delivery.copy"),
-            (nil, "import.shared.delivery.unspecified")
+        let deliveries: [(Bool?, String, SharedImportFile.SourceLocation)] = [
+            (true, "import.shared.delivery.original", .ubiquitous),
+            (false, "import.shared.delivery.copy", .inbox),
+            (nil, "import.shared.delivery.unspecified", .external)
         ]
-        for (delivery, key) in deliveries {
+        for (delivery, key, location) in deliveries {
             let error = SharedImportFile.AccessError(underlying: failure, step: .openingSource,
-                                                    securityScopeGranted: false, openInPlace: delivery)
+                                                    securityScopeGranted: false, openInPlace: delivery,
+                                                    sourceLocation: location)
             let message = try XCTUnwrap(error.errorDescription)
             XCTAssertTrue(message.contains("NSCocoaErrorDomain 513"))
             XCTAssertTrue(message.contains("NSPOSIXErrorDomain 1"))
             XCTAssertTrue(message.contains(SharedImportFile.AccessStep.openingSource.localizedDescription))
+            XCTAssertTrue(message.contains(location.localizedDescription))
             XCTAssertTrue(message.contains(NSLocalizedString("import.shared.scopeNotGranted", comment: "")))
             XCTAssertTrue(message.contains(NSLocalizedString(key, comment: "")))
             XCTAssertFalse(message.contains("/private/provider/secret.txt"))
         }
+    }
+
+    @MainActor
+    func testSharedImportNormalizesICloudSuffixAndCleansInboxOnlyAfterAcceptance() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let root = fixture.fileStore.contentURL(for: fixture.book.id).deletingLastPathComponent()
+        // 这里只验证本地文件名归一化，不模拟 iCloud 文件提供器或下载授权。
+        let placeholder = root.appendingPathComponent(".云端书籍.txt.icloud")
+        let content = Data("第一章 云端\n正文内容。".utf8)
+        try content.write(to: placeholder)
+        let stagedCloud = try SharedImportFile.stage(from: placeholder, securityScopeGranted: true, openInPlace: true)
+        defer { SharedImportFile.discard(stagedCloud) }
+        XCTAssertEqual(stagedCloud.lastPathComponent, "云端书籍.txt")
+        XCTAssertEqual(try Data(contentsOf: stagedCloud), content)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: placeholder.path), "外部原件不得被删除")
+
+        let inbox = root.appendingPathComponent("MockInbox", isDirectory: true)
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        let externalFile = root.appendingPathComponent("外部原件.txt")
+        try content.write(to: externalFile)
+        let inboxLink = inbox.appendingPathComponent("指向外部.txt")
+        try FileManager.default.createSymbolicLink(at: inboxLink, withDestinationURL: externalFile)
+        XCTAssertFalse(SharedImportFile.isInboxFile(inboxLink, inboxDirectory: inbox))
+
+        let inboxFile = inbox.appendingPathComponent("投递副本.txt")
+        try content.write(to: inboxFile)
+        XCTAssertTrue(SharedImportFile.isInboxFile(inboxFile, inboxDirectory: inbox))
+        let relay = ExternalOpenURLRelay()
+        relay.receivePendingInboxFileIfIdle(in: inbox)
+        for _ in 0..<500 {
+            if relay.event != nil { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let inboxEvent = try XCTUnwrap(relay.event)
+        let stagedInbox = try inboxEvent.result.get()
+        defer { SharedImportFile.discard(stagedInbox) }
+        XCTAssertEqual(stagedInbox.lastPathComponent, "投递副本.txt")
+        XCTAssertEqual(try Data(contentsOf: stagedInbox), content)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: inboxFile.path), "界面确认接收前不能删除 Inbox 投递文件")
+        relay.clear(inboxEvent)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: inboxFile.path), "当前事件确认接收后才清理沙盒 Inbox 副本")
+        XCTAssertEqual(try Data(contentsOf: stagedInbox), content)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: externalFile.path), "符号链接指向的外部文件不得被清理")
+    }
+
+    @MainActor
+    func testRepeatedInboxDeliveryPreservesSourceUntilLatestEventIsAccepted() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let inbox = fixture.fileStore.contentURL(for: fixture.book.id).deletingLastPathComponent()
+            .appendingPathComponent("MockInbox", isDirectory: true)
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        let source = inbox.appendingPathComponent("重复投递.txt")
+        let content = Data("第一章\n重复分享仍应保留正文。".utf8)
+        try content.write(to: source)
+
+        // 暂存与过期副本清理都不能改变后续请求要读取的来源。
+        let copy = try SharedImportFile.stage(from: source, securityScopeGranted: false, inboxDirectory: inbox)
+        SharedImportFile.discard(copy)
+        XCTAssertEqual(try Data(contentsOf: source), content)
+        let relay = ExternalOpenURLRelay()
+        relay.receive(source, inboxDirectory: inbox)
+        for _ in 0..<500 {
+            if relay.event != nil { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let oldEvent = try XCTUnwrap(relay.event)
+        let oldCopy = try oldEvent.result.get()
+        defer { SharedImportFile.discard(oldCopy) }
+        relay.receive(source, inboxDirectory: inbox)
+        relay.receive(source, inboxDirectory: inbox)
+        relay.clear(oldEvent)
+        XCTAssertEqual(try Data(contentsOf: source), content, "旧事件不能清理新请求的来源")
+        for _ in 0..<500 {
+            if relay.event != nil { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let current = try XCTUnwrap(relay.event)
+        let currentCopy = try current.result.get()
+        defer { SharedImportFile.discard(currentCopy) }
+        XCTAssertNotEqual(current.id, oldEvent.id)
+        XCTAssertEqual(try Data(contentsOf: source), content)
+        XCTAssertEqual(try Data(contentsOf: currentCopy), content)
+        relay.clear(current)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+        XCTAssertEqual(try Data(contentsOf: currentCopy), content)
+    }
+
+    @MainActor
+    func testSceneDelegateSelectsSupportedTextURLFirstWhenMultipleURLsArrive() throws {
+        let pdf = URL(fileURLWithPath: "/tmp/a.pdf")
+        let txt = URL(fileURLWithPath: "/tmp/z.txt")
+        let selected = try XCTUnwrap(SceneDelegate.selectIncomingURL(from: [
+            (url: pdf, openInPlace: false),
+            (url: txt, openInPlace: true)
+        ]))
+        XCTAssertEqual(selected.url, txt)
+        XCTAssertEqual(selected.openInPlace, true)
+
+        let fallback = try XCTUnwrap(SceneDelegate.selectIncomingURL(from: [
+            (url: pdf, openInPlace: false)
+        ]))
+        XCTAssertEqual(fallback.url, pdf)
     }
 
     @MainActor
@@ -277,6 +388,43 @@ final class ReaderV2CoreTests: XCTestCase {
             XCTAssertTrue(hasImportTitle, "展示的必须是导入确认页，不能只有错误弹窗")
             XCTAssertFalse(relay.isReceiving)
             XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+            if beforeMount {
+                let nextSource = source.deletingLastPathComponent().appendingPathComponent("下一本.txt")
+                let nextContent = Data("第一章\n等待旧面板关闭后再导入。".utf8)
+                try nextContent.write(to: nextSource)
+                var nextCopy: URL?
+                let subscription = relay.$event.sink { event in
+                    if let event, case let .success(url) = event.result { nextCopy = url }
+                }
+                defer { subscription.cancel() }
+                relay.receive(nextSource)
+                for _ in 0..<500 {
+                    if nextCopy != nil && !relay.isReceiving && relay.event == nil { break }
+                    try await Task.sleep(nanoseconds: 10_000_000)
+                }
+                let stagedNext = try XCTUnwrap(nextCopy)
+                defer { SharedImportFile.discard(stagedNext) }
+                XCTAssertEqual(try Data(contentsOf: stagedNext), nextContent)
+
+                // 旧面板保留到动画结束，新副本必须在旧面板的 onDismiss 后仍可读取。
+                sheet.dismiss(animated: true)
+                var nextSheet: UIViewController?
+                for _ in 0..<1000 {
+                    root.view.layoutIfNeeded()
+                    if let candidate = controllers(root).compactMap({ $0.presentedViewController }).first {
+                        candidate.view.layoutIfNeeded()
+                        let hasTitle = controllers(candidate).contains { $0.navigationItem.title?.contains(nextSource.lastPathComponent) == true }
+                            || descendants(candidate.view).compactMap { ($0 as? UILabel)?.text }.contains { $0.contains(nextSource.lastPathComponent) }
+                        if hasTitle { nextSheet = candidate; break }
+                    }
+                    try await Task.sleep(nanoseconds: 10_000_000)
+                }
+                let nextPanel = try XCTUnwrap(nextSheet, "旧面板关闭后必须出现下一本的导入页")
+                XCTAssertEqual(try Data(contentsOf: stagedNext), nextContent, "旧面板不能清理下一本的副本")
+                nextPanel.dismiss(animated: false)
+                try await Task.sleep(nanoseconds: 150_000_000)
+                continue
+            }
             sheet.dismiss(animated: false)
             try await Task.sleep(nanoseconds: 150_000_000)
         }
