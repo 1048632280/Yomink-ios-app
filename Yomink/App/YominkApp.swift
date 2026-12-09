@@ -70,6 +70,7 @@ final class ExternalOpenURLRelay: ObservableObject {
     static let shared = ExternalOpenURLRelay()
 
     @Published private(set) var event: ExternalOpenURLEvent?
+    @Published private(set) var isReceiving = false
     private var lastReceivedURL: URL?
     private var lastReceivedAt = Date.distantPast
     private var incomingID = UUID()
@@ -90,12 +91,14 @@ final class ExternalOpenURLRelay: ObservableObject {
         event = nil
 
         guard url.isFileURL, url.pathExtension.lowercased() == "txt" else {
+            isReceiving = false
             event = ExternalOpenURLEvent(result: .success(url))
             return
         }
 
         // 在系统交付 URL 时立即取得权限；复制结束前一直持有，不能等用户确认后才访问。
         let accessGranted = url.startAccessingSecurityScopedResource()
+        isReceiving = true
         Task {
             let result = await Task.detached(priority: .userInitiated) {
                 defer {
@@ -107,6 +110,7 @@ final class ExternalOpenURLRelay: ObservableObject {
                 if case let .success(stagedURL) = result { SharedImportFile.discard(stagedURL) }
                 return
             }
+            isReceiving = false
             event = ExternalOpenURLEvent(result: result)
         }
     }

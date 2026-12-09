@@ -122,12 +122,100 @@ final class ReaderV2CoreTests: XCTestCase {
             XCTFail("不存在的外部文件不能交付导入页面")
             return
         }
-        XCTAssertEqual(error as? ImportService.ImportError, .cannotReadFile)
+        let accessError = try XCTUnwrap(error as? SharedImportFile.AccessError)
+        XCTAssertFalse(accessError.underlying.domain.isEmpty)
+        XCTAssertNotEqual(accessError.underlying.code, 0)
         relay.clear(event)
         let fakeTextDirectory = source.deletingLastPathComponent().appendingPathComponent("目录.txt", isDirectory: true)
         try FileManager.default.createDirectory(at: fakeTextDirectory, withIntermediateDirectories: true)
         XCTAssertThrowsError(try SharedImportFile.stage(from: fakeTextDirectory))
         XCTAssertTrue(FileManager.default.fileExists(atPath: fakeTextDirectory.path))
+    }
+
+    @MainActor
+    func testExternalSharePresentsImportPageOrErrorFromRoot() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository, importService: service)
+        let environment = AppEnvironment(bootstrapState: .ready(services), makeServices: { services })
+        let source = fixture.fileStore.contentURL(for: fixture.book.id)
+        func descendants(_ view: UIView) -> [UIView] {
+            [view] + view.subviews.flatMap { descendants($0) }
+        }
+        func controllers(_ controller: UIViewController) -> [UIViewController] {
+            [controller] + controller.children.flatMap { controllers($0) }
+        }
+        for (beforeMount, missingFile) in [(true, false), (false, false), (false, true)] {
+            let incoming = missingFile ? source.deletingLastPathComponent().appendingPathComponent("不存在.txt") : source
+            let relay = ExternalOpenURLRelay()
+            let model = LibraryViewModel()
+            let root = YominkHostingController(rootView: LibraryView(externalOpenURLRelay: relay, viewModel: model)
+                .environmentObject(environment))
+            let window = UIWindow(frame: UIScreen.main.bounds)
+            window.rootViewController = root
+            if beforeMount {
+                // 模拟分享先到达，书架和观察者尚未创建完成。
+                relay.receive(incoming)
+            }
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil }
+            if !beforeMount {
+                var navigation: UINavigationController?
+                for _ in 0..<500 {
+                    navigation = controllers(root).compactMap { $0 as? UINavigationController }.first
+                    if navigation != nil && model.hasLoadedInitialData { break }
+                    try await Task.sleep(nanoseconds: 10_000_000)
+                }
+                XCTAssertTrue(model.hasLoadedInitialData, "先等待书架加载完，再模拟进入设置页")
+                let nav = try XCTUnwrap(navigation)
+                let settings = UIHostingController(rootView: SettingsViewModePage(selection: .constant(.list)))
+                nav.pushViewController(settings, animated: false)
+                root.view.layoutIfNeeded()
+                // 模拟 App 已活跃且当前停留在设置页，书架没有重新出现。
+                relay.receive(incoming)
+            }
+            var presented: UIViewController?
+            for _ in 0..<1000 {
+                root.view.layoutIfNeeded()
+                presented = controllers(root).compactMap { $0.presentedViewController }.first
+                if presented != nil { break }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            let sheet = try XCTUnwrap(presented, "分享必须在当前页面上方打开导入确认页或错误弹窗")
+            if missingFile {
+                let alert = try XCTUnwrap(sheet as? UIAlertController, "文件读取失败必须展示错误，不能没有反应")
+                XCTAssertEqual(alert.title, NSLocalizedString("import.error.title", comment: ""))
+                XCTAssertFalse(model.importErrorMessage?.isEmpty ?? true)
+                sheet.dismiss(animated: false)
+                continue
+            }
+            var hasImportTitle = false
+            for _ in 0..<200 {
+                sheet.view.layoutIfNeeded()
+                hasImportTitle = controllers(sheet).contains { $0.navigationItem.title?.contains(source.lastPathComponent) == true }
+                    || descendants(sheet.view).compactMap { ($0 as? UILabel)?.text }.contains { $0.contains(source.lastPathComponent) }
+                if hasImportTitle { break }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTAssertTrue(hasImportTitle, "展示的必须是导入确认页，不能只有错误弹窗")
+            XCTAssertFalse(relay.isReceiving)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+            sheet.dismiss(animated: false)
+            try await Task.sleep(nanoseconds: 150_000_000)
+        }
+    }
+
+    func testSharedImportStreamsMultipleChunksWithoutChangingBytes() throws {
+        let fixture = try makeFileBackedBookFixture()
+        let source = fixture.fileStore.contentURL(for: fixture.book.id)
+        let original = Data(String(repeating: "中文分享文件\n", count: 150_000).utf8)
+        XCTAssertGreaterThan(original.count, 1_048_576)
+        try original.write(to: source)
+        let staged = try SharedImportFile.stage(from: source)
+        defer { SharedImportFile.discard(staged) }
+        XCTAssertEqual(try Data(contentsOf: staged), original)
+        XCTAssertEqual(try Data(contentsOf: source), original)
     }
 
     @MainActor

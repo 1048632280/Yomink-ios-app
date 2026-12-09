@@ -674,16 +674,32 @@ enum SharedImportFile {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try ImportService.withCoordinatedRead(from: sourceURL) { coordinatedURL in
-                let values = try coordinatedURL.resourceValues(forKeys: [.isRegularFileKey])
-                guard values.isRegularFile == true else { throw ImportService.ImportError.cannotReadFile }
-                try FileManager.default.copyItem(at: coordinatedURL, to: destination)
+                // 只复制数据，不要求文件提供器支持复制属性或完整的文件类型元数据。
+                let input = try FileHandle(forReadingFrom: coordinatedURL)
+                defer { try? input.close() }
+                guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
+                    throw CocoaError(.fileWriteUnknown)
+                }
+                let output = try FileHandle(forWritingTo: destination)
+                defer { try? output.close() }
+                while let chunk = try input.read(upToCount: 1_048_576), !chunk.isEmpty {
+                    try output.write(contentsOf: chunk)
+                }
             }
             return destination
         } catch {
             let failure = error as NSError
             logger.error("外部文件暂存失败：\(failure.domain, privacy: .public)，错误码 \(failure.code)")
             try? FileManager.default.removeItem(at: directory)
-            throw ImportService.ImportError.cannotReadFile
+            throw AccessError(underlying: failure)
+        }
+    }
+
+    struct AccessError: LocalizedError {
+        let underlying: NSError
+        var errorDescription: String? {
+            String(format: NSLocalizedString("import.shared.fileAccessError", comment: ""),
+                   underlying.localizedDescription, underlying.domain, underlying.code)
         }
     }
 

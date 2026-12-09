@@ -6,7 +6,8 @@ struct ImportBookMetadata: Equatable, Sendable {
     var intro: String?
 }
 
-struct ImportBookPreview: Equatable, Sendable {
+struct ImportBookPreview: Identifiable, Equatable, Sendable {
+    var id: URL { sourceURL }
     var sourceURL: URL
     var fileName: String
     var title: String

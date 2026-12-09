@@ -4,8 +4,8 @@ import UniformTypeIdentifiers
 
 struct LibraryView: View {
     @EnvironmentObject private var environment: AppEnvironment
-    @ObservedObject private var externalOpenURLRelay = ExternalOpenURLRelay.shared
-    @StateObject private var viewModel = LibraryViewModel()
+    @ObservedObject private var externalOpenURLRelay: ExternalOpenURLRelay
+    @StateObject private var viewModel: LibraryViewModel
     @State private var activeDrawer: LibraryDrawerSide?
     @State private var activeReaderBook: Book?
     @State private var isImportPickerPresented = false
@@ -19,12 +19,16 @@ struct LibraryView: View {
     @State private var pendingReaderBook: Book?
     @State private var pendingReaderOpenID = UUID()
     @State private var readerNavigationGuardUntil: Date?
-    @State private var pendingSharedOpenURL: URL?
-    @State private var pendingSharedImportConfirmation: SharedImportConfirmation?
+    @State private var pendingSharedOpenResult: Result<URL, Error>?
+    @State private var sharedImportPreview: ImportBookPreview?
+    @State private var isPreparingSharedImport = false
+    @State private var sharedImportTargetGroupID: UUID?
     @State private var sharedImportCleanupURL: URL?
     @State private var favoriteDetailBook: Book?
 
-    init() {
+    init(externalOpenURLRelay: ExternalOpenURLRelay? = nil, viewModel: LibraryViewModel? = nil) {
+        _externalOpenURLRelay = ObservedObject(wrappedValue: externalOpenURLRelay ?? .shared)
+        _viewModel = StateObject(wrappedValue: viewModel ?? LibraryViewModel())
         Self.configureNavigationBarAppearance()
     }
 
@@ -48,11 +52,68 @@ struct LibraryView: View {
         }
         .ignoresSafeArea(.all)
         .statusBar(hidden: activeReaderBook != nil && isReaderStatusBarHidden)
+        .alert(
+            viewModel.importErrorTitle,
+            isPresented: Binding(
+                get: { viewModel.importErrorMessage != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        viewModel.clearError()
+                    }
+                }
+            )
+        ) {
+            Button("common.ok", role: .cancel) {
+                viewModel.clearError()
+            }
+        } message: {
+            Text(viewModel.importErrorMessage ?? "")
+        }
         .onAppear {
             consumeExternalOpenURLEventIfNeeded()
         }
-        .onChange(of: externalOpenURLRelay.event?.id) { _ in
+        // 接收发布的事件，避免导航页未重绘时 onChange 无法触发；下一轮消费以避开 @Published 的 willSet。
+        .onReceive(externalOpenURLRelay.$event.receive(on: RunLoop.main)) { _ in
             consumeExternalOpenURLEventIfNeeded()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            consumeExternalOpenURLEventIfNeeded()
+            processPendingSharedOpenURLIfReady()
+        }
+        .onChange(of: isLibraryInteractive) { _ in processPendingSharedOpenURLIfReady() }
+        .onChange(of: viewModel.isImporting) { _ in processPendingSharedOpenURLIfReady() }
+        .onChange(of: viewModel.importPreview?.sourceURL) { _ in processPendingSharedOpenURLIfReady() }
+        .onChange(of: viewModel.importErrorMessage) { _ in processPendingSharedOpenURLIfReady() }
+        .onChange(of: pendingBookDeletion?.id) { _ in processPendingSharedOpenURLIfReady() }
+        .onChange(of: isPreparingSharedImport) { _ in processPendingSharedOpenURLIfReady() }
+        .sheet(item: $sharedImportPreview, onDismiss: {
+            if let url = sharedImportCleanupURL { cleanupSharedImportIfNeeded(for: url) }
+            sharedImportTargetGroupID = nil
+            processPendingSharedOpenURLIfReady()
+        }) { preview in
+            if case let .ready(services) = environment.bootstrapState {
+                NavigationView {
+                    ImportBookEditPage(
+                        preview: preview, importService: services.importService,
+                        repository: services.libraryRepository, targetGroupID: sharedImportTargetGroupID,
+                        onImported: { sharedImportPreview = nil; reloadBooksIfReady() },
+                        onOpenExistingBook: { book in
+                            sharedImportPreview = nil
+                            openBookAfterRouteDismissal(book)
+                        },
+                        onCancel: { sharedImportPreview = nil }
+                    )
+                }
+                .navigationViewStyle(.stack)
+            }
+        }
+        .overlay {
+            if externalOpenURLRelay.isReceiving || isPreparingSharedImport {
+                ProgressView("import.shared.preparing")
+                    .padding(20)
+                    .background(LibraryPageStyle.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+            }
         }
     }
 
@@ -185,7 +246,7 @@ struct LibraryView: View {
                 }
                 .frame(width: 0, height: 0)
             }
-            .sheet(item: $exportPayload) { payload in
+            .sheet(item: $exportPayload, onDismiss: processPendingSharedOpenURLIfReady) { payload in
                 ActivityPresenter(
                     activityItems: payload.urls.map { $0 as Any },
                     onComplete: {
@@ -193,7 +254,7 @@ struct LibraryView: View {
                     }
                 )
             }
-            .sheet(item: $favoriteDetailBook) { book in
+            .sheet(item: $favoriteDetailBook, onDismiss: processPendingSharedOpenURLIfReady) { book in
                 FavoriteBookDetailSheet(
                     book: book,
                     groups: viewModel.groups
@@ -204,6 +265,7 @@ struct LibraryView: View {
                     return
                 }
                 if !isPresented {
+                    processPendingSharedOpenURLIfReady()
                     viewModel.loadIfNeededAfterPickerDismissal(
                         repository: services.libraryRepository,
                         scope: selectedScope
@@ -215,40 +277,12 @@ struct LibraryView: View {
                     return
                 }
                 if !isPresented {
+                    processPendingSharedOpenURLIfReady()
                     viewModel.loadIfNeededAfterPickerDismissal(
                         repository: services.libraryRepository,
                         scope: selectedScope
                     )
                 }
-            }
-            .alert(
-                viewModel.importErrorTitle,
-                isPresented: Binding(
-                    get: { viewModel.importErrorMessage != nil },
-                    set: { isPresented in
-                        if !isPresented {
-                            viewModel.clearError()
-                        }
-                    }
-                )
-            ) {
-                Button("common.ok", role: .cancel) {
-                    viewModel.clearError()
-                }
-            } message: {
-                Text(viewModel.importErrorMessage ?? "")
-            }
-            .alert(item: $pendingSharedImportConfirmation) { confirmation in
-                Alert(
-                    title: Text("import.shared.confirm.title"),
-                    message: Text(verbatim: confirmation.message),
-                    primaryButton: .default(Text("common.confirm")) {
-                        beginSharedTextImport(from: confirmation.url)
-                    },
-                    secondaryButton: .cancel(Text("common.cancel")) {
-                        SharedImportFile.discard(confirmation.url)
-                    }
-                )
             }
             .alert(item: $pendingBookDeletion) { deletion in
                 Alert(
@@ -994,98 +1028,68 @@ struct LibraryView: View {
     }
 
     private func consumeExternalOpenURLEventIfNeeded() {
-        guard let event = externalOpenURLRelay.event else {
-            return
-        }
-
+        guard let event = externalOpenURLRelay.event else { return }
         externalOpenURLRelay.clear(event)
-        switch event.result {
+        if let pendingSharedOpenResult, case let .success(previousURL) = pendingSharedOpenResult {
+            SharedImportFile.discard(previousURL)
+        }
+        pendingSharedOpenResult = event.result
+        processPendingSharedOpenURLIfReady()
+    }
+
+    private func processPendingSharedOpenURLIfReady() {
+        guard let result = pendingSharedOpenResult,
+              UIApplication.shared.applicationState == .active,
+              isLibraryInteractive,
+              !isPreparingSharedImport,
+              sharedImportCleanupURL == nil,
+              !viewModel.isImporting, viewModel.importPreview == nil,
+              viewModel.importErrorMessage == nil, pendingBookDeletion == nil,
+              !isImportPickerPresented, !isBatchImportPickerPresented,
+              exportPayload == nil, favoriteDetailBook == nil
+        else { return }
+        pendingSharedOpenResult = nil
+        closeDrawer()
+        switch result {
         case let .success(url):
-            handleSharedOpenURL(url)
+            handleReadySharedOpenURL(url)
         case let .failure(error):
             viewModel.showError(error, title: "import.error.title")
         }
     }
 
-    private func handleSharedOpenURL(_ url: URL) {
-        if let pendingSharedOpenURL,
-           pendingSharedOpenURL != url {
-            SharedImportFile.discard(pendingSharedOpenURL)
-        }
-
-        pendingSharedOpenURL = url
-        processPendingSharedOpenURLIfReady()
-    }
-
-    private func processPendingSharedOpenURLIfReady() {
-        guard let url = pendingSharedOpenURL,
-              isLibraryInteractive
-        else {
-            return
-        }
-
-        pendingSharedOpenURL = nil
-        handleReadySharedOpenURL(url)
-    }
-
     private func handleReadySharedOpenURL(_ url: URL) {
-        let fileName = url.lastPathComponent
-
         guard url.isFileURL else {
-            viewModel.showError(
-                SharedImportOpenError.unsupportedFile(fileName: fileName),
-                title: "import.error.title"
-            )
+            viewModel.showError(SharedImportOpenError.unsupportedFile(fileName: url.lastPathComponent), title: "import.error.title")
             return
         }
-
-        guard !viewModel.isImporting,
-              viewModel.importPreview == nil,
-              pendingSharedImportConfirmation == nil
-        else {
-            viewModel.showError(SharedImportOpenError.importInProgress, title: "import.error.title")
-            SharedImportFile.discard(url)
-            return
-        }
-
         switch url.pathExtension.lowercased() {
         case "txt":
-            pendingSharedImportConfirmation = SharedImportConfirmation(url: url)
+            beginSharedTextImport(from: url)
         case "ymk":
-            viewModel.showError(
-                SharedImportOpenError.unsupportedYMK(fileName: fileName),
-                title: "import.error.title"
-            )
+            viewModel.showError(SharedImportOpenError.unsupportedYMK(fileName: url.lastPathComponent), title: "import.error.title")
             SharedImportFile.discard(url)
         default:
-            viewModel.showError(
-                SharedImportOpenError.unsupportedFile(fileName: fileName),
-                title: "import.error.title"
-            )
+            viewModel.showError(SharedImportOpenError.unsupportedFile(fileName: url.lastPathComponent), title: "import.error.title")
             SharedImportFile.discard(url)
         }
     }
 
     private func beginSharedTextImport(from url: URL) {
-        guard case let .ready(services) = environment.bootstrapState else {
-            pendingSharedOpenURL = url
-            return
-        }
-
+        guard case let .ready(services) = environment.bootstrapState else { return }
         sharedImportCleanupURL = url
-        let didStartPreview = viewModel.prepareImportPreview(
-            from: url,
-            importService: services.importService,
-            targetGroupID: currentImportGroupID,
-            onFailure: {
+        sharedImportTargetGroupID = currentImportGroupID
+        isPreparingSharedImport = true
+        viewModel.clearError()
+        Task {
+            do {
+                // 外部导入使用独立面板，不依赖后台书架的 NavigationLink 或确认弹窗。
+                sharedImportPreview = try await services.importService.previewImport(from: url)
+            } catch {
                 cleanupSharedImportIfNeeded(for: url)
+                viewModel.showError(error, title: "import.error.title")
             }
-        )
-
-        guard didStartPreview else {
-            viewModel.showError(SharedImportOpenError.importInProgress, title: "import.error.title")
-            cleanupSharedImportIfNeeded(for: url)
-            return
+            isPreparingSharedImport = false
         }
     }
 
@@ -1292,10 +1296,6 @@ struct LibraryView: View {
     }
 
     private func closeImportRoute() {
-        if let preview = viewModel.importPreview {
-            cleanupSharedImportIfNeeded(for: preview.sourceURL)
-        }
-
         viewModel.clearImportPreview()
         activeRoute = nil
     }
@@ -1410,25 +1410,9 @@ private enum LibraryDrawerSide: Equatable {
     }
 }
 
-private struct SharedImportConfirmation: Identifiable, Equatable {
-    let url: URL
-
-    var id: String {
-        url.absoluteString
-    }
-
-    var message: String {
-        String(
-            format: NSLocalizedString("import.shared.confirm.message", comment: ""),
-            url.lastPathComponent
-        )
-    }
-}
-
 private enum SharedImportOpenError: LocalizedError {
     case unsupportedYMK(fileName: String)
     case unsupportedFile(fileName: String)
-    case importInProgress
 
     var errorDescription: String? {
         switch self {
@@ -1442,8 +1426,6 @@ private enum SharedImportOpenError: LocalizedError {
                 format: NSLocalizedString("import.shared.unsupportedFile", comment: ""),
                 fileName
             )
-        case .importInProgress:
-            return NSLocalizedString("import.shared.importInProgress", comment: "")
         }
     }
 }

@@ -138,7 +138,7 @@ struct SettingsViewModePage: View {
                     Button {
                         selection = mode
                     } label: {
-                        VStack(spacing: 14) {
+                        VStack(spacing: 10) {
                             SettingsViewModeThumbnail(mode: mode, isSelected: selection == mode)
                             HStack(spacing: 8) {
                                 Image(systemName: selection == mode ? "checkmark.circle.fill" : "circle")
@@ -150,7 +150,7 @@ struct SettingsViewModePage: View {
                             .font(.body)
                             .fixedSize(horizontal: false, vertical: true)
                         }
-                        .frame(maxWidth: 220)
+                        .frame(maxWidth: 112)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -161,7 +161,7 @@ struct SettingsViewModePage: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 20)
-            .padding(.top, 30)
+            .padding(.top, 24)
             .padding(.bottom, 24)
         }
         .background(LibraryPageStyle.background.ignoresSafeArea())
@@ -187,25 +187,25 @@ private struct SettingsViewModeThumbnail: View {
             }
             .overlay {
                 if mode == .list {
-                    VStack(spacing: 14) {
+                    VStack(spacing: 10) {
                         ForEach(0..<3, id: \.self) { _ in
-                            HStack(spacing: 9) {
+                            HStack(spacing: 6) {
                                 RoundedRectangle(cornerRadius: 3)
                                     .fill(Color(uiColor: .systemGray3))
-                                    .frame(width: 24, height: 32)
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Capsule().fill(Color(uiColor: .systemGray3)).frame(height: 4)
-                                    Capsule().fill(Color(uiColor: .systemGray4)).frame(height: 4)
-                                        .padding(.trailing, 14)
+                                    .frame(width: 18, height: 24)
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Capsule().fill(Color(uiColor: .systemGray3)).frame(height: 3)
+                                    Capsule().fill(Color(uiColor: .systemGray4)).frame(height: 3)
+                                        .padding(.trailing, 9)
                                 }
                             }
                         }
                     }
-                    .padding(16)
+                    .padding(12)
                 } else {
-                    VStack(spacing: 9) {
+                    VStack(spacing: 6) {
                         ForEach(0..<3, id: \.self) { _ in
-                            HStack(spacing: 9) {
+                            HStack(spacing: 6) {
                                 ForEach(0..<3, id: \.self) { _ in
                                     RoundedRectangle(cornerRadius: 3)
                                         .fill(Color(uiColor: .systemGray3))
@@ -214,7 +214,7 @@ private struct SettingsViewModeThumbnail: View {
                             }
                         }
                     }
-                    .padding(16)
+                    .padding(12)
                 }
             }
             .overlay {

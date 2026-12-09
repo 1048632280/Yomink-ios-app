@@ -315,11 +315,8 @@
 
 "import.action" = "导入";
 "import.edit.title" = "导入:%@";
-"import.shared.confirm.title" = "提示";
-"import.shared.confirm.message" = "是否导入文件: %@";
 "import.shared.unsupportedYMK" = "暂不支持导入 YMK 文件: %@。";
 "import.shared.unsupportedFile" = "暂不支持导入文件: %@。";
-"import.shared.importInProgress" = "当前正在导入，请稍后再试。";
 "import.field.title" = "书名";
 "import.field.author" = "作者";
 "import.field.intro" = "简介";
@@ -348,3 +345,6 @@
 "import.error.emptyContent" = "文件内容为空，无法导入。";
 
 "tags.cloud.listHint" = "全部标签见下方列表";
+
+"import.shared.fileAccessError" = "无法接收分享文件：%@（%@，错误码 %ld）。";
+"import.shared.preparing" = "正在接收分享文件…";
