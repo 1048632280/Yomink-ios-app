@@ -13,7 +13,9 @@ final class ReaderV2CoreTests: XCTestCase {
         let content = Data("第一章 开始\n分享文件正文。".utf8)
         try content.write(to: source)
         let relay = ExternalOpenURLRelay()
-        relay.receive(source)
+        // 分享导入仅保留自己的副本，App 不声明需要编辑或原位打开外部原件。
+        XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "LSSupportsOpeningDocumentsInPlace") as? Bool, false)
+        relay.receive(source, openInPlace: false)
         for _ in 0..<500 {
             if relay.event != nil { break }
             try await Task.sleep(nanoseconds: 10_000_000)
@@ -123,9 +125,10 @@ final class ReaderV2CoreTests: XCTestCase {
             return
         }
         let accessError = try XCTUnwrap(error as? SharedImportFile.AccessError)
-        XCTAssertFalse(accessError.underlying.domain.isEmpty)
-        XCTAssertNotEqual(accessError.underlying.code, 0)
-        XCTAssertFalse(accessError.securityScopeGranted)
+        // 安全作用域获取与路径存在性无必然关系，断言实际读取失败，不猜测系统的授权返回值。
+        XCTAssertEqual(accessError.underlying.domain, NSCocoaErrorDomain)
+        XCTAssertTrue([CocoaError.Code.fileNoSuchFile.rawValue, CocoaError.Code.fileReadNoSuchFile.rawValue]
+            .contains(accessError.underlying.code))
         relay.clear(event)
         let fakeTextDirectory = source.deletingLastPathComponent().appendingPathComponent("目录.txt", isDirectory: true)
         try FileManager.default.createDirectory(at: fakeTextDirectory, withIntermediateDirectories: true)
@@ -138,13 +141,22 @@ final class ReaderV2CoreTests: XCTestCase {
                                  userInfo: [NSFilePathErrorKey: "/private/provider/secret.txt"])
         let failure = NSError(domain: NSCocoaErrorDomain, code: 513,
                               userInfo: [NSLocalizedDescriptionKey: "文件访问失败", NSUnderlyingErrorKey: underlying])
-        let error = SharedImportFile.AccessError(underlying: failure, step: .coordinatingRead, securityScopeGranted: true)
-        let message = try XCTUnwrap(error.errorDescription)
-        XCTAssertTrue(message.contains("NSCocoaErrorDomain 513"))
-        XCTAssertTrue(message.contains("NSPOSIXErrorDomain 1"))
-        XCTAssertTrue(message.contains(SharedImportFile.AccessStep.coordinatingRead.localizedDescription))
-        XCTAssertTrue(message.contains(NSLocalizedString("import.shared.scopeGranted", comment: "")))
-        XCTAssertFalse(message.contains("/private/provider/secret.txt"))
+        let deliveries: [(Bool?, String)] = [
+            (true, "import.shared.delivery.original"),
+            (false, "import.shared.delivery.copy"),
+            (nil, "import.shared.delivery.unspecified")
+        ]
+        for (delivery, key) in deliveries {
+            let error = SharedImportFile.AccessError(underlying: failure, step: .openingSource,
+                                                    securityScopeGranted: false, openInPlace: delivery)
+            let message = try XCTUnwrap(error.errorDescription)
+            XCTAssertTrue(message.contains("NSCocoaErrorDomain 513"))
+            XCTAssertTrue(message.contains("NSPOSIXErrorDomain 1"))
+            XCTAssertTrue(message.contains(SharedImportFile.AccessStep.openingSource.localizedDescription))
+            XCTAssertTrue(message.contains(NSLocalizedString("import.shared.scopeNotGranted", comment: "")))
+            XCTAssertTrue(message.contains(NSLocalizedString(key, comment: "")))
+            XCTAssertFalse(message.contains("/private/provider/secret.txt"))
+        }
     }
 
     @MainActor

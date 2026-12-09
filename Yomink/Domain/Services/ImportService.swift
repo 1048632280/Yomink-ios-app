@@ -666,7 +666,7 @@ enum SharedImportFile {
     }
 
     /// 调用方须在接收 URL 时尝试取得安全作用域，成功后保持到复制完成，并传入获取结果用于诊断。
-    static func stage(from sourceURL: URL, securityScopeGranted: Bool) throws -> URL {
+    static func stage(from sourceURL: URL, securityScopeGranted: Bool, openInPlace: Bool? = nil) throws -> URL {
         guard sourceURL.isFileURL, sourceURL.pathExtension.lowercased() == "txt" else {
             throw ImportService.ImportError.unsupportedFileType
         }
@@ -699,7 +699,7 @@ enum SharedImportFile {
             let failure = error as NSError
             logger.error("外部文件暂存失败：环节 \(step.rawValue, privacy: .public)，安全作用域 \(securityScopeGranted)，\(failure.domain, privacy: .public)，错误码 \(failure.code)")
             try? FileManager.default.removeItem(at: directory)
-            throw AccessError(underlying: failure, step: step, securityScopeGranted: securityScopeGranted)
+            throw AccessError(underlying: failure, step: step, securityScopeGranted: securityScopeGranted, openInPlace: openInPlace)
         }
     }
 
@@ -715,13 +715,20 @@ enum SharedImportFile {
         let underlying: NSError
         let step: AccessStep
         let securityScopeGranted: Bool
+        var openInPlace: Bool? = nil
 
         var errorDescription: String? {
             let message = String(format: NSLocalizedString("import.shared.fileAccessError", comment: ""),
                                  underlying.localizedDescription, underlying.domain, underlying.code)
             let scope = NSLocalizedString(securityScopeGranted ? "import.shared.scopeGranted" : "import.shared.scopeNotGranted", comment: "")
+            let deliveryKey: String
+            switch openInPlace {
+            case true?: deliveryKey = "import.shared.delivery.original"
+            case false?: deliveryKey = "import.shared.delivery.copy"
+            case nil: deliveryKey = "import.shared.delivery.unspecified"
+            }
             let detail = String(format: NSLocalizedString("import.shared.accessDiagnostics", comment: ""),
-                                step.localizedDescription, scope, errorCodes)
+                                step.localizedDescription, scope, NSLocalizedString(deliveryKey, comment: ""), errorCodes)
             return message + "\n\n" + detail
         }
 

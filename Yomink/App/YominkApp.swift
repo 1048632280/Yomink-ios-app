@@ -36,7 +36,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         open url: URL,
         options: [UIApplication.OpenURLOptionsKey: Any] = [:]
     ) -> Bool {
-        applicationOpenURL(url)
+        ExternalOpenURLRelay.shared.receive(url, openInPlace: options[.openInPlace] as? Bool)
         return true
     }
 
@@ -75,7 +75,7 @@ final class ExternalOpenURLRelay: ObservableObject {
     private var lastReceivedAt = Date.distantPast
     private var incomingID = UUID()
 
-    func receive(_ url: URL) {
+    func receive(_ url: URL, openInPlace: Bool? = nil) {
         let now = Date()
         if lastReceivedURL == url,
            now.timeIntervalSince(lastReceivedAt) < 0.5 {
@@ -104,7 +104,9 @@ final class ExternalOpenURLRelay: ObservableObject {
                 defer {
                     if accessGranted { url.stopAccessingSecurityScopedResource() }
                 }
-                return Result { try SharedImportFile.stage(from: url, securityScopeGranted: accessGranted) }
+                return Result {
+                    try SharedImportFile.stage(from: url, securityScopeGranted: accessGranted, openInPlace: openInPlace)
+                }
             }.value
             guard incomingID == requestID else {
                 if case let .success(stagedURL) = result { SharedImportFile.discard(stagedURL) }
