@@ -206,13 +206,16 @@ final class ReaderV2CoreTests: XCTestCase {
         func controllers(_ controller: UIViewController) -> [UIViewController] {
             [controller] + controller.children.flatMap { controllers($0) }
         }
-        for (beforeMount, missingFile) in [(true, false), (false, false), (false, true)] {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first { $0.delegate is SceneDelegate },
+                                 "测试宿主必须通过 Info.plist 配置的 SceneDelegate 启动")
+        for (beforeMount, missingFile) in [(true, false), (true, true), (false, false), (false, true)] {
             let incoming = missingFile ? source.deletingLastPathComponent().appendingPathComponent("不存在.txt") : source
-            let relay = ExternalOpenURLRelay()
+            let sceneDelegate = SceneDelegate()
+            let relay = sceneDelegate.externalOpenURLRelay
             let model = LibraryViewModel()
             let root = YominkHostingController(rootView: LibraryView(externalOpenURLRelay: relay, viewModel: model)
                 .environmentObject(environment))
-            let window = UIWindow(frame: UIScreen.main.bounds)
+            let window = try makeSceneWindow(frame: UIScreen.main.bounds)
             window.rootViewController = root
             if beforeMount {
                 // 模拟分享先到达，书架和观察者尚未创建完成。
@@ -220,6 +223,17 @@ final class ReaderV2CoreTests: XCTestCase {
             }
             window.makeKeyAndVisible()
             defer { window.isHidden = true; window.rootViewController = nil }
+            if beforeMount {
+                for _ in 0..<500 {
+                    if model.hasLoadedInitialData && !relay.isReceiving { break }
+                    try await Task.sleep(nanoseconds: 10_000_000)
+                }
+                XCTAssertTrue(model.hasLoadedInitialData)
+                root.view.layoutIfNeeded()
+                XCTAssertFalse(controllers(root).contains { $0.presentedViewController != nil },
+                               "Scene 激活前只能接收文件，不能尝试弹出页面")
+            }
+            sceneDelegate.sceneDidBecomeActive(scene)
             if !beforeMount {
                 var navigation: UINavigationController?
                 for _ in 0..<500 {
@@ -232,8 +246,10 @@ final class ReaderV2CoreTests: XCTestCase {
                 let settings = UIHostingController(rootView: SettingsViewModePage(selection: .constant(.list)))
                 nav.pushViewController(settings, animated: false)
                 root.view.layoutIfNeeded()
-                // 模拟 App 已活跃且当前停留在设置页，书架没有重新出现。
+                // 模拟分享切换期间窗口先失活，收到文件后重新激活，书架没有重新出现。
+                sceneDelegate.sceneWillResignActive(scene)
                 relay.receive(incoming)
+                sceneDelegate.sceneDidBecomeActive(scene)
             }
             var presented: UIViewController?
             for _ in 0..<1000 {
@@ -264,6 +280,18 @@ final class ReaderV2CoreTests: XCTestCase {
             sheet.dismiss(animated: false)
             try await Task.sleep(nanoseconds: 150_000_000)
         }
+    }
+
+    func testSingleSceneManifestResolvesTheReceivingDelegate() throws {
+        let manifest = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "UIApplicationSceneManifest") as? [String: Any])
+        XCTAssertEqual(manifest["UIApplicationSupportsMultipleScenes"] as? Bool, false)
+        let configurations = try XCTUnwrap(manifest["UISceneConfigurations"] as? [String: Any])
+        let windows = try XCTUnwrap(configurations["UIWindowSceneSessionRoleApplication"] as? [[String: Any]])
+        XCTAssertEqual(windows.count, 1)
+        let configuration = try XCTUnwrap(windows.first)
+        let name = try XCTUnwrap(configuration["UISceneDelegateClassName"] as? String)
+        XCTAssertEqual(name, NSStringFromClass(SceneDelegate.self))
+        XCTAssertNotNil(NSClassFromString(name), "系统窗口配置必须能解析到实际编译进 App 的分享接收代理")
     }
 
     func testSharedImportStreamsMultipleChunksWithoutChangingBytes() throws {
@@ -385,7 +413,7 @@ final class ReaderV2CoreTests: XCTestCase {
                     .environment(\.locale, Locale(identifier: "zh_Hans"))
                 let controller = UIHostingController(rootView: root)
                 controller.overrideUserInterfaceStyle = style
-                let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+                let window = try makeSceneWindow(frame: CGRect(origin: .zero, size: size))
                 window.rootViewController = controller
                 window.makeKeyAndVisible()
                 controller.view.frame = window.bounds
@@ -447,7 +475,7 @@ final class ReaderV2CoreTests: XCTestCase {
         )
         let coordinator = LibraryTextPrompt.Coordinator(parent: prompt)
         let controller = LibraryTextPrompt.Controller()
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let window = try makeSceneWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = controller
         window.makeKeyAndVisible()
         defer { controller.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
@@ -476,7 +504,7 @@ final class ReaderV2CoreTests: XCTestCase {
         ) { Text("范围") }
         let coordinator = LibrarySelectionSheet<Text>.Coordinator(parent: sheet)
         let controller = LibraryTextPrompt.Controller()
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let window = try makeSceneWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = controller
         window.makeKeyAndVisible()
         defer { controller.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
@@ -958,7 +986,7 @@ final class ReaderV2CoreTests: XCTestCase {
             book: book, fileStore: fixture.fileStore, repository: repository,
             onClose: {}, onStatusBarHiddenChange: { _ in }
         )
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let window = try makeSceneWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = controller
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
@@ -1198,7 +1226,7 @@ final class ReaderV2CoreTests: XCTestCase {
             book: book, fileStore: fixture.fileStore, repository: repository,
             onClose: {}, onStatusBarHiddenChange: { _ in }
         )
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let window = try makeSceneWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = controller
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
@@ -2896,7 +2924,7 @@ final class ReaderV2CoreTests: XCTestCase {
     @MainActor
     func testReaderMenuReversesInFlightAnimationWithoutJumpingOrHiding() async throws {
         let controller = UIViewController()
-        let window = UIWindow(frame: UIScreen.main.bounds)
+        let window = try makeSceneWindow(frame: UIScreen.main.bounds)
         window.rootViewController = controller
         window.makeKeyAndVisible()
         let menu = ReaderV2MenuView(frame: controller.view.bounds)
@@ -3079,7 +3107,7 @@ final class ReaderV2CoreTests: XCTestCase {
                 StatusBarReaderTestHost(controller: reader).navigationBarHidden(true)
             }.navigationViewStyle(.stack)
         )
-        let window = UIWindow(frame: UIScreen.main.bounds)
+        let window = try makeSceneWindow(frame: UIScreen.main.bounds)
         window.rootViewController = root
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
@@ -3535,6 +3563,15 @@ final class ReaderV2CoreTests: XCTestCase {
             )
         ]
         return (book, chapters)
+    }
+
+    @MainActor
+    private func makeSceneWindow(frame: CGRect) throws -> UIWindow {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first,
+                                 "窗口回归需要测试宿主已连接的 UIWindowScene")
+        let window = UIWindow(windowScene: scene)
+        window.frame = frame
+        return window
     }
 
     private func makeFileBackedBookFixture() throws -> (

@@ -201,3 +201,13 @@
 - 移除启动字典 URL 的抢先导入与 applicationOpenURL 中间入口，冷启动/唤醒/前台统一使用正式 open 回调；移除按路径和时间去重，保留最新请求覆盖旧请求及私有副本清理。正式回调未设置 openInPlace 时按 Apple 约定记录为副本方式，不再标成来源未知。
 - 新增回归：同一路径紧接着交付不同打开上下文时保留后者；读取失败后文件就绪，同一路径重新分享仍能接收。该测试验证接收逻辑，不模拟真机安全作用域权限。
 - 云端归档将 GITHUB_RUN_NUMBER 写入 CFBundleVersion，错误详情显示实际构建号，解决所有包一直显示构建 1 的核对困难。此次不以模拟器可读文件代替真机验收，也不把失败直接归因于全能签。
+
+### 2026-12-10 iOS 15.5 无提示回归：采用完整 Scene 接收链路
+
+- 用户确认 iOS 15.5 冷启动和已打开状态分享均没有提示。上一轮仅改旧 AppDelegate 回调没有解决问题，不能将“正式回调会交付”当作此设备已验证事实。用户再次要求停止推送后追踪，已停止 gh run watch，此轮不查询 Actions 状态、日志或产物。
+- 再次逐项对照 [Readium SceneDelegate](https://github.com/readium/swift-toolkit/blob/4a52c7f2f7d31ffa75432c773fcc5465fd0dd7bb/TestApp/Sources/SceneDelegate.swift)、[Readium 的窗口配置](https://github.com/readium/swift-toolkit/blob/4a52c7f2f7d31ffa75432c773fcc5465fd0dd7bb/TestApp/Sources/Info.plist)、BookPlayer SceneDelegate 与 Apple 的 UIScene 生命周期文档。采用 iOS 13 起支持的完整单窗口 Scene 生命周期：窗口绑定 UIWindowScene，冷启动读取 connectionOptions.urlContexts，后续打开读取 scene(_:openURLContexts:)。
+- AppDelegate 仅保留环境初始化与 Scene 配置，删除旧窗口创建及旧 URL 回调。Info.plist 声明唯一 Scene 配置和代理类，不同时维护两套入口。
+- 每个 Scene 自有接收器，窗口根视图显式使用同一实例；系统交付的 context.url 原样传入，保留 openInPlace，立即尝试取得并持有安全作用域后建立 App 私有副本。没有改动阅读界面、书架数据或签名权限。
+- 导入面板等待 Scene 的 sceneDidBecomeActive，sceneWillResignActive 时暂停呈现；不再依赖全局 UIApplication 状态与 App 激活通知。将启动接收与显示时机归属于同一窗口，避免入口已收到但界面仍等待错误生命周期信号。
+- 回归增加 Scene 配置类解析检查，已有窗口回归接入真实 UIWindowScene；分享页面用例覆盖挂载前/设置页收到文件、成功/失败四组合，并验证激活前不弹出、激活后出现导入页或错误。用例仍以测试文件交付接收器，未模拟系统文件提供器授权，不能据此宣称 iOS 15.5 真机问题已解决。
+- Windows 本地仅完成 UTF-8、plist、Scene 入口与补丁静态检查，无法执行 Xcode 或 iOS 15.5 真机测试。推送后由用户反馈结果，不主动追踪。

@@ -3,7 +3,6 @@ import UIKit
 
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
-    var window: UIWindow?
     let environment: AppEnvironment
 
     override init() {
@@ -16,26 +15,56 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        let rootView = LibraryView()
-            .environmentObject(environment)
-
-        let window = UIWindow(frame: UIScreen.main.bounds)
-        window.rootViewController = YominkHostingController(rootView: rootView)
-        self.window = window
-        window.makeKeyAndVisible()
-
-        // 冷启动 URL 也由系统随后调用 open 回调交付，不能提前消费启动字典中的路径。
         return true
     }
 
     func application(
-        _ app: UIApplication,
-        open url: URL,
-        options: [UIApplication.OpenURLOptionsKey: Any] = [:]
-    ) -> Bool {
-        // Apple 约定未设置 openInPlace 时按副本处理；保留系统交付的 URL 本身及其授权。
-        ExternalOpenURLRelay.shared.receive(url, openInPlace: options[.openInPlace] as? Bool ?? false)
-        return true
+        _ application: UIApplication,
+        configurationForConnecting connectingSceneSession: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        let configuration = UISceneConfiguration(name: "Default Configuration", sessionRole: connectingSceneSession.role)
+        configuration.delegateClass = SceneDelegate.self
+        return configuration
+    }
+}
+
+/// 窗口与分享上下文归同一 Scene 所有，分别接收冷启动和已运行时的系统交付。
+@MainActor
+final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    let externalOpenURLRelay = ExternalOpenURLRelay()
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
+        guard let windowScene = scene as? UIWindowScene,
+              let appDelegate = UIApplication.shared.delegate as? AppDelegate else { return }
+
+        let window = UIWindow(windowScene: windowScene)
+        window.rootViewController = YominkHostingController(rootView:
+            LibraryView(externalOpenURLRelay: externalOpenURLRelay).environmentObject(appDelegate.environment)
+        )
+        self.window = window
+        window.makeKeyAndVisible()
+        // 冷启动的 URL 只在连接上下文中交付，不能等待后续 openURLContexts 回调。
+        receive(connectionOptions.urlContexts)
+    }
+
+    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        receive(URLContexts)
+    }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        externalOpenURLRelay.setSceneActive(true)
+    }
+
+    func sceneWillResignActive(_ scene: UIScene) {
+        externalOpenURLRelay.setSceneActive(false)
+    }
+
+    private func receive(_ contexts: Set<UIOpenURLContext>) {
+        for context in contexts {
+            externalOpenURLRelay.receive(context.url, openInPlace: context.options.openInPlace)
+        }
     }
 }
 
@@ -61,11 +90,14 @@ final class YominkHostingController<Content: View>: UIHostingController<Content>
 
 @MainActor
 final class ExternalOpenURLRelay: ObservableObject {
-    static let shared = ExternalOpenURLRelay()
-
     @Published private(set) var event: ExternalOpenURLEvent?
     @Published private(set) var isReceiving = false
+    @Published private(set) var isSceneActive = false
     private var incomingID = UUID()
+
+    func setSceneActive(_ active: Bool) {
+        isSceneActive = active
+    }
 
     func receive(_ url: URL, openInPlace: Bool? = nil) {
         // 每次系统交付都独立处理，同一路径的新 URL 可能携带新的访问授权。

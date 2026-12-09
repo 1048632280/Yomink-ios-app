@@ -26,8 +26,8 @@ struct LibraryView: View {
     @State private var sharedImportCleanupURL: URL?
     @State private var favoriteDetailBook: Book?
 
-    init(externalOpenURLRelay: ExternalOpenURLRelay? = nil, viewModel: LibraryViewModel? = nil) {
-        _externalOpenURLRelay = ObservedObject(wrappedValue: externalOpenURLRelay ?? .shared)
+    init(externalOpenURLRelay: ExternalOpenURLRelay, viewModel: LibraryViewModel? = nil) {
+        _externalOpenURLRelay = ObservedObject(wrappedValue: externalOpenURLRelay)
         _viewModel = StateObject(wrappedValue: viewModel ?? LibraryViewModel())
         Self.configureNavigationBarAppearance()
     }
@@ -76,7 +76,7 @@ struct LibraryView: View {
         .onReceive(externalOpenURLRelay.$event.receive(on: RunLoop.main)) { _ in
             consumeExternalOpenURLEventIfNeeded()
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+        .onChange(of: externalOpenURLRelay.isSceneActive) { _ in
             consumeExternalOpenURLEventIfNeeded()
             processPendingSharedOpenURLIfReady()
         }
@@ -1039,7 +1039,7 @@ struct LibraryView: View {
 
     private func processPendingSharedOpenURLIfReady() {
         guard let result = pendingSharedOpenResult,
-              UIApplication.shared.applicationState == .active,
+              externalOpenURLRelay.isSceneActive,
               isLibraryInteractive,
               !isPreparingSharedImport,
               sharedImportCleanupURL == nil,
@@ -1433,7 +1433,7 @@ private enum SharedImportOpenError: LocalizedError {
 #if DEBUG
 struct LibraryView_Previews: PreviewProvider {
     static var previews: some View {
-        LibraryView()
+        LibraryView(externalOpenURLRelay: ExternalOpenURLRelay())
             .environmentObject(AppEnvironment.preview())
     }
 }
