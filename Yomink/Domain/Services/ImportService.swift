@@ -665,42 +665,76 @@ enum SharedImportFile {
         FileManager.default.temporaryDirectory.appendingPathComponent("YominkSharedImports", isDirectory: true)
     }
 
-    /// 调用方必须在接收 URL 时取得安全作用域，并保持到复制完成。
-    static func stage(from sourceURL: URL) throws -> URL {
+    /// 调用方须在接收 URL 时尝试取得安全作用域，成功后保持到复制完成，并传入获取结果用于诊断。
+    static func stage(from sourceURL: URL, securityScopeGranted: Bool) throws -> URL {
         guard sourceURL.isFileURL, sourceURL.pathExtension.lowercased() == "txt" else {
             throw ImportService.ImportError.unsupportedFileType
         }
         let directory = stagingRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let destination = directory.appendingPathComponent(sourceURL.lastPathComponent, isDirectory: false)
+        var step = AccessStep.preparingCopy
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            step = .coordinatingRead
             try ImportService.withCoordinatedRead(from: sourceURL) { coordinatedURL in
                 // 只复制数据，不要求文件提供器支持复制属性或完整的文件类型元数据。
+                step = .openingSource
                 let input = try FileHandle(forReadingFrom: coordinatedURL)
                 defer { try? input.close() }
+                step = .openingCopy
                 guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
                     throw CocoaError(.fileWriteUnknown)
                 }
                 let output = try FileHandle(forWritingTo: destination)
                 defer { try? output.close() }
-                while let chunk = try input.read(upToCount: 1_048_576), !chunk.isEmpty {
+                while true {
+                    step = .readingSource
+                    guard let chunk = try input.read(upToCount: 1_048_576), !chunk.isEmpty else { break }
+                    step = .writingCopy
                     try output.write(contentsOf: chunk)
                 }
             }
             return destination
         } catch {
             let failure = error as NSError
-            logger.error("外部文件暂存失败：\(failure.domain, privacy: .public)，错误码 \(failure.code)")
+            logger.error("外部文件暂存失败：环节 \(step.rawValue, privacy: .public)，安全作用域 \(securityScopeGranted)，\(failure.domain, privacy: .public)，错误码 \(failure.code)")
             try? FileManager.default.removeItem(at: directory)
-            throw AccessError(underlying: failure)
+            throw AccessError(underlying: failure, step: step, securityScopeGranted: securityScopeGranted)
+        }
+    }
+
+    enum AccessStep: String {
+        case preparingCopy, coordinatingRead, openingSource, openingCopy, readingSource, writingCopy
+
+        var localizedDescription: String {
+            NSLocalizedString("import.shared.step.\(rawValue)", comment: "")
         }
     }
 
     struct AccessError: LocalizedError {
         let underlying: NSError
+        let step: AccessStep
+        let securityScopeGranted: Bool
+
         var errorDescription: String? {
-            String(format: NSLocalizedString("import.shared.fileAccessError", comment: ""),
-                   underlying.localizedDescription, underlying.domain, underlying.code)
+            let message = String(format: NSLocalizedString("import.shared.fileAccessError", comment: ""),
+                                 underlying.localizedDescription, underlying.domain, underlying.code)
+            let scope = NSLocalizedString(securityScopeGranted ? "import.shared.scopeGranted" : "import.shared.scopeNotGranted", comment: "")
+            let detail = String(format: NSLocalizedString("import.shared.accessDiagnostics", comment: ""),
+                                step.localizedDescription, scope, errorCodes)
+            return message + "\n\n" + detail
+        }
+
+        private var errorCodes: String {
+            var codes: [String] = []
+            var current: NSError? = underlying
+            var visited: Set<ObjectIdentifier> = []
+            // 保留底层系统错误码，不暴露源文件的完整路径或授权数据。
+            while let error = current, codes.count < 4, visited.insert(ObjectIdentifier(error)).inserted {
+                codes.append("\(error.domain) \(error.code)")
+                current = error.userInfo[NSUnderlyingErrorKey] as? NSError
+            }
+            return codes.joined(separator: " → ")
         }
     }
 

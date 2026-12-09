@@ -54,8 +54,8 @@ final class ReaderV2CoreTests: XCTestCase {
         let fixture = try makeFileBackedBookFixture()
         let source = fixture.fileStore.contentURL(for: fixture.book.id)
         let original = try Data(contentsOf: source)
-        let first = try SharedImportFile.stage(from: source)
-        let second = try SharedImportFile.stage(from: source)
+        let first = try SharedImportFile.stage(from: source, securityScopeGranted: false)
+        let second = try SharedImportFile.stage(from: source, securityScopeGranted: false)
         defer { SharedImportFile.discard(first); SharedImportFile.discard(second) }
         XCTAssertNotEqual(first, second)
         SharedImportFile.discard(source)
@@ -125,11 +125,26 @@ final class ReaderV2CoreTests: XCTestCase {
         let accessError = try XCTUnwrap(error as? SharedImportFile.AccessError)
         XCTAssertFalse(accessError.underlying.domain.isEmpty)
         XCTAssertNotEqual(accessError.underlying.code, 0)
+        XCTAssertFalse(accessError.securityScopeGranted)
         relay.clear(event)
         let fakeTextDirectory = source.deletingLastPathComponent().appendingPathComponent("目录.txt", isDirectory: true)
         try FileManager.default.createDirectory(at: fakeTextDirectory, withIntermediateDirectories: true)
-        XCTAssertThrowsError(try SharedImportFile.stage(from: fakeTextDirectory))
+        XCTAssertThrowsError(try SharedImportFile.stage(from: fakeTextDirectory, securityScopeGranted: false))
         XCTAssertTrue(FileManager.default.fileExists(atPath: fakeTextDirectory.path))
+    }
+
+    func testSharedImportDiagnosticsPreserveUnderlyingCodesWithoutLeakingErrorPaths() throws {
+        let underlying = NSError(domain: NSPOSIXErrorDomain, code: 1,
+                                 userInfo: [NSFilePathErrorKey: "/private/provider/secret.txt"])
+        let failure = NSError(domain: NSCocoaErrorDomain, code: 513,
+                              userInfo: [NSLocalizedDescriptionKey: "文件访问失败", NSUnderlyingErrorKey: underlying])
+        let error = SharedImportFile.AccessError(underlying: failure, step: .coordinatingRead, securityScopeGranted: true)
+        let message = try XCTUnwrap(error.errorDescription)
+        XCTAssertTrue(message.contains("NSCocoaErrorDomain 513"))
+        XCTAssertTrue(message.contains("NSPOSIXErrorDomain 1"))
+        XCTAssertTrue(message.contains(SharedImportFile.AccessStep.coordinatingRead.localizedDescription))
+        XCTAssertTrue(message.contains(NSLocalizedString("import.shared.scopeGranted", comment: "")))
+        XCTAssertFalse(message.contains("/private/provider/secret.txt"))
     }
 
     @MainActor
@@ -212,7 +227,7 @@ final class ReaderV2CoreTests: XCTestCase {
         let original = Data(String(repeating: "中文分享文件\n", count: 150_000).utf8)
         XCTAssertGreaterThan(original.count, 1_048_576)
         try original.write(to: source)
-        let staged = try SharedImportFile.stage(from: source)
+        let staged = try SharedImportFile.stage(from: source, securityScopeGranted: false)
         defer { SharedImportFile.discard(staged) }
         XCTAssertEqual(try Data(contentsOf: staged), original)
         XCTAssertEqual(try Data(contentsOf: source), original)
@@ -243,7 +258,7 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertGreaterThan(saveRequests, 0)
 
         // 新链路仍协调文件提供器，但只读原件，不再触发保存请求。
-        let staged = try await Task.detached { try SharedImportFile.stage(from: source) }.value
+        let staged = try await Task.detached { try SharedImportFile.stage(from: source, securityScopeGranted: false) }.value
         defer { SharedImportFile.discard(staged) }
         XCTAssertEqual(try Data(contentsOf: staged), original)
         XCTAssertEqual(presenter.saveRequests, saveRequests)

@@ -104,7 +104,7 @@ final class ExternalOpenURLRelay: ObservableObject {
                 defer {
                     if accessGranted { url.stopAccessingSecurityScopedResource() }
                 }
-                return Result { try SharedImportFile.stage(from: url) }
+                return Result { try SharedImportFile.stage(from: url, securityScopeGranted: accessGranted) }
             }.value
             guard incomingID == requestID else {
                 if case let .success(stagedURL) = result { SharedImportFile.discard(stagedURL) }

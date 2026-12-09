@@ -348,3 +348,12 @@
 
 "import.shared.fileAccessError" = "无法接收分享文件：%@（%@，错误码 %ld）。";
 "import.shared.preparing" = "正在接收分享文件…";
+"import.shared.accessDiagnostics" = "失败环节：%@\n安全作用域：%@\n系统错误链：%@";
+"import.shared.scopeGranted" = "已取得";
+"import.shared.scopeNotGranted" = "未取得（App 内文件或系统副本可能无需此授权）";
+"import.shared.step.preparingCopy" = "创建 App 暂存目录";
+"import.shared.step.coordinatingRead" = "协调外部文件读取";
+"import.shared.step.openingSource" = "以只读方式打开原文件";
+"import.shared.step.openingCopy" = "在 App 内创建副本";
+"import.shared.step.readingSource" = "读取原文件内容";
+"import.shared.step.writingCopy" = "写入 App 内副本";
