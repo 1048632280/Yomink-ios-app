@@ -729,7 +729,9 @@ enum SharedImportFile {
             }
             let detail = String(format: NSLocalizedString("import.shared.accessDiagnostics", comment: ""),
                                 step.localizedDescription, scope, NSLocalizedString(deliveryKey, comment: ""), errorCodes)
-            return message + "\n\n" + detail
+            let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+            let buildDetail = String(format: NSLocalizedString("import.shared.build", comment: ""), build)
+            return message + "\n\n" + detail + "\n" + buildDetail
         }
 
         private var errorCodes: String {

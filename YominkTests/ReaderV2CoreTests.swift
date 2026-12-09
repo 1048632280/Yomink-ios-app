@@ -109,6 +109,39 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testSamePathDeliveryCannotDropNewOpenContext() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let missing = fixture.fileStore.contentURL(for: fixture.book.id)
+            .deletingLastPathComponent().appendingPathComponent("尚未交付.txt")
+        let relay = ExternalOpenURLRelay()
+        // 模拟同一路径随后收到新的打开上下文，不能因时间接近而吞掉正式交付。
+        relay.receive(missing)
+        relay.receive(missing, openInPlace: true)
+        for _ in 0..<500 {
+            if relay.event != nil { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let event = try XCTUnwrap(relay.event)
+        guard case let .failure(error) = event.result else {
+            return XCTFail("缺失文件应返回最新交付上下文的读取失败")
+        }
+        let failure = try XCTUnwrap(error as? SharedImportFile.AccessError)
+        XCTAssertEqual(failure.openInPlace, true)
+        relay.clear(event)
+
+        // 同名文件随后可用时，重新分享必须允许再次读取。
+        try Data("重新交付的正文".utf8).write(to: missing)
+        relay.receive(missing, openInPlace: false)
+        for _ in 0..<500 {
+            if relay.event != nil { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let copy = try XCTUnwrap(relay.event).result.get()
+        defer { SharedImportFile.discard(copy) }
+        XCTAssertEqual(try Data(contentsOf: copy), Data("重新交付的正文".utf8))
+    }
+
+    @MainActor
     func testExternalShareReportsMissingFileAndRejectsDirectoryWithoutPublishingPreviewURL() async throws {
         let fixture = try makeFileBackedBookFixture()
         let source = fixture.fileStore.contentURL(for: fixture.book.id)

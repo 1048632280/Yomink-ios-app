@@ -193,3 +193,11 @@
 - 将系统 openInPlace 回调选项传递到失败诊断，区分按副本交付、原位打开原件与未提供选项；这用于核实系统实际交付方式，不将返回 false 的权限申请本身当作失败。
 - 用户授权本次查看 Actions：[5fe3721 对应运行](https://github.com/1048632280/Yomink-ios-app/actions/runs/48335467989)中 IPA 构建成功，148 项测试有一项失败。失败原因是新增测试错误断言不存在文件的安全作用域申请必为 false；模拟器实际返回 true。改为验证真实读取错误为文件不存在，保留失败不交付预览和目录拒绝断言。
 - 更新已有回归：端到端分享测试核对 App 副本声明，诊断文案覆盖三种交付方式。本次将验证推送后云端构建和测试，不设置持续跟踪。
+
+### 2026-12-09 复核 Apple URL 生命周期，清理启动时的抢先消费
+
+- ad9d324 的 [Actions 运行](https://github.com/1048632280/Yomink-ios-app/actions/runs/48338421619)已确认 IPA 构建成功、148 项测试全部通过；这是模拟器结果，不等于真机文件提供器授权验收。用户随后确认安装 #374 后仍然失败，诊断显示“回调未提供交付方式”。
+- 重新阅读 [Apple application(_:open:options:) 文档](https://developer.apple.com/documentation/uikit/uiapplicationdelegate/application(_:open:options:))：App 初始化后由该回调打开指定 URL；非 Scene App 的启动方法返回 true 允许系统继续交付。当前 App 却先从 didFinishLaunching 的启动字典消费 URL，并用“同路径且小于半秒”的规则吞掉后续回调。URL 路径相同不能证明系统交付上下文和授权相同。
+- 移除启动字典 URL 的抢先导入与 applicationOpenURL 中间入口，冷启动/唤醒/前台统一使用正式 open 回调；移除按路径和时间去重，保留最新请求覆盖旧请求及私有副本清理。正式回调未设置 openInPlace 时按 Apple 约定记录为副本方式，不再标成来源未知。
+- 新增回归：同一路径紧接着交付不同打开上下文时保留后者；读取失败后文件就绪，同一路径重新分享仍能接收。该测试验证接收逻辑，不模拟真机安全作用域权限。
+- 云端归档将 GITHUB_RUN_NUMBER 写入 CFBundleVersion，错误详情显示实际构建号，解决所有包一直显示构建 1 的核对困难。此次不以模拟器可读文件代替真机验收，也不把失败直接归因于全能签。

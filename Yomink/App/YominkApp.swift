@@ -24,10 +24,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         self.window = window
         window.makeKeyAndVisible()
 
-        if let url = launchOptions?[.url] as? URL {
-            applicationOpenURL(url)
-        }
-
+        // 冷启动 URL 也由系统随后调用 open 回调交付，不能提前消费启动字典中的路径。
         return true
     }
 
@@ -36,12 +33,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         open url: URL,
         options: [UIApplication.OpenURLOptionsKey: Any] = [:]
     ) -> Bool {
-        ExternalOpenURLRelay.shared.receive(url, openInPlace: options[.openInPlace] as? Bool)
+        // Apple 约定未设置 openInPlace 时按副本处理；保留系统交付的 URL 本身及其授权。
+        ExternalOpenURLRelay.shared.receive(url, openInPlace: options[.openInPlace] as? Bool ?? false)
         return true
-    }
-
-    func applicationOpenURL(_ url: URL) {
-        ExternalOpenURLRelay.shared.receive(url)
     }
 }
 
@@ -71,18 +65,10 @@ final class ExternalOpenURLRelay: ObservableObject {
 
     @Published private(set) var event: ExternalOpenURLEvent?
     @Published private(set) var isReceiving = false
-    private var lastReceivedURL: URL?
-    private var lastReceivedAt = Date.distantPast
     private var incomingID = UUID()
 
     func receive(_ url: URL, openInPlace: Bool? = nil) {
-        let now = Date()
-        if lastReceivedURL == url,
-           now.timeIntervalSince(lastReceivedAt) < 0.5 {
-            return
-        }
-        lastReceivedURL = url
-        lastReceivedAt = now
+        // 每次系统交付都独立处理，同一路径的新 URL 可能携带新的访问授权。
         let requestID = UUID()
         incomingID = requestID
         if let event, case let .success(previousURL) = event.result {

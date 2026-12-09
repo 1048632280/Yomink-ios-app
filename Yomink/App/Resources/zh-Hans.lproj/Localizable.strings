@@ -352,6 +352,7 @@
 "import.shared.delivery.original" = "原位打开原文件";
 "import.shared.delivery.copy" = "按副本方式交付";
 "import.shared.delivery.unspecified" = "回调未提供交付方式";
+"import.shared.build" = "构建：%@";
 "import.shared.scopeGranted" = "已取得";
 "import.shared.scopeNotGranted" = "未取得（App 内文件或系统副本可能无需此授权）";
 "import.shared.step.preparingCopy" = "创建 App 暂存目录";
