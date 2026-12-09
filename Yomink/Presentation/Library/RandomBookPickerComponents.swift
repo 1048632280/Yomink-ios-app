@@ -104,6 +104,26 @@ struct RandomPickerStatsPage: View {
         .padding(.top, 4)
     }
 
+    private func podiumBorderColor(for rank: Int) -> Color {
+        Color(uiColor: UIColor { traits in
+            let isDark = traits.userInterfaceStyle == .dark
+            switch rank {
+            case 1:
+                return isDark
+                    ? UIColor(red: 0.85, green: 0.73, blue: 0.45, alpha: 1)
+                    : UIColor(red: 0.72, green: 0.60, blue: 0.35, alpha: 1)
+            case 2:
+                return isDark
+                    ? UIColor(red: 0.70, green: 0.76, blue: 0.82, alpha: 1)
+                    : UIColor(red: 0.53, green: 0.59, blue: 0.65, alpha: 1)
+            default:
+                return isDark
+                    ? UIColor(red: 0.81, green: 0.63, blue: 0.51, alpha: 1)
+                    : UIColor(red: 0.71, green: 0.53, blue: 0.41, alpha: 1)
+            }
+        })
+    }
+
     private func rankedBook(forRank rank: Int) -> RandomPickerRankedBook? {
         rankedBooks.first { $0.rank == rank }
     }
@@ -127,6 +147,11 @@ struct RandomPickerStatsPage: View {
                             initialFontSize: rank == 1 ? 40 : 32
                         )
                         .frame(width: coverHeight * 0.75, height: coverHeight)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: RandomPickerCoverStyle.cornerRadius, style: .continuous)
+                                .strokeBorder(podiumBorderColor(for: rank), lineWidth: 1.25)
+                                .allowsHitTesting(false)
+                        }
                         .shadow(
                             color: rank == 1
                                 ? Color.accentColor.opacity(0.28)

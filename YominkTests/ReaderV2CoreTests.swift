@@ -19,7 +19,20 @@ final class ReaderV2CoreTests: XCTestCase {
                 StorageUsageCategory(kind: .other, bytes: 0)
             ], books: [], groups: []
         )
+        let rankedBooks = ["剑来", "诡秘之主", "凡人修仙传", "雪中悍刀行"].map { title in
+            var book = makeBookFixture().book
+            book.title = title
+            return book
+        }
+        let rankedState = RandomPickerState(drawCounts: Dictionary(uniqueKeysWithValues:
+            zip(rankedBooks, [28, 21, 16, 12]).map { ($0.0.id, $0.1) }
+        ))
         let screens: [(String, AnyView)] = [
+            ("view_mode_list", AnyView(SettingsViewModePage(selection: .constant(.list)))),
+            ("view_mode_grid", AnyView(SettingsViewModePage(selection: .constant(.grid)))),
+            ("random_picker_stats", AnyView(RandomPickerStatsPage(
+                books: rankedBooks, pickerState: rankedState, onOpenBook: { _ in }
+            ))),
             ("settings", AnyView(LibrarySettingsPage(
                 repository: repository, fileStore: fixture.fileStore, settings: .default,
                 onOpenBook: { _ in }, onLibraryChanged: {}, onChange: { _ in }
