@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import OSLog
 
 final class ImportService {
     enum ImportResult: Sendable {
@@ -432,8 +433,10 @@ final class ImportService {
 
             try Self.requestUbiquitousDownloadIfNeeded(sourceURL)
 
-            guard FileManager.default.isReadableFile(atPath: sourceURL.path) else {
-                throw ImportError.cannotReadFile
+            // 文件提供器可能尚未把文件实体化，应在协调访问内验证，而不是先检查路径权限。
+            try Self.withCoordinatedRead(from: sourceURL) { coordinatedURL in
+                let handle = try FileHandle(forReadingFrom: coordinatedURL)
+                try handle.close()
             }
         }.value
     }
@@ -533,34 +536,19 @@ final class ImportService {
     }
 
     private static func readDataCoordinated(from sourceURL: URL) throws -> Data {
+        try withCoordinatedRead(from: sourceURL) { try Data(contentsOf: $0, options: .mappedIfSafe) }
+    }
+
+    static func withCoordinatedRead<Value>(from sourceURL: URL, _ read: (URL) throws -> Value) throws -> Value {
         let coordinator = NSFileCoordinator(filePresenter: nil)
         var coordinatorError: NSError?
-        var readResult: Result<Data, Error>?
-
-        coordinator.coordinate(
-            readingItemAt: sourceURL,
-            options: [],
-            error: &coordinatorError
-        ) { coordinatedURL in
-            do {
-                readResult = .success(
-                    try Data(contentsOf: coordinatedURL, options: .mappedIfSafe)
-                )
-            } catch {
-                readResult = .failure(error)
-            }
+        var result: Result<Value, Error>?
+        coordinator.coordinate(readingItemAt: sourceURL, options: [], error: &coordinatorError) { coordinatedURL in
+            result = Result { try read(coordinatedURL) }
         }
-
-        if coordinatorError != nil {
-            throw ImportError.cannotReadFile
-        }
-
-        switch readResult {
-        case let .success(data):
-            return data
-        case .failure, .none:
-            throw ImportError.cannotReadFile
-        }
+        if let coordinatorError { throw coordinatorError }
+        guard let result else { throw ImportError.cannotReadFile }
+        return try result.get()
     }
 
     private func contentHashForReadableFile(at url: URL) async throws -> String {
@@ -666,4 +654,47 @@ private struct ImportPreparationCandidate: Sendable {
     let decodedText: TXTTextDecoder.DecodedText
     let utf8Data: Data
     let contentHash: String
+}
+
+/// 外部分享只向界面交付私有副本，清理操作不得触及原始文档。
+enum SharedImportFile {
+    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Yomink", category: "SharedImport")
+
+    private static var stagingRoot: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("YominkSharedImports", isDirectory: true)
+    }
+
+    /// 调用方必须在接收 URL 时取得安全作用域，并保持到复制完成。
+    static func stage(from sourceURL: URL) throws -> URL {
+        guard sourceURL.isFileURL, sourceURL.pathExtension.lowercased() == "txt" else {
+            throw ImportService.ImportError.unsupportedFileType
+        }
+        let directory = stagingRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let destination = directory.appendingPathComponent(sourceURL.lastPathComponent, isDirectory: false)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try ImportService.withCoordinatedRead(from: sourceURL) { coordinatedURL in
+                let values = try coordinatedURL.resourceValues(forKeys: [.isRegularFileKey])
+                guard values.isRegularFile == true else { throw ImportService.ImportError.cannotReadFile }
+                try FileManager.default.copyItem(at: coordinatedURL, to: destination)
+            }
+            return destination
+        } catch {
+            let failure = error as NSError
+            logger.error("外部文件暂存失败：\(failure.domain, privacy: .public)，错误码 \(failure.code)")
+            try? FileManager.default.removeItem(at: directory)
+            throw ImportService.ImportError.cannotReadFile
+        }
+    }
+
+    static func discard(_ url: URL) {
+        guard url.isFileURL else { return }
+        let directory = url.deletingLastPathComponent().standardizedFileURL
+        let root = stagingRoot.standardizedFileURL.resolvingSymlinksInPath()
+        guard UUID(uuidString: directory.lastPathComponent) != nil,
+              directory.resolvingSymlinksInPath().deletingLastPathComponent() == root,
+              url.standardizedFileURL.resolvingSymlinksInPath().deletingLastPathComponent() == directory.resolvingSymlinksInPath()
+        else { return }
+        try? FileManager.default.removeItem(at: directory)
+    }
 }

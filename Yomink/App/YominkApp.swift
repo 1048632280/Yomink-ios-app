@@ -25,9 +25,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         window.makeKeyAndVisible()
 
         if let url = launchOptions?[.url] as? URL {
-            DispatchQueue.main.async { [weak self] in
-                self?.applicationOpenURL(url)
-            }
+            applicationOpenURL(url)
         }
 
         return true
@@ -38,9 +36,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         open url: URL,
         options: [UIApplication.OpenURLOptionsKey: Any] = [:]
     ) -> Bool {
-        DispatchQueue.main.async { [weak self] in
-            self?.applicationOpenURL(url)
-        }
+        applicationOpenURL(url)
         return true
     }
 
@@ -69,42 +65,60 @@ final class YominkHostingController<Content: View>: UIHostingController<Content>
     }
 }
 
+@MainActor
 final class ExternalOpenURLRelay: ObservableObject {
     static let shared = ExternalOpenURLRelay()
 
     @Published private(set) var event: ExternalOpenURLEvent?
     private var lastReceivedURL: URL?
     private var lastReceivedAt = Date.distantPast
+    private var incomingID = UUID()
 
     func receive(_ url: URL) {
-        guard Thread.isMainThread else {
-            DispatchQueue.main.async { [weak self] in
-                self?.receive(url)
-            }
-            return
-        }
-
         let now = Date()
         if lastReceivedURL == url,
            now.timeIntervalSince(lastReceivedAt) < 0.5 {
             return
         }
-
         lastReceivedURL = url
         lastReceivedAt = now
-        event = ExternalOpenURLEvent(url: url)
-    }
+        let requestID = UUID()
+        incomingID = requestID
+        if let event, case let .success(previousURL) = event.result {
+            SharedImportFile.discard(previousURL)
+        }
+        event = nil
 
-    func clear(_ event: ExternalOpenURLEvent) {
-        guard self.event == event else {
+        guard url.isFileURL, url.pathExtension.lowercased() == "txt" else {
+            event = ExternalOpenURLEvent(result: .success(url))
             return
         }
 
+        // 在系统交付 URL 时立即取得权限；复制结束前一直持有，不能等用户确认后才访问。
+        let accessGranted = url.startAccessingSecurityScopedResource()
+        Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                defer {
+                    if accessGranted { url.stopAccessingSecurityScopedResource() }
+                }
+                return Result { try SharedImportFile.stage(from: url) }
+            }.value
+            guard incomingID == requestID else {
+                if case let .success(stagedURL) = result { SharedImportFile.discard(stagedURL) }
+                return
+            }
+            event = ExternalOpenURLEvent(result: result)
+        }
+    }
+
+    func clear(_ event: ExternalOpenURLEvent) {
+        guard self.event?.id == event.id else { return }
+        // 消费后副本归导入页面所有，不能在这里删除。
         self.event = nil
     }
 }
 
-struct ExternalOpenURLEvent: Equatable, Identifiable {
+struct ExternalOpenURLEvent: Identifiable {
     let id = UUID()
-    let url: URL
+    let result: Result<URL, Error>
 }

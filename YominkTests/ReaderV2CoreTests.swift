@@ -6,6 +6,131 @@ import SwiftUI
 
 final class ReaderV2CoreTests: XCTestCase {
     @MainActor
+    func testExternalShareStagesFileBeforePreviewAndDoesNotNeedOriginalForImport() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let directory = fixture.fileStore.contentURL(for: fixture.book.id).deletingLastPathComponent()
+        let source = directory.appendingPathComponent("分享书籍 空格 #1.TXT")
+        let content = Data("第一章 开始\n分享文件正文。".utf8)
+        try content.write(to: source)
+        let relay = ExternalOpenURLRelay()
+        relay.receive(source)
+        for _ in 0..<500 {
+            if relay.event != nil { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let event = try XCTUnwrap(relay.event)
+        let staged = try event.result.get()
+        defer { SharedImportFile.discard(staged) }
+        XCTAssertNotEqual(staged, source)
+        XCTAssertEqual(staged.lastPathComponent, source.lastPathComponent)
+        XCTAssertEqual(try Data(contentsOf: staged), content)
+        relay.clear(event)
+        XCTAssertNil(relay.event)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: staged.path))
+
+        // 模拟分享方收回临时文件；预览和最终导入必须只依赖已接收的副本。
+        try FileManager.default.removeItem(at: source)
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        let model = LibraryViewModel()
+        XCTAssertTrue(model.prepareImportPreview(from: staged, importService: service, targetGroupID: nil))
+        for _ in 0..<500 {
+            if !model.isImporting { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertNil(model.importErrorMessage)
+        let preview = try XCTUnwrap(model.importPreview)
+        XCTAssertEqual(preview.sourceURL, staged)
+        XCTAssertEqual(preview.title, "分享书籍 空格 #1")
+        let book = try await service.importBook(from: preview.sourceURL)
+        XCTAssertEqual(book.fileName, source.lastPathComponent)
+        XCTAssertEqual(try Data(contentsOf: fixture.fileStore.contentURL(for: book.id)), content)
+        SharedImportFile.discard(staged)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.fileStore.contentURL(for: book.id).path))
+    }
+
+    func testSharedImportCleanupOnlyDeletesOwnedCopiesAndKeepsSameNamedFilesIndependent() throws {
+        let fixture = try makeFileBackedBookFixture()
+        let source = fixture.fileStore.contentURL(for: fixture.book.id)
+        let original = try Data(contentsOf: source)
+        let first = try SharedImportFile.stage(from: source)
+        let second = try SharedImportFile.stage(from: source)
+        defer { SharedImportFile.discard(first); SharedImportFile.discard(second) }
+        XCTAssertNotEqual(first, second)
+        SharedImportFile.discard(source)
+        XCTAssertEqual(try Data(contentsOf: source), original)
+        SharedImportFile.discard(first)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: first.deletingLastPathComponent().path))
+        XCTAssertEqual(try Data(contentsOf: second), original)
+        XCTAssertEqual(try Data(contentsOf: source), original)
+        SharedImportFile.discard(first)
+
+        // 即使传入的是副本目录内指向外部原件的符号链接，也不能跟随链接删除原件。
+        let link = second.deletingLastPathComponent().appendingPathComponent("链接.txt")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: source)
+        SharedImportFile.discard(link)
+        XCTAssertEqual(try Data(contentsOf: source), original)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: second.path))
+    }
+
+    @MainActor
+    func testExternalShareReplacementCleansUnconsumedCopyAndOldEventCannotClearNewOne() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let firstSource = fixture.fileStore.contentURL(for: fixture.book.id)
+        let secondSource = firstSource.deletingLastPathComponent().appendingPathComponent("另一分享.txt")
+        try Data("另一分享正文".utf8).write(to: secondSource)
+        let relay = ExternalOpenURLRelay()
+        relay.receive(firstSource)
+        for _ in 0..<500 {
+            if relay.event != nil { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let firstEvent = try XCTUnwrap(relay.event)
+        let firstCopy = try firstEvent.result.get()
+        defer { SharedImportFile.discard(firstCopy) }
+        relay.receive(secondSource)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: firstCopy.path))
+        for _ in 0..<500 {
+            if relay.event != nil { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let secondEvent = try XCTUnwrap(relay.event)
+        let secondCopy = try secondEvent.result.get()
+        defer { SharedImportFile.discard(secondCopy) }
+        XCTAssertEqual(secondCopy.lastPathComponent, secondSource.lastPathComponent)
+        relay.clear(firstEvent)
+        XCTAssertEqual(relay.event?.id, secondEvent.id)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: firstSource.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: secondSource.path))
+        XCTAssertEqual(try Data(contentsOf: secondCopy), Data("另一分享正文".utf8))
+    }
+
+    @MainActor
+    func testExternalShareReportsMissingFileAndRejectsDirectoryWithoutPublishingPreviewURL() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let source = fixture.fileStore.contentURL(for: fixture.book.id)
+        let missing = source.deletingLastPathComponent().appendingPathComponent("不存在.txt")
+        let relay = ExternalOpenURLRelay()
+        relay.receive(missing)
+        for _ in 0..<500 {
+            if relay.event != nil { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let event = try XCTUnwrap(relay.event)
+        guard case let .failure(error) = event.result else {
+            XCTFail("不存在的外部文件不能交付导入页面")
+            return
+        }
+        XCTAssertEqual(error as? ImportService.ImportError, .cannotReadFile)
+        relay.clear(event)
+        let fakeTextDirectory = source.deletingLastPathComponent().appendingPathComponent("目录.txt", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeTextDirectory, withIntermediateDirectories: true)
+        XCTAssertThrowsError(try SharedImportFile.stage(from: fakeTextDirectory))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fakeTextDirectory.path))
+    }
+
+    @MainActor
     func testGroupedLibraryScreensRenderWithoutEstimatedHeightClipping() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())

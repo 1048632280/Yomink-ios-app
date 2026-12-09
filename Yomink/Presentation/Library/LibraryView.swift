@@ -246,7 +246,7 @@ struct LibraryView: View {
                         beginSharedTextImport(from: confirmation.url)
                     },
                     secondaryButton: .cancel(Text("common.cancel")) {
-                        cleanupTemporaryImportFile(at: confirmation.url)
+                        SharedImportFile.discard(confirmation.url)
                     }
                 )
             }
@@ -999,13 +999,18 @@ struct LibraryView: View {
         }
 
         externalOpenURLRelay.clear(event)
-        handleSharedOpenURL(event.url)
+        switch event.result {
+        case let .success(url):
+            handleSharedOpenURL(url)
+        case let .failure(error):
+            viewModel.showError(error, title: "import.error.title")
+        }
     }
 
     private func handleSharedOpenURL(_ url: URL) {
         if let pendingSharedOpenURL,
            pendingSharedOpenURL != url {
-            cleanupTemporaryImportFile(at: pendingSharedOpenURL)
+            SharedImportFile.discard(pendingSharedOpenURL)
         }
 
         pendingSharedOpenURL = url
@@ -1034,18 +1039,12 @@ struct LibraryView: View {
             return
         }
 
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            viewModel.showError(ImportService.ImportError.cannotReadFile, title: "import.error.title")
-            cleanupTemporaryImportFile(at: url)
-            return
-        }
-
         guard !viewModel.isImporting,
               viewModel.importPreview == nil,
               pendingSharedImportConfirmation == nil
         else {
             viewModel.showError(SharedImportOpenError.importInProgress, title: "import.error.title")
-            cleanupTemporaryImportFile(at: url)
+            SharedImportFile.discard(url)
             return
         }
 
@@ -1057,13 +1056,13 @@ struct LibraryView: View {
                 SharedImportOpenError.unsupportedYMK(fileName: fileName),
                 title: "import.error.title"
             )
-            cleanupTemporaryImportFile(at: url)
+            SharedImportFile.discard(url)
         default:
             viewModel.showError(
                 SharedImportOpenError.unsupportedFile(fileName: fileName),
                 title: "import.error.title"
             )
-            cleanupTemporaryImportFile(at: url)
+            SharedImportFile.discard(url)
         }
     }
 
@@ -1105,16 +1104,8 @@ struct LibraryView: View {
             return
         }
 
-        cleanupTemporaryImportFile(at: url)
+        SharedImportFile.discard(url)
         sharedImportCleanupURL = nil
-    }
-
-    private func cleanupTemporaryImportFile(at url: URL) {
-        guard url.isFileURL else {
-            return
-        }
-
-        try? FileManager.default.removeItem(at: url)
     }
 
     private func reloadBooksIfReady() {
