@@ -61,6 +61,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     private var pendingInitialRecord: ReaderRecord?
     private var lastPaginationSize = CGSize.zero
     private var isViewVisible = false
+    private var closesMenuAfterAuxiliaryReturn = false
     private var isApplicationActive = UIApplication.shared.applicationState == .active
     private(set) var isPreparingAutoRead = false
     var isAutoReading: Bool { autoReadController.isReading }
@@ -192,6 +193,11 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        // 返回真正完成后再收回底层菜单；取消侧滑不会进入这里，菜单保持原来的展开状态。
+        if closesMenuAfterAuxiliaryReturn {
+            closesMenuAfterAuxiliaryReturn = false
+            setMenuVisible(false, animated: animated)
+        }
         // 成功返回且子页面完全离场后才接管状态栏；间接的菜单/自动阅读更新也经过同一冻结入口。
         updateSystemAppearance()
         systemAppearanceController.resumeStatusBarUpdates()
@@ -1888,8 +1894,9 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         _ viewController: UIViewController,
         prefersNavigationBarHidden: Bool = false
     ) {
+        guard navigationController?.transitionCoordinator == nil else { return }
         clearTextSelection()
-        setMenuVisible(false, animated: true)
+        closesMenuAfterAuxiliaryReturn = true
         stopAutoReading(animated: false)
         saveProgressImmediately()
         restoreReaderInteractivePopGesture()
@@ -2112,6 +2119,8 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         _ visible: Bool,
         animated: Bool
     ) {
+        // 辅助页中的刷新或选择章节不能提前收回底层菜单，统一等返回落地后处理。
+        guard visible || !closesMenuAfterAuxiliaryReturn else { return }
         if visible {
             clearTextSelection()
         }

@@ -2,18 +2,21 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// 所有页面从完整的侧栏与书架画面推入；书架自己的导航栏不参与页面路由。
+/// 书架和所有目的页面共用原生导航栏，侧栏打开时才隐藏根页导航栏。
 struct LibraryNavigationContainer<Content: View, Destinations: View>: View {
     private let content: Content
     private let destinations: Destinations
     private let onRootCovered: () -> Void
+    private let isRootNavigationBarHidden: Bool
 
     init(
+        isRootNavigationBarHidden: Bool,
         onRootCovered: @escaping () -> Void,
         @ViewBuilder content: () -> Content,
         @ViewBuilder destinations: () -> Destinations
     ) {
         self.onRootCovered = onRootCovered
+        self.isRootNavigationBarHidden = isRootNavigationBarHidden
         self.content = content()
         self.destinations = destinations()
     }
@@ -26,7 +29,7 @@ struct LibraryNavigationContainer<Content: View, Destinations: View>: View {
                     LibraryRootVisibilityObserver(onCovered: onRootCovered)
                         .frame(width: 0, height: 0)
                 }
-                .navigationBarHidden(true)
+                .navigationBarHidden(isRootNavigationBarHidden)
                 .navigationBarTitleDisplayMode(.inline)
         }
         .navigationViewStyle(.stack)

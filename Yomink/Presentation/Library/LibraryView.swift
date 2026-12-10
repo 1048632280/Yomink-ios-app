@@ -25,7 +25,7 @@ struct LibraryView: View {
     }
 
     var body: some View {
-        LibraryNavigationContainer(onRootCovered: resetDrawerAfterPresentation) {
+        LibraryNavigationContainer(isRootNavigationBarHidden: isDrawerOpen, onRootCovered: resetDrawerAfterPresentation) {
             // 先读取系统安全区，再让背景与书架延伸到屏幕边缘，避免菜单拿到零安全区。
             GeometryReader { proxy in
                 let drawerWidth = drawerWidth(for: proxy.size)
@@ -38,12 +38,33 @@ struct LibraryView: View {
                     )
 
                     mainSurface(width: drawerWidth)
+                        .padding(.top, safeAreaInsets.top)
+                        .padding(.bottom, safeAreaInsets.bottom)
                         .offset(x: mainOffset(width: drawerWidth))
                         .animation(Self.drawerAnimation, value: isDrawerOpen)
                 }
                 .background(LibraryPageStyle.background)
                 .clipped()
                 .ignoresSafeArea(.all)
+            }
+            .navigationTitle("app.title")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text("app.title")
+                        .font(.headline)
+                        .foregroundColor(.primary)
+                }
+
+                ToolbarItem(placement: .navigationBarLeading) {
+                    libraryLeadingToolbarContent
+                        .disabled(!isLibraryInteractive || viewModel.isImporting)
+                }
+
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    libraryTrailingToolbarContent
+                        .disabled(!isLibraryInteractive || viewModel.isImporting)
+                }
             }
         } destinations: {
             routeLinks
@@ -122,7 +143,7 @@ struct LibraryView: View {
 
     private func mainSurface(width: CGFloat) -> some View {
         ZStack {
-            libraryNavigationView
+            librarySurface
                 .allowsHitTesting(!isDrawerOpen)
 
             if isDrawerOpen {
@@ -138,161 +159,137 @@ struct LibraryView: View {
         }
     }
 
-    // 内层只显示随侧栏一起移动的书架导航栏，页面跳转统一由外层导航承载。
-    private var libraryNavigationView: some View {
-        NavigationView {
-            ZStack {
-                LibraryPageStyle.background
-                    .ignoresSafeArea()
+    private var librarySurface: some View {
+        ZStack {
+            LibraryPageStyle.background
+                .ignoresSafeArea()
 
-                contentView
-                    .padding(24)
+            contentView
+                .padding(24)
 
-                if viewModel.isImporting {
-                    importingOverlay
-                }
-            }
-            .navigationTitle("app.title")
-            .navigationBarHidden(false)
-            .navigationBarTitleDisplayMode(.inline)
-            .disabled(viewModel.isImporting)
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    Text("app.title")
-                        .font(.headline)
-                        .foregroundColor(.primary)
-                }
-
-                ToolbarItem(placement: .navigationBarLeading) {
-                    libraryLeadingToolbarContent
-                        .disabled(!isLibraryInteractive)
-                }
-
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    libraryTrailingToolbarContent
-                        .disabled(!isLibraryInteractive)
-                }
-            }
-            .background {
-                DocumentPickerPresenter(
-                    isPresented: $isImportPickerPresented,
-                    allowedContentTypes: [Self.txtContentType],
-                    asCopy: true,
-                    allowsMultipleSelection: false,
-                    onPresented: resetDrawerAfterPresentation
-                ) { result in
-                    guard case let .ready(services) = environment.bootstrapState else {
-                        return
-                    }
-                    viewModel.handleImportResult(
-                        result,
-                        importService: services.importService,
-                        targetGroupID: currentImportGroupID
-                    )
-                }
-                .frame(width: 0, height: 0)
-
-                DocumentPickerPresenter(
-                    isPresented: $isBatchImportPickerPresented,
-                    allowedContentTypes: [.folder],
-                    asCopy: false,
-                    allowsMultipleSelection: false,
-                    onPresented: resetDrawerAfterPresentation
-                ) { result in
-                    guard case let .ready(services) = environment.bootstrapState else {
-                        return
-                    }
-                    viewModel.handleBatchImportResult(
-                        result,
-                        importService: services.importService,
-                        targetGroupID: currentImportGroupID,
-                        onCompleted: {
-                            reloadBooksIfReady()
-                        }
-                    )
-                }
-                .frame(width: 0, height: 0)
-            }
-            .sheet(item: $exportPayload) { payload in
-                ActivityPresenter(
-                    activityItems: payload.urls.map { $0 as Any },
-                    onComplete: {
-                        BookExportService.cleanupExportDirectory(payload.directoryURL)
-                    }
-                )
-            }
-            .sheet(item: $favoriteDetailBook) { book in
-                FavoriteBookDetailSheet(
-                    book: book,
-                    groups: viewModel.groups
-                )
-            }
-            .onChange(of: isImportPickerPresented) { isPresented in
-                guard case let .ready(services) = environment.bootstrapState else {
-                    return
-                }
-                if !isPresented {
-                    viewModel.loadIfNeededAfterPickerDismissal(
-                        repository: services.libraryRepository,
-                        scope: selectedScope
-                    )
-                }
-            }
-            .onChange(of: isBatchImportPickerPresented) { isPresented in
-                guard case let .ready(services) = environment.bootstrapState else {
-                    return
-                }
-                if !isPresented {
-                    viewModel.loadIfNeededAfterPickerDismissal(
-                        repository: services.libraryRepository,
-                        scope: selectedScope
-                    )
-                }
-            }
-            .alert(item: $pendingBookDeletion) { deletion in
-                Alert(
-                    title: Text("library.delete.confirm.title"),
-                    message: Text(verbatim: deletion.message),
-                    primaryButton: .destructive(Text("library.delete.confirm.action")) {
-                        performDeleteBooks(deletion.ids)
-                    },
-                    secondaryButton: .cancel(Text("common.cancel"))
-                )
-            }
-            .refreshable {
-                if case let .ready(services) = environment.bootstrapState {
-                    await viewModel.loadBooks(
-                        repository: services.libraryRepository,
-                        scope: selectedScope
-                    )
-                }
-            }
-            .task(id: bootstrapTaskID) {
-                if case let .ready(services) = environment.bootstrapState {
-                    await viewModel.loadBooks(
-                        repository: services.libraryRepository,
-                        scope: selectedScope
-                    )
-                }
-            }
-            .onChange(of: viewModel.importPreview?.sourceURL.absoluteString) { previewID in
-                if previewID != nil {
-                    activeRoute = .importBook
-                }
-            }
-            .onChange(of: activeRoute) { route in
-                handleActiveRouteChange(route)
-            }
-            .onChange(of: viewModel.allBooks) { _ in
-                normalizeFavoriteScopeIfNeeded()
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if viewModel.isSelecting && !isFavoritesScope {
-                    selectionActionBar
-                }
+            if viewModel.isImporting {
+                importingOverlay
             }
         }
-        .navigationViewStyle(.stack)
+        .disabled(viewModel.isImporting)
+        .background {
+            DocumentPickerPresenter(
+                isPresented: $isImportPickerPresented,
+                allowedContentTypes: [Self.txtContentType],
+                asCopy: true,
+                allowsMultipleSelection: false,
+                onPresented: resetDrawerAfterPresentation
+            ) { result in
+                guard case let .ready(services) = environment.bootstrapState else {
+                    return
+                }
+                viewModel.handleImportResult(
+                    result,
+                    importService: services.importService,
+                    targetGroupID: currentImportGroupID
+                )
+            }
+            .frame(width: 0, height: 0)
+
+            DocumentPickerPresenter(
+                isPresented: $isBatchImportPickerPresented,
+                allowedContentTypes: [.folder],
+                asCopy: false,
+                allowsMultipleSelection: false,
+                onPresented: resetDrawerAfterPresentation
+            ) { result in
+                guard case let .ready(services) = environment.bootstrapState else {
+                    return
+                }
+                viewModel.handleBatchImportResult(
+                    result,
+                    importService: services.importService,
+                    targetGroupID: currentImportGroupID,
+                    onCompleted: {
+                        reloadBooksIfReady()
+                    }
+                )
+            }
+            .frame(width: 0, height: 0)
+        }
+        .sheet(item: $exportPayload) { payload in
+            ActivityPresenter(
+                activityItems: payload.urls.map { $0 as Any },
+                onComplete: {
+                    BookExportService.cleanupExportDirectory(payload.directoryURL)
+                }
+            )
+        }
+        .sheet(item: $favoriteDetailBook) { book in
+            FavoriteBookDetailSheet(
+                book: book,
+                groups: viewModel.groups
+            )
+        }
+        .onChange(of: isImportPickerPresented) { isPresented in
+            guard case let .ready(services) = environment.bootstrapState else {
+                return
+            }
+            if !isPresented {
+                viewModel.loadIfNeededAfterPickerDismissal(
+                    repository: services.libraryRepository,
+                    scope: selectedScope
+                )
+            }
+        }
+        .onChange(of: isBatchImportPickerPresented) { isPresented in
+            guard case let .ready(services) = environment.bootstrapState else {
+                return
+            }
+            if !isPresented {
+                viewModel.loadIfNeededAfterPickerDismissal(
+                    repository: services.libraryRepository,
+                    scope: selectedScope
+                )
+            }
+        }
+        .alert(item: $pendingBookDeletion) { deletion in
+            Alert(
+                title: Text("library.delete.confirm.title"),
+                message: Text(verbatim: deletion.message),
+                primaryButton: .destructive(Text("library.delete.confirm.action")) {
+                    performDeleteBooks(deletion.ids)
+                },
+                secondaryButton: .cancel(Text("common.cancel"))
+            )
+        }
+        .refreshable {
+            if case let .ready(services) = environment.bootstrapState {
+                await viewModel.loadBooks(
+                    repository: services.libraryRepository,
+                    scope: selectedScope
+                )
+            }
+        }
+        .task(id: bootstrapTaskID) {
+            if case let .ready(services) = environment.bootstrapState {
+                await viewModel.loadBooks(
+                    repository: services.libraryRepository,
+                    scope: selectedScope
+                )
+            }
+        }
+        .onChange(of: viewModel.importPreview?.sourceURL.absoluteString) { previewID in
+            if previewID != nil {
+                activeRoute = .importBook
+            }
+        }
+        .onChange(of: activeRoute) { route in
+            handleActiveRouteChange(route)
+        }
+        .onChange(of: viewModel.allBooks) { _ in
+            normalizeFavoriteScopeIfNeeded()
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if viewModel.isSelecting && !isFavoritesScope {
+                selectionActionBar
+            }
+        }
     }
 
     @ViewBuilder
@@ -594,6 +591,7 @@ struct LibraryView: View {
                         book: book,
                         fileStore: services.fileStore,
                         repository: services.libraryRepository,
+                        onClose: closeReaderToShelf,
                         onStatusBarHiddenChange: { isHidden in
                             isReaderStatusBarHidden = isHidden
                         }
@@ -617,19 +615,26 @@ struct LibraryView: View {
                 activeReaderBook != nil
             },
             set: { isActive in
-                guard !isActive else {
+                guard !isActive, activeReaderBook != nil else {
                     return
                 }
                 if let guardUntil = readerNavigationGuardUntil,
                    Date() < guardUntil {
                     return
                 }
-                readerNavigationGuardUntil = nil
-                isReaderStatusBarHidden = false
-                activeReaderBook = nil
-                reloadBooksIfReady()
+                closeReaderToShelf()
             }
         )
+    }
+
+    private func closeReaderToShelf() {
+        // 按钮明确结束阅读，直接复位路由；不依赖外层 SwiftUI dismiss，也不受短时侧滑保护阻挡。
+        readerNavigationGuardUntil = nil
+        pendingReaderOpenID = UUID()
+        pendingReaderBook = nil
+        isReaderStatusBarHidden = false
+        activeReaderBook = nil
+        reloadBooksIfReady()
     }
 
     @ViewBuilder

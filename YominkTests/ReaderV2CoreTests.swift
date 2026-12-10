@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 
 final class ReaderV2CoreTests: XCTestCase {
     @MainActor
-    func testDrawerPagePushUsesFullWidthOuterNavigationAndResetsOnlyAfterCoveringRoot() async throws {
+    func testDrawerPagePushUsesSingleNavigationAndPreservesBarOnReturn() async throws {
         let widths: [CGFloat] = [375, 812]
         let sides: [CGFloat] = [-1, 1]
         for width in widths {
@@ -23,14 +23,11 @@ final class ReaderV2CoreTests: XCTestCase {
                 }
                 try await waitForImportUI {
                     let controllers = descendants(root).compactMap { $0 as? UINavigationController }
-                    return controllers.count == 2 && controllers.first?.isNavigationBarHidden == true
-                        && controllers.last?.isNavigationBarHidden == false
+                    return controllers.count == 1 && controllers.first?.isNavigationBarHidden == true
                 }
                 let navigations = descendants(root).compactMap { $0 as? UINavigationController }
                 let outer = try XCTUnwrap(navigations.first)
-                let shelf = try XCTUnwrap(navigations.last)
                 XCTAssertTrue(outer.isNavigationBarHidden)
-                XCTAssertFalse(shelf.isNavigationBarHidden, "书架导航栏应保留现有外观")
                 XCTAssertTrue(state.drawerIsOpen)
                 XCTAssertEqual(state.coveredCount, 0)
                 state.isActive = true
@@ -38,22 +35,36 @@ final class ReaderV2CoreTests: XCTestCase {
                 try await waitForImportUI {
                     outer.viewControllers.count == 2 && outer.transitionCoordinator == nil && state.coveredCount == 1
                 }
-                XCTAssertEqual(shelf.viewControllers.count, 1, "不能在横移的内层书架导航中推入页面")
+                XCTAssertEqual(descendants(root).compactMap { $0 as? UINavigationController }.count, 1,
+                               "书架与子页面必须共用同一条原生导航栏")
                 XCTAssertFalse(state.drawerIsOpen)
                 XCTAssertFalse(outer.isNavigationBarHidden)
-                XCTAssertFalse(outer.navigationBar.prefersLargeTitles, "外层导航不能改变原来的小标题风格")
+                XCTAssertLessThan(outer.navigationBar.bounds.height, CGFloat(80), "导航栏实际布局应保持小标题高度")
                 let page = try XCTUnwrap(outer.topViewController)
                 page.view.layoutIfNeeded()
                 let frame = page.view.convert(page.view.bounds, to: window)
                 XCTAssertEqual(frame.minX, window.bounds.minX, accuracy: 1)
                 XCTAssertEqual(frame.width, window.bounds.width, accuracy: 1, "目标页应覆盖完整窗口，不受侧栏偏移影响")
-                outer.popViewController(animated: true)
-                try await waitForImportUI {
-                    outer.viewControllers.count == 1 && outer.transitionCoordinator == nil && !state.isActive
+                let barFrame = outer.navigationBar.convert(outer.navigationBar.bounds, to: window)
+                let driver = ReaderAuxiliaryReturnTestDriver()
+                outer.delegate = driver
+                for cancel in [true, false] {
+                    driver.interaction = UIPercentDrivenInteractiveTransition()
+                    outer.popViewController(animated: true)
+                    try await waitForImportUI { outer.transitionCoordinator?.isInteractive == true }
+                    driver.interaction?.update(0.4)
+                    XCTAssertFalse(outer.isNavigationBarHidden, "返回过程中不能切换为隐藏的根导航栏")
+                    XCTAssertEqual(outer.navigationBar.convert(outer.navigationBar.bounds, to: window), barFrame,
+                                   "导航栏保持原位，由 UIKit 处理标题淡入淡出")
+                    if cancel { driver.interaction?.cancel() } else { driver.interaction?.finish() }
+                    try await waitForImportUI { outer.transitionCoordinator == nil }
+                    driver.interaction = nil
+                    XCTAssertEqual(outer.viewControllers.count, cancel ? 2 : 1)
+                    XCTAssertFalse(outer.isNavigationBarHidden)
                 }
+                outer.delegate = nil
                 XCTAssertFalse(state.drawerIsOpen, "返回书架不能重新弹出原侧栏")
-                XCTAssertTrue(outer.isNavigationBarHidden)
-                XCTAssertFalse(shelf.isNavigationBarHidden)
+                XCTAssertFalse(state.isActive)
             }
         }
     }
@@ -3105,6 +3116,57 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testReaderMoreActionsLeaveMenusOpenForPagePush() {
+        let menu = ReaderV2MenuView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        var opened: [String] = []
+        menu.onMoreBookDetail = { opened.append("详情") }
+        menu.onMoreContentSearch = { opened.append("搜索") }
+        menu.onMoreContentFilter = { opened.append("过滤") }
+        menu.onMorePageTouchAreas = { opened.append("翻页区域") }
+        menu.setMenuVisible(true, animated: false)
+        menu.setMoreMenuVisible(true, animated: false)
+        for button in [menu.moreBookDetailButton, menu.moreContentSearchButton, menu.moreContentFilterButton, menu.morePageTouchAreasButton] {
+            button.sendActions(for: .touchUpInside)
+            XCTAssertTrue(menu.isMenuVisible)
+            XCTAssertTrue(menu.isMoreMenuVisible, "入口不能提前关闭仍在屏幕上的更多菜单")
+        }
+        XCTAssertEqual(opened, ["详情", "搜索", "过滤", "翻页区域"])
+    }
+
+    @MainActor
+    func testReaderMenuCloseButtonEndsSwiftUIReaderRoute() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let state = LibraryDrawerNavigationTestState()
+        state.drawerIsOpen = false
+        let root = UIHostingController(rootView: ReaderCloseRouteTestPage(state: state, book: book,
+                                                                         fileStore: fixture.fileStore, repository: repository))
+        let window = makeTestWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        func descendants(_ controller: UIViewController) -> [UIViewController] {
+            [controller] + controller.children.flatMap { descendants($0) }
+        }
+        try await waitForImportUI { descendants(root).contains { $0 is UINavigationController } }
+        let navigation = try XCTUnwrap(descendants(root).compactMap { $0 as? UINavigationController }.first)
+        state.isActive = true
+        try await waitForImportUI {
+            navigation.viewControllers.count == 2 && navigation.transitionCoordinator == nil
+                && descendants(root).contains { $0 is ReaderV2ViewController }
+        }
+        let reader = try XCTUnwrap(descendants(root).compactMap { $0 as? ReaderV2ViewController }.first)
+        let menu = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? ReaderV2MenuView }.first)
+        menu.setMenuVisible(true, animated: false)
+        menu.closeButton.sendActions(for: .touchUpInside)
+        XCTAssertFalse(state.isActive, "返回书架按钮必须显式结束阅读路由")
+        try await waitForImportUI { navigation.viewControllers.count == 1 && navigation.transitionCoordinator == nil }
+        XCTAssertFalse(navigation.isNavigationBarHidden)
+    }
+
+    @MainActor
     func testReaderMenuReversesInFlightAnimationWithoutJumpingOrHiding() async throws {
         let controller = UIViewController()
         let window = makeTestWindow(frame: UIScreen.main.bounds)
@@ -3375,10 +3437,16 @@ final class ReaderV2CoreTests: XCTestCase {
             UIApplication.shared.isIdleTimerDisabled = originalIdleTimer
         }
         try await waitForImportUI { reader.viewIfLoaded?.window != nil && reader.prefersStatusBarHidden }
-        let auxiliary = ReaderFilterRulesViewController(bookID: book.id, repository: repository, rules: [], onRulesChanged: { _ in })
-        navigation.setNavigationBarHidden(false, animated: false)
-        navigation.pushViewController(auxiliary, animated: false)
-        try await waitForImportUI { navigation.topViewController === auxiliary && !reader.prefersStatusBarHidden }
+        let menu = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? ReaderV2MenuView }.first)
+        menu.setMenuVisible(true, animated: false)
+        menu.setMoreMenuVisible(true, animated: false)
+        menu.moreContentFilterButton.sendActions(for: .touchUpInside)
+        XCTAssertTrue(menu.isMenuVisible, "辅助页推入前不能先收回阅读菜单")
+        XCTAssertTrue(menu.isMoreMenuVisible, "更多面板也应该随阅读画面一起被覆盖")
+        try await waitForImportUI {
+            navigation.topViewController is ReaderFilterRulesViewController && navigation.transitionCoordinator == nil
+        }
+        let auxiliary = try XCTUnwrap(navigation.topViewController as? ReaderFilterRulesViewController)
         for cancel in [true, false] {
             hiddenChanges.removeAll()
             driver.interaction = UIPercentDrivenInteractiveTransition()
@@ -3386,6 +3454,8 @@ final class ReaderV2CoreTests: XCTestCase {
             try await waitForImportUI { navigation.transitionCoordinator?.isInteractive == true }
             driver.interaction?.update(0.35)
             try await Task.sleep(nanoseconds: 50_000_000)
+            XCTAssertTrue(menu.isMenuVisible, "返回中途应保留底层阅读菜单")
+            XCTAssertTrue(menu.isMoreMenuVisible)
             XCTAssertFalse(reader.prefersStatusBarHidden, "辅助页面仍在屏幕上时不能提前隐藏状态栏")
             XCTAssertFalse(hiddenChanges.contains(true))
             XCTAssertFalse(navigation.isNavigationBarHidden)
@@ -3394,6 +3464,8 @@ final class ReaderV2CoreTests: XCTestCase {
             driver.interaction = nil
             if cancel {
                 XCTAssertTrue(navigation.topViewController === auxiliary)
+                XCTAssertTrue(menu.isMenuVisible)
+                XCTAssertTrue(menu.isMoreMenuVisible)
                 XCTAssertFalse(reader.prefersStatusBarHidden)
                 XCTAssertFalse(hiddenChanges.contains(true), "取消侧滑不能出现隐藏再显示的闪烁")
                 XCTAssertFalse(navigation.isNavigationBarHidden)
@@ -3401,6 +3473,8 @@ final class ReaderV2CoreTests: XCTestCase {
                 try await waitForImportUI { reader.prefersStatusBarHidden && navigation.isNavigationBarHidden }
                 XCTAssertTrue(navigation.topViewController === reader)
                 XCTAssertEqual(hiddenChanges, [true])
+                XCTAssertFalse(menu.isMenuVisible, "只有返回完成后才自动收回菜单")
+                XCTAssertFalse(menu.isMoreMenuVisible)
             }
         }
     }
@@ -4187,20 +4261,16 @@ private struct LibraryDrawerNavigationTestPage: View {
     let offset: CGFloat
 
     var body: some View {
-        LibraryNavigationContainer(onRootCovered: {
+        LibraryNavigationContainer(isRootNavigationBarHidden: state.drawerIsOpen, onRootCovered: {
             state.coveredCount += 1
             state.drawerIsOpen = false
         }) {
             ZStack {
                 Color.gray
-                NavigationView {
-                    Color.white
-                        .navigationTitle("书架")
-                        .navigationBarHidden(false)
-                }
-                .navigationViewStyle(.stack)
-                .offset(x: state.drawerIsOpen ? offset : 0)
+                Color.white
+                    .offset(x: state.drawerIsOpen ? offset : 0)
             }
+            .navigationTitle("书架")
         } destinations: {
             NavigationLink(isActive: $state.isActive) {
                 Text("目标页")
@@ -4257,5 +4327,26 @@ private final class ReaderAuxiliaryReturnTestDriver: NSObject, UINavigationContr
             source.view.transform = .identity
             context.completeTransition(completed)
         })
+    }
+}
+
+private struct ReaderCloseRouteTestPage: View {
+    @ObservedObject var state: LibraryDrawerNavigationTestState
+    let book: Book
+    let fileStore: AppFileStore
+    let repository: any LibraryRepository
+
+    var body: some View {
+        LibraryNavigationContainer(isRootNavigationBarHidden: false, onRootCovered: {}) {
+            Text("书架").navigationTitle("书架")
+        } destinations: {
+            NavigationLink(isActive: $state.isActive) {
+                ReaderV2HostView(book: book, fileStore: fileStore, repository: repository, onClose: { state.isActive = false })
+                    .ignoresSafeArea()
+                    .navigationBarHidden(true)
+            } label: { EmptyView() }
+            .hidden()
+            .frame(width: 0, height: 0)
+        }
     }
 }

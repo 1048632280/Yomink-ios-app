@@ -2,22 +2,23 @@ import SwiftUI
 import UIKit
 
 struct ReaderV2HostView: UIViewControllerRepresentable {
-    @Environment(\.dismiss) private var dismiss
-
     var book: Book
     let fileStore: AppFileStore
     let repository: any LibraryRepository
+    let onClose: () -> Void
     let onStatusBarHiddenChange: (Bool) -> Void
 
     init(
         book: Book,
         fileStore: AppFileStore,
         repository: any LibraryRepository,
+        onClose: @escaping () -> Void,
         onStatusBarHiddenChange: @escaping (Bool) -> Void = { _ in }
     ) {
         self.book = book
         self.fileStore = fileStore
         self.repository = repository
+        self.onClose = onClose
         self.onStatusBarHiddenChange = onStatusBarHiddenChange
     }
 
@@ -27,9 +28,7 @@ struct ReaderV2HostView: UIViewControllerRepresentable {
             book: book,
             fileStore: fileStore,
             repository: repository,
-            onClose: {
-                dismiss()
-            },
+            onClose: onClose,
             onStatusBarHiddenChange: { isHidden in
                 onStatusBarHiddenChange(isHidden)
             }

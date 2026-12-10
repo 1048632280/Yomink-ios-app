@@ -974,22 +974,18 @@ final class ReaderV2MenuView: UIView {
     }
 
     @objc private func moreBookDetailTapped() {
-        setMoreMenuVisible(false, animated: true)
         onMoreBookDetail?()
     }
 
     @objc private func moreContentSearchTapped() {
-        setMoreMenuVisible(false, animated: true)
         onMoreContentSearch?()
     }
 
     @objc private func moreContentFilterTapped() {
-        setMoreMenuVisible(false, animated: true)
         onMoreContentFilter?()
     }
 
     @objc private func morePageTouchAreasTapped() {
-        setMoreMenuVisible(false, animated: true)
         onMorePageTouchAreas?()
     }
 
