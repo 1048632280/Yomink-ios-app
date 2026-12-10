@@ -5,6 +5,274 @@ import SwiftUI
 @testable import Yomink
 
 final class ReaderV2CoreTests: XCTestCase {
+    func testTextDecoderHonorsUTF16BOMAndRejectsMalformedDeclaredUnicode() throws {
+        let decoder = TXTTextDecoder()
+        let expected = "第一章\n正文😀"
+        // 固定 UTF-16 字节，包含换行和代理对，避免用被测平台编码器生成同源输入。
+        let littleEndian = Data([0xFF, 0xFE, 0x2C, 0x7B, 0x00, 0x4E, 0xE0, 0x7A, 0x0A, 0x00,
+                                 0x63, 0x6B, 0x87, 0x65, 0x3D, 0xD8, 0x00, 0xDE])
+        let bigEndian = Data([0xFE, 0xFF, 0x7B, 0x2C, 0x4E, 0x00, 0x7A, 0xE0, 0x00, 0x0A,
+                              0x6B, 0x63, 0x65, 0x87, 0xD8, 0x3D, 0xDE, 0x00])
+        XCTAssertEqual(try decoder.decode(littleEndian), .init(text: expected, encodingName: "utf-16le"))
+        XCTAssertEqual(try decoder.decode(bigEndian), .init(text: expected, encodingName: "utf-16be"))
+        XCTAssertEqual(try decoder.decode(Data([0xEF, 0xBB, 0xBF]) + Data(expected.utf8)).text, expected)
+        XCTAssertEqual(try decoder.decode(Data(expected.utf8)).encodingName, "utf-8")
+        let malformed: [[UInt8]] = [[0xFF, 0xFE, 0x00], [0xFE, 0xFF, 0xD8, 0x3D], [0xEF, 0xBB, 0xBF, 0xFF]]
+        for bytes in malformed {
+            XCTAssertThrowsError(try decoder.decode(Data(bytes)), "损坏的 BOM 编码不得按其他编码误读")
+        }
+    }
+
+    func testTextDecoderDistinguishesTraditionalBig5FromGB18030() throws {
+        let fixtures: [(String, String, String)] = [
+            ("gb18030", "第一章 山中的故事\n这是一本简体中文小说，讲述年轻人的冒险与成长。他离开家乡，经过城市、森林与河流，终于找到失散多年的朋友。\n第二章 新的旅程\n清晨阳光照在窗前，他决定继续出发，寻找属于自己的未来。",
+             "b5dad2bbd5c220c9bdd6d0b5c4b9cacac20ad5e2cac7d2bbb1bebcf2cce5d6d0cec4d0a1cbb5a3acbdb2caf6c4eac7e1c8cbb5c4c3b0cfd5d3ebb3c9b3a4a1a3cbfbc0ebbfaabcd2cfe7a3acbeadb9fdb3c7cad0a1a2c9adc1d6d3ebbad3c1f7a3acd6d5d3dad5d2b5bdcaa7c9a2b6e0c4eab5c4c5f3d3d1a1a30ab5dab6fed5c220d0c2b5c4c2c3b3cc0ac7e5b3bfd1f4b9e2d5d5d4dab4b0c7b0a3accbfbbef6b6a8bcccd0f8b3f6b7a2a3acd1b0d5d2caf4d3dad7d4bcbab5c4ceb4c0b4a1a3"),
+            ("big5", "第一章 山中的故事\n這是一本繁體中文小說，講述年輕人的冒險與成長。他離開家鄉，經過城市、森林與河流，終於找到失散多年的朋友。\n第二章 新的旅程\n清晨陽光照在窗前，他決定繼續出發，尋找屬於自己的未來。",
+             "b2c4a440b3b920a473a4a4aabaac47a8c60ab36fac4fa440a5bbc163c5e9a4a4a4e5a470bba1a141c1bfad7aa67ebbb4a448aabaab5fc049bb50a6a8aaf8a143a54cc2f7b67dae61b66da141b867b94cabb0a5aba142b4cbaa4cbb50aa65ac79a141b2d7a9f3a7e4a8eca5a2b4b2a668a67eaabaaa42a4cda1430ab2c4a447b3b920b773aabaaec8b57b0ab24db1e1b6a7a5fab7d3a662b5a1ab65a141a54ca84da977c47ec4f2a558b56fa141b44da7e4c4dda9f3a6dba476aabaa5bca8d3a143")
+        ]
+        for (encoding, expected, hex) in fixtures {
+            var bytes: [UInt8] = []
+            var index = hex.startIndex
+            while index < hex.endIndex {
+                let end = hex.index(index, offsetBy: 2)
+                bytes.append(try XCTUnwrap(UInt8(hex[index..<end], radix: 16)))
+                index = end
+            }
+            let decoded = try TXTTextDecoder().decode(Data(bytes))
+            XCTAssertEqual(decoded.text, expected, "重叠字节范围不能只按编码列表顺序选取")
+            XCTAssertTrue(decoded.encodingName.hasPrefix(encoding))
+        }
+    }
+
+    @MainActor
+    func testConfirmationWaitsForAlertAndPreservesUnderlyingModal() async throws {
+        for hasModal in [false, true] {
+            let (delegate, source) = try makeLocalImportDelegate()
+            let window = try XCTUnwrap(delegate.window)
+            let root = try XCTUnwrap(window.rootViewController)
+            defer { root.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
+            let presenter: UIViewController
+            if hasModal {
+                let modal = UIViewController()
+                modal.modalPresentationStyle = .fullScreen
+                root.present(modal, animated: false)
+                presenter = modal
+            } else { presenter = root }
+            delegate.application(UIApplication.shared, open: source)
+            try await waitForImportUI { presenter.presentedViewController is UIAlertController }
+            let alert = try XCTUnwrap(presenter.presentedViewController as? UIAlertController)
+            // 直接执行按钮共用的动作入口，再控制 UIKit 离场时机；覆盖 handler 早于离场的顺序。
+            delegate.confirmLocalTextImport()
+            try await Task.sleep(nanoseconds: 150_000_000)
+            XCTAssertTrue(presenter.presentedViewController === alert)
+            alert.dismiss(animated: true)
+            try await waitForImportUI {
+                presenter.presentedViewController != nil && !(presenter.presentedViewController is UIAlertController)
+                    && presenter.presentedViewController?.isBeingPresented == false
+            }
+            let page = try XCTUnwrap(presenter.presentedViewController)
+            delegate.requestDiscardLocalTextImport()
+            try await waitForImportUI { page.presentedViewController is UIAlertController }
+            let discard = try XCTUnwrap(page.presentedViewController as? UIAlertController)
+            XCTAssertTrue(presenter.presentedViewController === page, "询问放弃不能先关闭导入页")
+            delegate.continueLocalTextImport()
+            discard.dismiss(animated: false)
+            XCTAssertTrue(presenter.presentedViewController === page, "继续导入必须保留原页")
+            delegate.requestDiscardLocalTextImport()
+            try await waitForImportUI { page.presentedViewController is UIAlertController }
+            let secondDiscard = try XCTUnwrap(page.presentedViewController)
+            delegate.closeLocalTextImport()
+            secondDiscard.dismiss(animated: false)
+            try await waitForImportUI { presenter.presentedViewController == nil }
+            if hasModal { XCTAssertTrue(root.presentedViewController === presenter, "不能误关原有模态页面") }
+        }
+    }
+
+    @MainActor
+    func testConsecutiveSharesWaitUntilCurrentImportPageCloses() async throws {
+        let (delegate, source) = try makeLocalImportDelegate()
+        let second = source.deletingLastPathComponent().appendingPathComponent("第二本.txt")
+        try Data("第二本正文".utf8).write(to: second)
+        let window = try XCTUnwrap(delegate.window)
+        let root = try XCTUnwrap(window.rootViewController)
+        defer { root.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
+        delegate.application(UIApplication.shared, open: source)
+        delegate.application(UIApplication.shared, open: second)
+        try await waitForImportUI { root.presentedViewController is UIAlertController }
+        let firstAlert = try XCTUnwrap(root.presentedViewController as? UIAlertController)
+        XCTAssertTrue(firstAlert.message?.contains(source.lastPathComponent) == true)
+        firstAlert.dismiss(animated: false)
+        // 另一种系统顺序：确认窗已经离场，动作入口仍必须打开导入页。
+        delegate.confirmLocalTextImport()
+        try await waitForImportUI {
+            root.presentedViewController != nil && !(root.presentedViewController is UIAlertController)
+                && root.presentedViewController?.isBeingPresented == false
+        }
+        let page = try XCTUnwrap(root.presentedViewController)
+        XCTAssertNil(page.presentedViewController, "第二本不能覆盖正在编辑的第一本")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: second.path))
+        delegate.closeLocalTextImport()
+        try await waitForImportUI { root.presentedViewController is UIAlertController }
+        let secondAlert = try XCTUnwrap(root.presentedViewController as? UIAlertController)
+        XCTAssertTrue(secondAlert.message?.contains(second.lastPathComponent) == true)
+        delegate.cancelLocalTextImport()
+        secondAlert.dismiss(animated: false)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: second.path), "取消不得删除外部原件")
+    }
+
+    @MainActor
+    func testNextShareWaitsForExistingBookNavigationToBeAccepted() async throws {
+        let (delegate, source) = try makeLocalImportDelegate()
+        let second = source.deletingLastPathComponent().appendingPathComponent("下一本.txt")
+        try Data("下一本正文".utf8).write(to: second)
+        let window = try XCTUnwrap(delegate.window)
+        let root = UIViewController()
+        window.rootViewController = root
+        defer { root.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
+        var selection: LocalTextBookSelection?
+        let observer = NotificationCenter.default.addObserver(forName: .localTextBookSelected, object: nil, queue: .main) {
+            selection = $0.object as? LocalTextBookSelection
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        delegate.application(UIApplication.shared, open: source)
+        delegate.application(UIApplication.shared, open: second)
+        try await waitForImportUI { root.presentedViewController is UIAlertController }
+        let alert = try XCTUnwrap(root.presentedViewController)
+        alert.dismiss(animated: false)
+        delegate.confirmLocalTextImport()
+        try await waitForImportUI {
+            root.presentedViewController != nil && !(root.presentedViewController is UIAlertController)
+                && root.presentedViewController?.isBeingPresented == false
+        }
+        let book = makeBookFixture().book
+        delegate.closeLocalTextImport(opening: book)
+        try await waitForImportUI { selection != nil }
+        XCTAssertNil(root.presentedViewController)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertNil(root.presentedViewController, "书架尚未接纳阅读导航时不能抢先展示下一份分享")
+        let request = try XCTUnwrap(selection)
+        XCTAssertEqual(request.book.id, book.id)
+        request.onOpened()
+        try await waitForImportUI { root.presentedViewController is UIAlertController }
+        let next = try XCTUnwrap(root.presentedViewController as? UIAlertController)
+        XCTAssertTrue(next.message?.contains(second.lastPathComponent) == true)
+        delegate.cancelLocalTextImport()
+        next.dismiss(animated: false)
+    }
+
+    @MainActor
+    func testLocalImportClosePopsToWeakTargetWithoutRestoringStackSnapshot() async throws {
+        let (delegate, source) = try makeLocalImportDelegate()
+        let window = try XCTUnwrap(delegate.window)
+        let target = UIViewController()
+        let navigation = UINavigationController(rootViewController: target)
+        window.rootViewController = navigation
+        defer { navigation.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
+        delegate.application(UIApplication.shared, open: source)
+        try await waitForImportUI { navigation.presentedViewController is UIAlertController }
+        let alert = try XCTUnwrap(navigation.presentedViewController)
+        alert.dismiss(animated: false)
+        delegate.confirmLocalTextImport()
+        try await waitForImportUI { navigation.viewControllers.count == 2 && navigation.transitionCoordinator == nil }
+        navigation.pushViewController(UIViewController(), animated: false)
+        delegate.closeLocalTextImport()
+        try await waitForImportUI { navigation.viewControllers.count == 1 }
+        XCTAssertTrue(navigation.topViewController === target)
+    }
+
+    @MainActor
+    func testImportWaitsForBootstrapBeforeConsumingInbox() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository,
+                                   importService: ImportService(fileStore: fixture.fileStore, libraryRepository: repository))
+        for state in [AppEnvironment.BootstrapState.bootstrapping, .failed("启动失败")] {
+            let source = try makeDeliveredInboxFile(name: "等待启动.txt", contents: Data("第一章\n正文".utf8))
+            let environment = AppEnvironment(bootstrapState: state, makeServices: { services })
+            let root = UIHostingController(rootView: NavigationView {
+                LocalTextImportPage(sourceURL: source, onImported: {}, onOpenExistingBook: { _ in }, onCancel: {}, onClose: {})
+                    .environmentObject(environment)
+            }.navigationViewStyle(.stack))
+            let window = makeTestWindow(frame: UIScreen.main.bounds)
+            window.rootViewController = root
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil }
+            try await Task.sleep(nanoseconds: 200_000_000)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: source.path), "启动尚未就绪不能读取并删除来源")
+            environment.retryBootstrap()
+            try await waitForImportUI { !FileManager.default.fileExists(atPath: source.path) }
+        }
+    }
+
+    @MainActor
+    func testFailedImportExitCleansOnlyDeliveredInboxFile() async throws {
+        let (delegate, _) = try makeLocalImportDelegate()
+        let source = try makeDeliveredInboxFile(name: "空白.txt", contents: Data(" \n".utf8))
+        let neighbor = try makeDeliveredInboxFile(name: "保留.txt", contents: Data("另一份交付".utf8))
+        let window = try XCTUnwrap(delegate.window)
+        let root = try XCTUnwrap(window.rootViewController)
+        defer { root.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
+        delegate.application(UIApplication.shared, open: source)
+        try await waitForImportUI { root.presentedViewController is UIAlertController }
+        let alert = try XCTUnwrap(root.presentedViewController)
+        alert.dismiss(animated: false)
+        delegate.confirmLocalTextImport()
+        try await waitForImportUI {
+            root.presentedViewController != nil && !(root.presentedViewController is UIAlertController)
+                && root.presentedViewController?.isBeingPresented == false
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+        delegate.closeLocalTextImport()
+        try await waitForImportUI { root.presentedViewController == nil && !FileManager.default.fileExists(atPath: source.path) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: neighbor.path))
+    }
+
+    @MainActor
+    func testUnsupportedSharedFileIsReportedAndInboxCopyRemoved() async throws {
+        let (delegate, _) = try makeLocalImportDelegate()
+        let source = try makeDeliveredInboxFile(name: "不支持.md", contents: Data("正文".utf8))
+        let window = try XCTUnwrap(delegate.window)
+        let root = try XCTUnwrap(window.rootViewController)
+        defer { root.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
+        delegate.application(UIApplication.shared, open: source)
+        try await waitForImportUI { root.presentedViewController is UIAlertController }
+        let alert = try XCTUnwrap(root.presentedViewController as? UIAlertController)
+        XCTAssertEqual(alert.message, NSLocalizedString("import.error.unsupportedFileType", comment: ""))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+    }
+
+    @MainActor
+    private func makeLocalImportDelegate() throws -> (AppDelegate, URL) {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository,
+                                   importService: ImportService(fileStore: fixture.fileStore, libraryRepository: repository))
+        let environment = AppEnvironment(bootstrapState: .ready(services), makeServices: { services })
+        let delegate = AppDelegate(environment: environment)
+        XCTAssertTrue(delegate.application(UIApplication.shared, didFinishLaunchingWithOptions: nil))
+        return (delegate, fixture.fileStore.contentURL(for: fixture.book.id))
+    }
+
+    private func makeDeliveredInboxFile(name: String, contents: Data) throws -> URL {
+        let inbox = try XCTUnwrap(FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first)
+            .appendingPathComponent("Inbox", isDirectory: true)
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        let url = inbox.appendingPathComponent("test-\(UUID().uuidString)-\(name)")
+        try contents.write(to: url)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+
+    @MainActor
+    private func waitForImportUI(_ condition: () -> Bool) async throws {
+        for _ in 0..<500 {
+            if condition() { return }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTFail("导入界面未在预期时间内完成转场")
+        throw NSError(domain: "ImportUITest", code: 1)
+    }
+
     func testLocalTextDocumentLoadsInboxThenImportsWithoutSource() async throws {
         let fixture = try makeFileBackedBookFixture()
         let inbox = fixture.fileStore.contentURL(for: fixture.book.id).deletingLastPathComponent()
@@ -13,11 +281,13 @@ final class ReaderV2CoreTests: XCTestCase {
         let source = inbox.appendingPathComponent("书名 空格 #1.TXT")
         let content = "第一章 开始\n正文内容。\n第二章 继续\n后续内容。"
         try Data(content.utf8).write(to: source)
-        let document = try await Task.detached { try LocalTextDocument.read(from: source, inboxDirectory: inbox) }.value
+        let document = try await Task.detached { try LocalTextDocument.read(from: source) }.value
         XCTAssertEqual(document.preview.fileName, source.lastPathComponent)
         XCTAssertEqual(document.preview.title, "书名 空格 #1")
         XCTAssertEqual(document.decodedText.text, content)
         XCTAssertFalse(document.chapters.isEmpty, "Inbox 清理前必须已完成分章")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path), "后台读取不能抢先删除未被界面接纳的来源")
+        LocalTextDocument.removeInboxCopy(source, inboxDirectory: inbox)
         XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
@@ -44,11 +314,11 @@ final class ReaderV2CoreTests: XCTestCase {
         try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
         let empty = inbox.appendingPathComponent("空白.txt")
         try Data(" \n\t".utf8).write(to: empty)
-        XCTAssertThrowsError(try LocalTextDocument.read(from: empty, inboxDirectory: inbox))
+        XCTAssertThrowsError(try LocalTextDocument.read(from: empty))
         XCTAssertTrue(FileManager.default.fileExists(atPath: empty.path))
         let invalid = inbox.appendingPathComponent("编码错误.txt")
         try Data([0xEF, 0xBB, 0xBF, 0xFF]).write(to: invalid)
-        XCTAssertThrowsError(try LocalTextDocument.read(from: invalid, inboxDirectory: inbox))
+        XCTAssertThrowsError(try LocalTextDocument.read(from: invalid))
         XCTAssertTrue(FileManager.default.fileExists(atPath: invalid.path))
         let external = root.appendingPathComponent("外部.txt")
         let content = Data("正文".utf8)
@@ -115,7 +385,7 @@ final class ReaderV2CoreTests: XCTestCase {
         let source = fixture.fileStore.contentURL(for: fixture.book.id)
         func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { descendants($0) } }
         let root = UIHostingController(rootView: NavigationView {
-            LocalTextImportPage(sourceURL: source, onImported: {}, onOpenExistingBook: { _ in }, onCancel: {})
+            LocalTextImportPage(sourceURL: source, onImported: {}, onOpenExistingBook: { _ in }, onCancel: {}, onClose: {})
                 .environmentObject(AppEnvironment(bootstrapState: .ready(services), makeServices: { services }))
         }.navigationViewStyle(.stack))
         let window = makeTestWindow(frame: UIScreen.main.bounds)

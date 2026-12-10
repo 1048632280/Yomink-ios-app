@@ -337,7 +337,7 @@
 "import.batch.result.moreFailures" = "还有 %d 个失败文件未显示。";
 "import.error.title" = "导入失败";
 "import.error.unsupportedFileType" = "请选择 TXT 文本文件。";
-"import.error.unsupportedEncoding" = "暂不支持这个文件的编码。请使用 UTF-8、GBK 或 GB2312 TXT。";
+"import.error.unsupportedEncoding" = "暂不支持这个文件的编码。请使用 UTF-8、带 BOM 的 UTF-16、GB18030（含 GBK / GB2312）或 Big5 TXT。";
 "import.error.cannotReadFile" = "无法读取或复制这个文件。";
 "import.error.cannotWriteUTF8Content" = "无法写入 UTF-8 正文文件。";
 "import.error.emptyContent" = "文件内容为空，无法导入。";

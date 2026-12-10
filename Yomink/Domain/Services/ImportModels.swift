@@ -26,19 +26,22 @@ struct LocalTextDocument: Sendable {
     }
 
     /// 系统已按副本方式交付；这里只读本地文件，不申请外部作用域或主动下载。
-    static func read(from url: URL, inboxDirectory: URL? = nil) throws -> LocalTextDocument {
+    static func read(from url: URL) throws -> LocalTextDocument {
         guard url.isFileURL, url.pathExtension.lowercased() == "txt" else {
             throw ImportService.ImportError.unsupportedFileType
         }
+        try Task.checkCancellation()
         let data = try Data(contentsOf: url)
+        try Task.checkCancellation()
         let decoded = try TXTTextDecoder().decode(data)
         guard decoded.text.unicodeScalars.contains(where: { !CharacterSet.whitespacesAndNewlines.contains($0) }) else {
             throw ImportService.ImportError.emptyContent
         }
         // 参考实现先在导入页完成解码和分章，确认入库时直接使用已准备好的正文与目录。
+        try Task.checkCancellation()
         let chapters = ChapterIndexer().indexChapters(for: decoded.text)
         let document = LocalTextDocument(sourceURL: url, decodedText: decoded, chapters: chapters)
-        removeInboxCopy(url, inboxDirectory: inboxDirectory)
+        try Task.checkCancellation()
         return document
     }
 

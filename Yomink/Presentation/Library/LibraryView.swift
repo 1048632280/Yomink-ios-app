@@ -62,10 +62,17 @@ struct LibraryView: View {
             Text(viewModel.importErrorMessage ?? "")
         }
         .onReceive(NotificationCenter.default.publisher(for: .localTextBookImported)) { _ in
-            reloadBooksIfReady()
+            if selectedScope == .ungrouped {
+                reloadBooksIfReady()
+            } else {
+                // 分组变化会触发已有加载任务，新导入书籍固定存放于未分组。
+                selectedScope = .ungrouped
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .localTextBookSelected)) { notification in
-            if let book = notification.object as? Book { openBookAfterRouteDismissal(book) }
+            if let selection = notification.object as? LocalTextBookSelection {
+                openBookAfterRouteDismissal(selection.book, onOpened: selection.onOpened)
+            }
         }
     }
 
@@ -1142,12 +1149,14 @@ struct LibraryView: View {
         closeDrawer()
     }
 
-    private func openBookAfterRouteDismissal(_ book: Book) {
+    private func openBookAfterRouteDismissal(_ book: Book, onOpened: (() -> Void)? = nil) {
         pendingReaderBook = book
         let openID = UUID()
         pendingReaderOpenID = openID
         activeRoute = nil
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.routeReaderOpenDelay) {
+            // 即使被更新的阅读请求取代，也要释放这次外部交付的占用。
+            defer { onOpened?() }
             guard pendingReaderOpenID == openID,
                   let bookToOpen = pendingReaderBook,
                   bookToOpen.id == book.id

@@ -9,6 +9,7 @@ struct LocalTextImportPage: View {
     let onImported: () -> Void
     let onOpenExistingBook: (Book) -> Void
     let onCancel: () -> Void
+    let onClose: () -> Void
     @State private var document: LocalTextDocument?
     @State private var errorMessage: String?
 
@@ -31,30 +32,41 @@ struct LocalTextImportPage: View {
                 }
                 .navigationTitle(String(format: NSLocalizedString("import.edit.title", comment: ""), sourceURL.lastPathComponent))
                 .navigationBarTitleDisplayMode(.inline)
+                .navigationBarBackButtonHidden(true)
                 .toolbar {
-                    ToolbarItem(placement: .navigationBarLeading) { BackTextButton(action: onCancel) }
+                    ToolbarItem(placement: .navigationBarLeading) { BackTextButton(action: onClose) }
                 }
             }
         }
-        .task {
-            guard document == nil, errorMessage == nil else { return }
+        .task(id: canLoadDocument) {
+            guard canLoadDocument, document == nil, errorMessage == nil else { return }
             do {
-                let loaded = try await Task.detached(priority: .userInitiated) {
+                let reading = Task.detached(priority: .userInitiated) {
                     try LocalTextDocument.read(from: sourceURL)
-                }.value
+                }
+                let loaded = try await withTaskCancellationHandler(operation: {
+                    try await reading.value
+                }, onCancel: { reading.cancel() })
                 try Task.checkCancellation()
+                guard canLoadDocument else { return }
                 document = loaded
+                // 仅在就绪页面接纳结果后清理副本，取消或启动失败不消费来源。
+                LocalTextDocument.removeInboxCopy(sourceURL)
             } catch is CancellationError {
             } catch {
+                guard !Task.isCancelled else { return }
                 errorMessage = String(format: NSLocalizedString("import.local.readError", comment: ""), error.localizedDescription)
             }
         }
     }
+
+    private var canLoadDocument: Bool {
+        if case .ready = environment.bootstrapState { return true }
+        return false
+    }
 }
 
 struct ImportBookEditPage: View {
-    @Environment(\.dismiss) private var dismiss
-
     let preview: ImportBookPreview
     let localDocument: LocalTextDocument?
     let importService: ImportService
@@ -135,7 +147,6 @@ struct ImportBookEditPage: View {
                 },
                 secondaryButton: .cancel(Text("import.duplicate.cancel")) {
                     isImporting = false
-                    cancel()
                 }
             )
         }
@@ -295,7 +306,6 @@ struct ImportBookEditPage: View {
     private func cancel() {
         cancelImportTask()
         onCancel()
-        dismiss()
     }
 
     private func cancelImportTask() {
