@@ -6,13 +6,49 @@ struct ImportBookMetadata: Equatable, Sendable {
     var intro: String?
 }
 
-struct ImportBookPreview: Identifiable, Equatable, Sendable {
-    var id: URL { sourceURL }
+struct ImportBookPreview: Equatable, Sendable {
     var sourceURL: URL
     var fileName: String
     var title: String
     var author: String?
     var intro: String?
+}
+
+/// 外部交付的 TXT 读取后保留内存内容，编辑与入库不再依赖分享文件的寿命。
+struct LocalTextDocument: Sendable {
+    let sourceURL: URL
+    let decodedText: TXTTextDecoder.DecodedText
+
+    var preview: ImportBookPreview {
+        ImportBookPreview(sourceURL: sourceURL, fileName: sourceURL.lastPathComponent,
+                          title: sourceURL.deletingPathExtension().lastPathComponent, author: nil, intro: nil)
+    }
+
+    /// 系统已按副本方式交付；这里只读本地文件，不申请外部作用域或主动下载。
+    static func read(from url: URL, inboxDirectory: URL? = nil) throws -> LocalTextDocument {
+        guard url.isFileURL, url.pathExtension.lowercased() == "txt" else {
+            throw ImportService.ImportError.unsupportedFileType
+        }
+        let data = try Data(contentsOf: url)
+        let decoded = try TXTTextDecoder().decode(data)
+        guard decoded.text.unicodeScalars.contains(where: { !CharacterSet.whitespacesAndNewlines.contains($0) }) else {
+            throw ImportService.ImportError.emptyContent
+        }
+        let document = LocalTextDocument(sourceURL: url, decodedText: decoded)
+        removeInboxCopy(url, inboxDirectory: inboxDirectory)
+        return document
+    }
+
+    static func removeInboxCopy(_ url: URL, inboxDirectory: URL? = nil) {
+        guard url.isFileURL,
+              let inbox = inboxDirectory ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
+                .appendingPathComponent("Inbox", isDirectory: true),
+              let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey]),
+              values.isSymbolicLink != true, values.isRegularFile == true else { return }
+        let parent = url.standardizedFileURL.resolvingSymlinksInPath().deletingLastPathComponent()
+        guard parent == inbox.standardizedFileURL.resolvingSymlinksInPath() else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
 }
 
 enum ImportBatchProgressPhase: Equatable, Sendable {

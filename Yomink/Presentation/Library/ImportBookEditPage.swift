@@ -2,10 +2,59 @@ import Foundation
 import SwiftUI
 import UIKit
 
+/// AppDelegate 在系统确认窗之后打开此页，先异步读取，再展示现有元信息表单。
+struct LocalTextImportPage: View {
+    let sourceURL: URL
+    let services: AppServices
+    let onImported: () -> Void
+    let onOpenExistingBook: (Book) -> Void
+    let onCancel: () -> Void
+    @State private var document: LocalTextDocument?
+    @State private var errorMessage: String?
+
+    var body: some View {
+        Group {
+            if let document {
+                ImportBookEditPage(preview: document.preview, importService: services.importService,
+                                   repository: services.libraryRepository, localDocument: document,
+                                   onImported: onImported, onOpenExistingBook: onOpenExistingBook, onCancel: onCancel)
+            } else {
+                ZStack {
+                    LibraryPageStyle.background.ignoresSafeArea()
+                    if let errorMessage {
+                        Text(errorMessage).foregroundColor(.secondary).padding(24)
+                    } else {
+                        ProgressView("import.local.loading")
+                    }
+                }
+                .navigationTitle(String(format: NSLocalizedString("import.edit.title", comment: ""), sourceURL.lastPathComponent))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarLeading) { BackTextButton(action: onCancel) }
+                }
+            }
+        }
+        .task {
+            guard document == nil, errorMessage == nil else { return }
+            do {
+                let loaded = try await Task.detached(priority: .userInitiated) {
+                    try LocalTextDocument.read(from: sourceURL)
+                }.value
+                try Task.checkCancellation()
+                document = loaded
+            } catch is CancellationError {
+            } catch {
+                errorMessage = String(format: NSLocalizedString("import.local.readError", comment: ""), error.localizedDescription)
+            }
+        }
+    }
+}
+
 struct ImportBookEditPage: View {
     @Environment(\.dismiss) private var dismiss
 
     let preview: ImportBookPreview
+    let localDocument: LocalTextDocument?
     let importService: ImportService
     let repository: any LibraryRepository
     let targetGroupID: UUID?
@@ -27,11 +76,13 @@ struct ImportBookEditPage: View {
         importService: ImportService,
         repository: any LibraryRepository,
         targetGroupID: UUID? = nil,
+        localDocument: LocalTextDocument? = nil,
         onImported: @escaping () -> Void,
         onOpenExistingBook: @escaping (Book) -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.preview = preview
+        self.localDocument = localDocument
         self.importService = importService
         self.repository = repository
         self.targetGroupID = targetGroupID
@@ -208,12 +259,18 @@ struct ImportBookEditPage: View {
         )
         importTask = Task {
             do {
-                switch try await importService.importBookCheckingDuplicate(
-                    from: preview.sourceURL,
-                    metadata: metadata,
-                    targetGroupID: targetGroupID,
-                    tagIDs: tagIDsToApply
-                ) {
+                let result: ImportService.ImportResult
+                if let localDocument {
+                    result = try await importService.importLocalTextCheckingDuplicate(
+                        localDocument, metadata: metadata, tagIDs: tagIDsToApply
+                    )
+                } else {
+                    result = try await importService.importBookCheckingDuplicate(
+                        from: preview.sourceURL, metadata: metadata,
+                        targetGroupID: targetGroupID, tagIDs: tagIDsToApply
+                    )
+                }
+                switch result {
                 case let .duplicate(existingBook):
                     try Task.checkCancellation()
                     isImporting = false

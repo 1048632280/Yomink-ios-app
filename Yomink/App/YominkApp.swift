@@ -1,9 +1,15 @@
+import Combine
 import SwiftUI
 import UIKit
 
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
+    var window: UIWindow?
     let environment: AppEnvironment
+    private var bootstrapObservation: AnyCancellable?
+    private var pendingDocuments: [URL] = []
+    private var isPresentingImport = false
+    private var presentationWork: DispatchWorkItem?
 
     override init() {
         _ = HostingControllerHomeIndicatorBridge.install
@@ -11,71 +17,128 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         super.init()
     }
 
+    init(environment: AppEnvironment) {
+        _ = HostingControllerHomeIndicatorBridge.install
+        self.environment = environment
+        super.init()
+    }
+
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = YominkHostingController(rootView: LibraryView().environmentObject(environment))
+        self.window = window
+        window.makeKeyAndVisible()
+        bootstrapObservation = environment.$bootstrapState.receive(on: RunLoop.main).sink { [weak self] _ in
+            self?.scheduleDocumentPresentation()
+        }
         return true
     }
 
     func application(
         _ application: UIApplication,
-        configurationForConnecting connectingSceneSession: UISceneSession,
-        options: UIScene.ConnectionOptions
-    ) -> UISceneConfiguration {
-        let configuration = UISceneConfiguration(name: "Default Configuration", sessionRole: connectingSceneSession.role)
-        configuration.delegateClass = SceneDelegate.self
-        return configuration
+        open url: URL,
+        options: [UIApplication.OpenURLOptionsKey: Any] = [:]
+    ) -> Bool {
+        guard url.isFileURL, url.pathExtension.lowercased() == "txt" else { return false }
+        pendingDocuments.append(url)
+        // 与参考实现一致，系统回调返回后延迟呈现，避免冷启动窗口尚未就绪。
+        scheduleDocumentPresentation()
+        return true
+    }
+
+    func applicationDidBecomeActive(_ application: UIApplication) {
+        scheduleDocumentPresentation()
+    }
+
+    private func scheduleDocumentPresentation() {
+        guard !pendingDocuments.isEmpty, !isPresentingImport else { return }
+        presentationWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.presentNextDocument() }
+        presentationWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
+    private func presentNextDocument() {
+        guard !pendingDocuments.isEmpty, !isPresentingImport,
+              UIApplication.shared.applicationState == .active,
+              let root = window?.rootViewController, root.viewIfLoaded?.window != nil else { return }
+        let services: AppServices
+        switch environment.bootstrapState {
+        case .bootstrapping: return
+        case let .ready(readyServices): services = readyServices
+        case let .failed(message):
+            pendingDocuments.removeAll()
+            let alert = UIAlertController(title: NSLocalizedString("import.error.title", comment: ""), message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: NSLocalizedString("common.ok", comment: ""), style: .cancel))
+            topController(root).present(alert, animated: true)
+            return
+        }
+        let presenter = topController(root)
+        guard !(presenter is UIAlertController), !presenter.isBeingDismissed, !presenter.isBeingPresented,
+              presenter.transitionCoordinator == nil else {
+            scheduleDocumentPresentation()
+            return
+        }
+        let sourceURL = pendingDocuments.removeFirst()
+        isPresentingImport = true
+        let message = String(format: NSLocalizedString("import.local.confirm.message", comment: ""), sourceURL.lastPathComponent)
+        let alert = UIAlertController(title: NSLocalizedString("import.local.confirm.title", comment: ""), message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: NSLocalizedString("common.cancel", comment: ""), style: .cancel) { [weak self] _ in
+            // 取消只清理属于本 App Inbox 的系统副本，不触及分享方的原件。
+            LocalTextDocument.removeInboxCopy(sourceURL)
+            self?.finishDocument()
+        })
+        alert.addAction(UIAlertAction(title: NSLocalizedString("common.confirm", comment: ""), style: .default) { [weak self, weak presenter] _ in
+            guard let self, let presenter else { return }
+            // 使用 UIKit 完成确认窗的关闭，再打开导入页，不经过书架的 SwiftUI 跳转状态。
+            presenter.dismiss(animated: true) {
+                self.presentImportPage(sourceURL: sourceURL, services: services, presenter: presenter)
+            }
+        })
+        presenter.present(alert, animated: true)
+    }
+
+    private func presentImportPage(sourceURL: URL, services: AppServices, presenter: UIViewController) {
+        let page = LocalTextImportPage(
+            sourceURL: sourceURL, services: services,
+            onImported: { [weak self, weak presenter] in
+                NotificationCenter.default.post(name: .localTextBookImported, object: nil)
+                presenter?.dismiss(animated: true) { self?.finishDocument() }
+            },
+            onOpenExistingBook: { [weak self, weak presenter] book in
+                presenter?.dismiss(animated: true) {
+                    NotificationCenter.default.post(name: .localTextBookSelected, object: book)
+                    self?.finishDocument()
+                }
+            },
+            onCancel: { [weak self, weak presenter] in
+                presenter?.dismiss(animated: true) { self?.finishDocument() }
+            }
+        )
+        let controller = UIHostingController(rootView: NavigationView { page }.navigationViewStyle(.stack))
+        controller.modalPresentationStyle = .fullScreen
+        presenter.present(controller, animated: true)
+    }
+
+    private func finishDocument() {
+        isPresentingImport = false
+        scheduleDocumentPresentation()
+    }
+
+    private func topController(_ controller: UIViewController) -> UIViewController {
+        if let presented = controller.presentedViewController { return topController(presented) }
+        if let navigation = controller as? UINavigationController, let visible = navigation.visibleViewController { return topController(visible) }
+        if let tabs = controller as? UITabBarController, let selected = tabs.selectedViewController { return topController(selected) }
+        return controller
     }
 }
 
-/// 窗口与分享上下文归同一 Scene 所有，分别接收冷启动和已运行时的系统交付。
-@MainActor
-final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
-    var window: UIWindow?
-    let externalOpenURLRelay = ExternalOpenURLRelay()
-
-    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
-        guard let windowScene = scene as? UIWindowScene,
-              let appDelegate = UIApplication.shared.delegate as? AppDelegate else { return }
-
-        let window = UIWindow(windowScene: windowScene)
-        window.rootViewController = YominkHostingController(rootView:
-            LibraryView(externalOpenURLRelay: externalOpenURLRelay).environmentObject(appDelegate.environment)
-        )
-        self.window = window
-        window.makeKeyAndVisible()
-        externalOpenURLRelay.setSceneActive(windowScene.activationState == .foregroundActive)
-        // 冷启动的 URL 只在连接上下文中交付，不能等待后续 openURLContexts 回调。
-        receive(connectionOptions.urlContexts)
-    }
-
-    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
-        receive(URLContexts)
-    }
-
-    func sceneDidBecomeActive(_ scene: UIScene) {
-        externalOpenURLRelay.setSceneActive(true)
-        externalOpenURLRelay.receivePendingInboxFileIfIdle()
-    }
-
-    func sceneWillResignActive(_ scene: UIScene) {
-        externalOpenURLRelay.setSceneActive(false)
-    }
-
-    private func receive(_ contexts: Set<UIOpenURLContext>) {
-        let items = contexts.map { (url: $0.url, openInPlace: $0.options.openInPlace) }
-        guard let selected = Self.selectIncomingURL(from: items) else { return }
-        externalOpenURLRelay.receive(selected.url, openInPlace: selected.openInPlace)
-    }
-
-    /// 一次收到多个外部文件时优先选择支持的文本文件，避免循环并发相互取消。
-    static func selectIncomingURL(
-        from items: [(url: URL, openInPlace: Bool)]
-    ) -> (url: URL, openInPlace: Bool)? {
-        let ordered = items.sorted { $0.url.absoluteString < $1.url.absoluteString }
-        return ordered.first { $0.url.isFileURL && ImportService.isSupportedTextFile($0.url) } ?? ordered.first
-    }
+extension Notification.Name {
+    static let localTextBookImported = Notification.Name("Yomink.localTextBookImported")
+    static let localTextBookSelected = Notification.Name("Yomink.localTextBookSelected")
 }
 
 /// 阅读期间由根容器直接提供状态栏颜色，离开后恢复 SwiftUI 默认行为。
@@ -96,80 +159,4 @@ final class YominkHostingController<Content: View>: UIHostingController<Content>
         readerStatusBarStyle = style
         setNeedsStatusBarAppearanceUpdate()
     }
-}
-
-@MainActor
-final class ExternalOpenURLRelay: ObservableObject {
-    @Published private(set) var event: ExternalOpenURLEvent?
-    @Published private(set) var isReceiving = false
-    @Published private(set) var isSceneActive = false
-    private var incomingID = UUID()
-
-    func setSceneActive(_ active: Bool) {
-        isSceneActive = active
-    }
-
-    func receivePendingInboxFileIfIdle(in inboxDirectory: URL? = nil) {
-        guard !isReceiving, event == nil,
-              let inboxURL = SharedImportFile.pendingInboxFileURL(in: inboxDirectory)
-        else { return }
-        receive(inboxURL, openInPlace: false, inboxDirectory: inboxDirectory)
-    }
-
-    func receive(_ url: URL, openInPlace: Bool? = nil, inboxDirectory: URL? = nil) {
-        // 每次系统交付都独立处理，同一路径的新 URL 可能携带新的访问授权。
-        let requestID = UUID()
-        incomingID = requestID
-        if let event, case let .success(previousURL) = event.result {
-            SharedImportFile.discard(previousURL)
-        }
-        event = nil
-
-        guard url.isFileURL, ImportService.isSupportedTextFile(url) else {
-            isReceiving = false
-            event = ExternalOpenURLEvent(result: .success(url))
-            return
-        }
-
-        // 在系统交付 URL 时立即取得权限；复制结束前一直持有，不能等用户确认后才访问。
-        let accessGranted = url.startAccessingSecurityScopedResource()
-        isReceiving = true
-        Task {
-            let result = await Task.detached(priority: .userInitiated) {
-                defer {
-                    if accessGranted { url.stopAccessingSecurityScopedResource() }
-                }
-                return Result {
-                    try SharedImportFile.stage(
-                        from: url,
-                        securityScopeGranted: accessGranted,
-                        openInPlace: openInPlace,
-                        inboxDirectory: inboxDirectory
-                    )
-                }
-            }.value
-            guard incomingID == requestID else {
-                if case let .success(stagedURL) = result { SharedImportFile.discard(stagedURL) }
-                return
-            }
-            isReceiving = false
-            event = ExternalOpenURLEvent(result: result, inboxSourceURL: url, inboxDirectory: inboxDirectory)
-        }
-    }
-
-    func clear(_ event: ExternalOpenURLEvent) {
-        guard self.event?.id == event.id else { return }
-        if case .success = event.result, let sourceURL = event.inboxSourceURL {
-            SharedImportFile.cleanupInboxFileIfNeeded(sourceURL, inboxDirectory: event.inboxDirectory)
-        }
-        // 消费后副本归导入页面所有，不能在这里删除。
-        self.event = nil
-    }
-}
-
-struct ExternalOpenURLEvent: Identifiable {
-    let id = UUID()
-    let result: Result<URL, Error>
-    var inboxSourceURL: URL? = nil
-    var inboxDirectory: URL? = nil
 }

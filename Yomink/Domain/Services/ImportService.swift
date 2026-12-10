@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import OSLog
 
 final class ImportService {
     enum ImportResult: Sendable {
@@ -57,6 +56,21 @@ final class ImportService {
             metadata: metadata,
             targetGroupID: targetGroupID
         )
+        return try await importCandidateCheckingDuplicate(candidate, tagIDs: tagIDs)
+    }
+
+    func importLocalTextCheckingDuplicate(
+        _ document: LocalTextDocument,
+        metadata: ImportBookMetadata,
+        tagIDs: Set<UUID> = []
+    ) async throws -> ImportResult {
+        let candidate = try await prepareImportCandidate(
+            from: document.sourceURL, metadata: metadata, targetGroupID: nil, loadedText: document.decodedText
+        )
+        return try await importCandidateCheckingDuplicate(candidate, tagIDs: tagIDs)
+    }
+
+    private func importCandidateCheckingDuplicate(_ candidate: ImportPreparationCandidate, tagIDs: Set<UUID>) async throws -> ImportResult {
         try Task.checkCancellation()
 
         if let existingBook = try await findExistingBook(
@@ -300,7 +314,8 @@ final class ImportService {
     private func prepareImportCandidate(
         from sourceURL: URL,
         metadata: ImportBookMetadata?,
-        targetGroupID: UUID?
+        targetGroupID: UUID?,
+        loadedText: TXTTextDecoder.DecodedText? = nil
     ) async throws -> ImportPreparationCandidate {
         let fileStore = fileStore
         let decoder = decoder
@@ -314,31 +329,29 @@ final class ImportService {
         let sourceIntro = Self.normalizedOptionalText(metadata?.intro)
 
         return try await Task.detached(priority: .userInitiated) {
-            let accessGranted = sourceURL.startAccessingSecurityScopedResource()
-            defer {
-                if accessGranted {
-                    sourceURL.stopAccessingSecurityScopedResource()
+            let decodedText: TXTTextDecoder.DecodedText
+            if let loadedText {
+                // 外部导入已经将系统副本读取到内存，编辑与入库不再访问已清理的 Inbox。
+                decodedText = loadedText
+            } else {
+                let accessGranted = sourceURL.startAccessingSecurityScopedResource()
+                defer {
+                    if accessGranted { sourceURL.stopAccessingSecurityScopedResource() }
                 }
+                guard Self.isSupportedTextFile(sourceURL) else { throw ImportError.unsupportedFileType }
+                try Self.requestUbiquitousDownloadIfNeeded(sourceURL)
+                let data: Data
+                do {
+                    data = try Self.readDataCoordinated(from: sourceURL)
+                } catch {
+                    throw ImportError.cannotReadFile
+                }
+                decodedText = try decoder.decode(data)
             }
-
-            guard Self.isSupportedTextFile(sourceURL) else {
-                throw ImportError.unsupportedFileType
-            }
-
-            try Self.requestUbiquitousDownloadIfNeeded(sourceURL)
-
+            try Task.checkCancellation()
             let bookID = UUID()
             let contentURL = fileStore.contentURL(for: bookID)
             let contentPath = try fileStore.relativePath(for: contentURL)
-
-            let data: Data
-            do {
-                data = try Self.readDataCoordinated(from: sourceURL)
-            } catch {
-                throw ImportError.cannotReadFile
-            }
-            try Task.checkCancellation()
-            let decodedText = try decoder.decode(data)
             guard Self.containsVisibleContent(decodedText.text) else {
                 throw ImportError.emptyContent
             }
@@ -506,7 +519,7 @@ final class ImportService {
         }
     }
 
-    static func triggerUbiquitousDownloadIfNeeded(_ sourceURL: URL) throws {
+    private static func requestUbiquitousDownloadIfNeeded(_ sourceURL: URL) throws {
         let initialValues = try? sourceURL.resourceValues(
             forKeys: [
                 .isUbiquitousItemKey,
@@ -521,12 +534,8 @@ final class ImportService {
             return
         }
 
-        try FileManager.default.startDownloadingUbiquitousItem(at: sourceURL)
-    }
-
-    private static func requestUbiquitousDownloadIfNeeded(_ sourceURL: URL) throws {
         do {
-            try triggerUbiquitousDownloadIfNeeded(sourceURL)
+            try FileManager.default.startDownloadingUbiquitousItem(at: sourceURL)
         } catch {
             throw ImportError.cannotReadFile
         }
@@ -542,7 +551,7 @@ final class ImportService {
         try withCoordinatedRead(from: sourceURL) { try Data(contentsOf: $0, options: .mappedIfSafe) }
     }
 
-    static func withCoordinatedRead<Value>(from sourceURL: URL, _ read: (URL) throws -> Value) throws -> Value {
+    private static func withCoordinatedRead<Value>(from sourceURL: URL, _ read: (URL) throws -> Value) throws -> Value {
         let coordinator = NSFileCoordinator(filePresenter: nil)
         var coordinatorError: NSError?
         var result: Result<Value, Error>?
@@ -567,7 +576,7 @@ final class ImportService {
         }.value
     }
 
-    static func isSupportedTextFile(_ url: URL) -> Bool {
+    private static func isSupportedTextFile(_ url: URL) -> Bool {
         let pathExtension = url.pathExtension.lowercased()
         if pathExtension == "txt" {
             return true
@@ -585,7 +594,7 @@ final class ImportService {
         return title.isEmpty ? NSLocalizedString("book.untitled", comment: "") : title
     }
 
-    static func sourceFileName(from url: URL) -> String {
+    private static func sourceFileName(from url: URL) -> String {
         var fileName = url.lastPathComponent
         if url.pathExtension.lowercased() == "icloud" {
             fileName = url.deletingPathExtension().lastPathComponent
@@ -658,193 +667,4 @@ private struct ImportPreparationCandidate: Sendable {
     let decodedText: TXTTextDecoder.DecodedText
     let utf8Data: Data
     let contentHash: String
-}
-
-/// 外部分享只向界面交付私有副本，清理操作不得触及原始文档（沙盒 Inbox 系统副本除外）。
-enum SharedImportFile {
-    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Yomink", category: "SharedImport")
-
-    private static var stagingRoot: URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("YominkSharedImports", isDirectory: true)
-    }
-
-    static var defaultInboxDirectory: URL? {
-        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("Inbox", isDirectory: true)
-    }
-
-    /// 调用方须在接收 URL 时尝试取得安全作用域，成功后保持到复制完成，并传入获取结果用于诊断。
-    static func stage(
-        from sourceURL: URL,
-        securityScopeGranted: Bool,
-        openInPlace: Bool? = nil,
-        inboxDirectory: URL? = nil
-    ) throws -> URL {
-        guard sourceURL.isFileURL, ImportService.isSupportedTextFile(sourceURL) else {
-            throw ImportService.ImportError.unsupportedFileType
-        }
-        let sourceLocation = SourceLocation.classify(sourceURL, inboxDirectory: inboxDirectory)
-        let directory = stagingRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let fileName = ImportService.sourceFileName(from: sourceURL)
-        let destination = directory.appendingPathComponent(fileName, isDirectory: false)
-        var step = AccessStep.downloadingUbiquitous
-        do {
-            // 来自 iCloud 云盘的占位或云端文件需先触发下载，再通过文件协调读取。
-            try ImportService.triggerUbiquitousDownloadIfNeeded(sourceURL)
-            step = .preparingCopy
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            step = .coordinatingRead
-            try ImportService.withCoordinatedRead(from: sourceURL) { coordinatedURL in
-                // 只复制数据，不要求文件提供器支持复制属性或完整的文件类型元数据。
-                step = .openingSource
-                let input = try FileHandle(forReadingFrom: coordinatedURL)
-                defer { try? input.close() }
-                step = .openingCopy
-                guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
-                    throw CocoaError(.fileWriteUnknown)
-                }
-                let output = try FileHandle(forWritingTo: destination)
-                defer { try? output.close() }
-                while true {
-                    step = .readingSource
-                    guard let chunk = try input.read(upToCount: 1_048_576), !chunk.isEmpty else { break }
-                    step = .writingCopy
-                    try output.write(contentsOf: chunk)
-                }
-            }
-            return destination
-        } catch {
-            let failure = error as NSError
-            logger.error("外部文件暂存失败：环节 \(step.rawValue, privacy: .public)，来源 \(sourceLocation.rawValue, privacy: .public)，安全作用域 \(securityScopeGranted)，\(failure.domain, privacy: .public)，错误码 \(failure.code)")
-            try? FileManager.default.removeItem(at: directory)
-            throw AccessError(
-                underlying: failure,
-                step: step,
-                securityScopeGranted: securityScopeGranted,
-                openInPlace: openInPlace,
-                sourceLocation: sourceLocation
-            )
-        }
-    }
-
-    /// 查找系统投递到沙盒 Documents/Inbox 且尚未处理的 TXT 文件。
-    static func pendingInboxFileURL(in inboxDirectory: URL? = nil) -> URL? {
-        guard let inbox = inboxDirectory ?? defaultInboxDirectory,
-              FileManager.default.fileExists(atPath: inbox.path),
-              let items = try? FileManager.default.contentsOfDirectory(
-                  at: inbox,
-                  includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey],
-                  options: []
-              )
-        else { return nil }
-
-        let candidates = items.filter { url in
-            guard ImportService.isSupportedTextFile(url),
-                  let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
-                  values.isDirectory != true,
-                  values.isSymbolicLink != true
-            else { return false }
-            return true
-        }
-        return candidates.max { lhs, rhs in
-            let lhsDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            let rhsDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            if lhsDate != rhsDate { return lhsDate < rhsDate }
-            return lhs.lastPathComponent < rhs.lastPathComponent
-        }
-    }
-
-    static func isInboxFile(_ url: URL, inboxDirectory: URL? = nil) -> Bool {
-        guard url.isFileURL,
-              let inbox = inboxDirectory ?? defaultInboxDirectory else { return false }
-        let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
-        guard values?.isSymbolicLink != true, values?.isDirectory != true else { return false }
-        let resolvedInbox = inbox.standardizedFileURL.resolvingSymlinksInPath()
-        let resolvedParent = url.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
-        return resolvedParent == resolvedInbox
-    }
-
-    /// 只能在当前接收事件已被界面确认接收后清理，后台暂存和过期请求不得删除投递文件。
-    static func cleanupInboxFileIfNeeded(_ sourceURL: URL, inboxDirectory: URL? = nil) {
-        guard isInboxFile(sourceURL, inboxDirectory: inboxDirectory) else { return }
-        try? FileManager.default.removeItem(at: sourceURL)
-    }
-
-    enum SourceLocation: String {
-        case inbox
-        case ubiquitous
-        case external
-
-        var localizedDescription: String {
-            NSLocalizedString("import.shared.location.\(rawValue)", comment: "")
-        }
-
-        static func classify(_ url: URL, inboxDirectory: URL? = nil) -> SourceLocation {
-            if SharedImportFile.isInboxFile(url, inboxDirectory: inboxDirectory) {
-                return .inbox
-            }
-            if url.pathExtension.lowercased() == "icloud"
-                || (try? url.resourceValues(forKeys: [.isUbiquitousItemKey]).isUbiquitousItem) == true {
-                return .ubiquitous
-            }
-            return .external
-        }
-    }
-
-    enum AccessStep: String {
-        case downloadingUbiquitous, preparingCopy, coordinatingRead, openingSource, openingCopy, readingSource, writingCopy
-
-        var localizedDescription: String {
-            NSLocalizedString("import.shared.step.\(rawValue)", comment: "")
-        }
-    }
-
-    struct AccessError: LocalizedError {
-        let underlying: NSError
-        let step: AccessStep
-        let securityScopeGranted: Bool
-        var openInPlace: Bool? = nil
-        var sourceLocation: SourceLocation = .external
-
-        var errorDescription: String? {
-            let message = String(format: NSLocalizedString("import.shared.fileAccessError", comment: ""),
-                                 underlying.localizedDescription, underlying.domain, underlying.code)
-            let scope = NSLocalizedString(securityScopeGranted ? "import.shared.scopeGranted" : "import.shared.scopeNotGranted", comment: "")
-            let deliveryKey: String
-            switch openInPlace {
-            case true?: deliveryKey = "import.shared.delivery.original"
-            case false?: deliveryKey = "import.shared.delivery.copy"
-            case nil: deliveryKey = "import.shared.delivery.unspecified"
-            }
-            let detail = String(format: NSLocalizedString("import.shared.accessDiagnostics", comment: ""),
-                                step.localizedDescription, sourceLocation.localizedDescription, scope,
-                                NSLocalizedString(deliveryKey, comment: ""), errorCodes)
-            let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
-            let buildDetail = String(format: NSLocalizedString("import.shared.build", comment: ""), build)
-            return message + "\n\n" + detail + "\n" + buildDetail
-        }
-
-        private var errorCodes: String {
-            var codes: [String] = []
-            var current: NSError? = underlying
-            var visited: Set<ObjectIdentifier> = []
-            // 保留底层系统错误码，不暴露源文件的完整路径或授权数据。
-            while let error = current, codes.count < 4, visited.insert(ObjectIdentifier(error)).inserted {
-                codes.append("\(error.domain) \(error.code)")
-                current = error.userInfo[NSUnderlyingErrorKey] as? NSError
-            }
-            return codes.joined(separator: " → ")
-        }
-    }
-
-    static func discard(_ url: URL) {
-        guard url.isFileURL else { return }
-        let directory = url.deletingLastPathComponent().standardizedFileURL
-        let root = stagingRoot.standardizedFileURL.resolvingSymlinksInPath()
-        guard UUID(uuidString: directory.lastPathComponent) != nil,
-              directory.resolvingSymlinksInPath().deletingLastPathComponent() == root,
-              url.standardizedFileURL.resolvingSymlinksInPath().deletingLastPathComponent() == directory.resolvingSymlinksInPath()
-        else { return }
-        try? FileManager.default.removeItem(at: directory)
-    }
 }

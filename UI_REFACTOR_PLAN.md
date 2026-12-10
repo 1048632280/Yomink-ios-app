@@ -220,3 +220,13 @@
 - 增加重复 Inbox 投递用例：暂存/过期副本清理保留来源，旧事件确认不影响新请求，最新事件确认后才删除 Inbox。窗口回归增加 A 面板显示期间接收 B、A 动画关闭后出现 B 且 B 副本仍可读取的场景。
 - 将本地 `.icloud` 后缀测试更名并注明只验证命名归一化，不将普通本地文件测试当作真实 iCloud 下载或授权验收。
 - Windows 本机执行编码、plist、文案和补丁静态检查，未运行 iOS 测试。按用户要求推送后不追踪 Actions。
+
+### 2026-12-10 按 tmp/share 参考资料重写外部 TXT 导入（当前实现）
+
+- 本节取代前面各轮外部分享方案。按用户要求移除 SceneDelegate、UIApplicationSceneManifest、ExternalOpenURLRelay/事件、SharedImportFile 暂存与诊断、Inbox 激活扫描、书架的外部导入状态机与 SwiftUI sheet，以及对应旧测试和文案，不保留兼容入口。
+- 对照 tmp/share 的 Info.plist 和 AppDelegate 反汇编：文档类型声明 public.text / Viewer / Owner，LSSupportsOpeningDocumentsInPlace=false，AppDelegate 创建主窗口并接收 application(_:open:options:) 的 TXT URL。回调返回 true 后在主线程延迟 0.3 秒，使用 UIKit 从当前顶层控制器弹“是否导入文件”确认；冷启动同时等待 App 服务就绪，连续交付按顺序处理。
+- 确认后通过 UIKit 打开带导航的 LocalTextImportPage，不经过书架的外部事件订阅、SwiftUI sheet 或隐藏 NavigationLink。后台直接 Data(contentsOf:) 读取系统交付的本地 TXT，沿用项目现有 UTF-8/中文编码解码器，保留内存中的解码内容；成功后只清理本 App Inbox 下的普通文件，不删除外部原件或符号链接。
+- LocalTextDocument 的内存内容传入现有元信息编辑页；确认入库时复用现有正文哈希查重、章节索引、UTF-8 持久化和标签保存，已删除 Inbox 后仍不重新访问分享文件。读取失败停留在可返回的导入页显示错误，并保留未成功读取的 Inbox 文件；取消初始确认只清理该 Inbox 文件，不扫描目录。
+- 书架内文件/文件夹选择导入仍使用原有文件访问流程。外部导入完成通知书架刷新，重复书籍可关闭导入页并打开已有书籍。阅读页面逻辑不变。
+- 新回归覆盖实际 AppDelegate 打开回调产生原生确认窗、加载页面显示元信息、Inbox 读取后源文件消失仍可编辑入库和查重、读取失败保留来源以及清理边界。旧 Scene/Relay 测试已移除，窗口测试恢复非 Scene 宿主。
+- Windows 本机无法运行 Xcode/iOS 测试，仅做静态检查；不会以这些新用例尚未执行的状态宣称 iOS 15.5 真机问题已解决。按用户要求推送后不跟踪 Actions。
