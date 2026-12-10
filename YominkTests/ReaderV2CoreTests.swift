@@ -41,6 +41,7 @@ final class ReaderV2CoreTests: XCTestCase {
                 XCTAssertEqual(shelf.viewControllers.count, 1, "不能在横移的内层书架导航中推入页面")
                 XCTAssertFalse(state.drawerIsOpen)
                 XCTAssertFalse(outer.isNavigationBarHidden)
+                XCTAssertFalse(outer.navigationBar.prefersLargeTitles, "外层导航不能改变原来的小标题风格")
                 let page = try XCTUnwrap(outer.topViewController)
                 page.view.layoutIfNeeded()
                 let frame = page.view.convert(page.view.bounds, to: window)
@@ -764,14 +765,64 @@ final class ReaderV2CoreTests: XCTestCase {
         )
         controller.loadViewIfNeeded()
         let table = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UITableView }.first)
-        let header = try XCTUnwrap(table.tableHeaderView)
-        let search = try XCTUnwrap(header.subviews.compactMap { $0 as? UISearchBar }.first)
+        XCTAssertNil(table.tableHeaderView)
+        let search = try XCTUnwrap(controller.view.subviews.flatMap(\.subviews).compactMap { $0 as? UISearchBar }.first)
         controller.searchBar(search, textDidChange: fixture.chapters[1].title)
         XCTAssertEqual(controller.tableView(table, numberOfRowsInSection: 0), 1)
         let cell = controller.tableView(table, cellForRowAt: IndexPath(row: 0, section: 0))
         XCTAssertEqual(cell.textLabel?.text, "2.\(fixture.chapters[1].title)")
         controller.searchBar(search, textDidChange: "")
         XCTAssertEqual(controller.tableView(table, numberOfRowsInSection: 0), fixture.chapters.count)
+    }
+
+    @MainActor
+    func testCatalogSearchStaysBelowNavigationWhileScrollingAndCollapsesForBookmarks() throws {
+        let fixture = makeBookFixture()
+        let chapters = (0..<80).map { index in
+            Chapter(id: UUID(), bookID: fixture.book.id, title: "章节 \(index)",
+                    startOffset: index * 10, endOffset: (index + 1) * 10,
+                    sortOrder: index, source: fixture.chapters[0].source)
+        }
+        for size in [CGSize(width: 375, height: 812), CGSize(width: 812, height: 375)] {
+            let controller = ReaderContentsViewController(
+                bookID: fixture.book.id, repository: PreviewLibraryRepository(), chapters: chapters,
+                selectedChapterIndex: 50, onBookmarksChanged: { _ in }, onSelect: { _ in }
+            )
+            let navigation = UINavigationController(rootViewController: controller)
+            let window = makeTestWindow(frame: CGRect(origin: .zero, size: size))
+            window.rootViewController = navigation
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil }
+            controller.loadViewIfNeeded()
+            navigation.view.layoutIfNeeded()
+            controller.view.layoutIfNeeded()
+            let table = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UITableView }.first)
+            let search = try XCTUnwrap(controller.view.subviews.flatMap(\.subviews).compactMap { $0 as? UISearchBar }.first)
+            let container = try XCTUnwrap(search.superview)
+            let originalFrame = search.convert(search.bounds, to: controller.view)
+            XCTAssertNil(table.tableHeaderView)
+            XCTAssertEqual(container.frame.minY, controller.view.safeAreaLayoutGuide.layoutFrame.minY, accuracy: 1)
+            XCTAssertEqual(table.frame.minY, container.frame.maxY, accuracy: 1, "列表不能被固定搜索栏覆盖")
+            table.setContentOffset(CGPoint(x: 0, y: 600), animated: false)
+            controller.view.layoutIfNeeded()
+            XCTAssertEqual(search.convert(search.bounds, to: controller.view), originalFrame, "章节滚动不能带走搜索栏")
+            let offset = table.contentOffset
+            controller.searchBarTextDidBeginEditing(search)
+            XCTAssertEqual(table.contentOffset, offset, "开始搜索不应再触发旧版卷动表头的逻辑")
+            let segments = try XCTUnwrap(controller.navigationItem.titleView as? UISegmentedControl)
+            segments.selectedSegmentIndex = 1
+            segments.sendActions(for: .valueChanged)
+            controller.view.layoutIfNeeded()
+            XCTAssertTrue(container.isHidden)
+            XCTAssertEqual(table.frame.minY, controller.view.safeAreaLayoutGuide.layoutFrame.minY, accuracy: 1,
+                           "切到书签后必须回收搜索栏占位")
+            segments.selectedSegmentIndex = 0
+            segments.sendActions(for: .valueChanged)
+            controller.view.layoutIfNeeded()
+            XCTAssertFalse(container.isHidden)
+            XCTAssertEqual(search.convert(search.bounds, to: controller.view), originalFrame)
+            XCTAssertEqual(table.frame.minY, container.frame.maxY, accuracy: 1)
+        }
     }
 
     @MainActor

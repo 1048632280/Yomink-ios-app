@@ -18,6 +18,7 @@ enum SidebarStyle {
     )
     static let primaryText = Color.white
     static let secondaryText = Color(.systemGray3)
+    static let verticalContentInset: CGFloat = 16
     static let itemHeight: CGFloat = 54
     static let groupHeaderHeight: CGFloat = 34
 }

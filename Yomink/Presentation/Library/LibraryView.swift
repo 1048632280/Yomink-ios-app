@@ -26,6 +26,7 @@ struct LibraryView: View {
 
     var body: some View {
         LibraryNavigationContainer(onRootCovered: resetDrawerAfterPresentation) {
+            // 先读取系统安全区，再让背景与书架延伸到屏幕边缘，避免菜单拿到零安全区。
             GeometryReader { proxy in
                 let drawerWidth = drawerWidth(for: proxy.size)
                 let safeAreaInsets = proxy.safeAreaInsets
@@ -42,8 +43,8 @@ struct LibraryView: View {
                 }
                 .background(LibraryPageStyle.background)
                 .clipped()
+                .ignoresSafeArea(.all)
             }
-            .ignoresSafeArea(.all)
         } destinations: {
             routeLinks
         }
@@ -90,8 +91,8 @@ struct LibraryView: View {
                 HStack(spacing: 0) {
                     drawerView(for: .left)
                         .frame(width: width)
-                        .padding(.top, safeAreaInsets.top)
-                        .padding(.bottom, safeAreaInsets.bottom)
+                        .padding(.top, safeAreaInsets.top + SidebarStyle.verticalContentInset)
+                        .padding(.bottom, safeAreaInsets.bottom + SidebarStyle.verticalContentInset)
                         .background(SidebarStyle.background)
                         .offset(x: isDrawerOpen ? 0 : -width * 0.18)
                         .allowsHitTesting(isDrawerOpen && isDrawerInputEnabled)
@@ -106,8 +107,8 @@ struct LibraryView: View {
 
                     drawerView(for: .right)
                         .frame(width: width)
-                        .padding(.top, safeAreaInsets.top)
-                        .padding(.bottom, safeAreaInsets.bottom)
+                        .padding(.top, safeAreaInsets.top + SidebarStyle.verticalContentInset)
+                        .padding(.bottom, safeAreaInsets.bottom + SidebarStyle.verticalContentInset)
                         .background(SidebarStyle.background)
                         .offset(x: isDrawerOpen ? 0 : width * 0.18)
                         .allowsHitTesting(isDrawerOpen && isDrawerInputEnabled)

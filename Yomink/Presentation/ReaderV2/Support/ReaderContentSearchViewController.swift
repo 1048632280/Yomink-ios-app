@@ -63,6 +63,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         self.initialKeyword = initialKeyword?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.onSelect = onSelect
         super.init(nibName: nil, bundle: nil)
+        navigationItem.largeTitleDisplayMode = .never
         title = NSLocalizedString("reader.search.title", comment: "")
     }
 

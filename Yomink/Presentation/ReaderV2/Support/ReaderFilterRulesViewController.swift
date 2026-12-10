@@ -23,6 +23,7 @@ final class ReaderFilterRulesViewController: UITableViewController {
         self.rules = rules
         self.onRulesChanged = onRulesChanged
         super.init(style: .plain)
+        navigationItem.largeTitleDisplayMode = .never
         title = NSLocalizedString("reader.filter.title", comment: "")
     }
 

@@ -36,6 +36,7 @@ final class ReaderBookDetailViewController: UIViewController {
         self.onBookmarksChanged = onBookmarksChanged
         self.onSelectCatalogTarget = onSelectCatalogTarget
         super.init(nibName: nil, bundle: nil)
+        navigationItem.largeTitleDisplayMode = .never
         title = NSLocalizedString("reader.bookDetail.title", comment: "")
     }
 

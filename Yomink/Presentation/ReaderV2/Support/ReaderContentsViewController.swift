@@ -57,7 +57,7 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
     }
 
     private enum Layout {
-        static let searchHeaderHeight: CGFloat = 56
+        static let searchBarHeight: CGFloat = 56
         static let catalogEstimatedRowHeight: CGFloat = 52
         static let bookmarkEstimatedRowHeight: CGFloat = 118
         static let segmentedControlMinimumWidth: CGFloat = 128
@@ -76,14 +76,8 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
     private let onBookmarksChanged: ([Bookmark]) -> Void
     private let onSelect: (ReaderContentTarget) -> Void
     private let tableView = UITableView(frame: .zero, style: .plain)
-    private let searchHeaderView = UIView(
-        frame: CGRect(
-            x: 0,
-            y: 0,
-            width: 0,
-            height: Layout.searchHeaderHeight
-        )
-    )
+    private let searchContainerView = UIView()
+    private var tableTopConstraint: NSLayoutConstraint?
     private let searchBar = UISearchBar(frame: .zero)
     private lazy var emptyBookmarksLabel: UILabel = {
         let label = UILabel()
@@ -115,10 +109,6 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
         }
     }
 
-    private var isCatalogSearchActive: Bool {
-        searchBar.isFirstResponder || searchText.isEmpty == false
-    }
-
     init(
         bookID: UUID,
         repository: any LibraryRepository,
@@ -137,6 +127,7 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
         self.onBookmarksChanged = onBookmarksChanged
         self.onSelect = onSelect
         super.init(nibName: nil, bundle: nil)
+        navigationItem.largeTitleDisplayMode = .never
         title = NSLocalizedString("reader.contents.title", comment: "")
     }
 
@@ -160,7 +151,6 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
 
-        updateSearchHeaderFrame()
         guard needsSelectedChapterScroll else {
             return
         }
@@ -198,7 +188,9 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
     }
 
     private func configureSearchBar() {
-        searchHeaderView.backgroundColor = .systemBackground
+        searchContainerView.backgroundColor = .systemBackground
+        searchContainerView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(searchContainerView)
 
         searchBar.delegate = self
         searchBar.placeholder = NSLocalizedString("reader.catalog.search.placeholder", comment: "")
@@ -211,13 +203,17 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
         searchBar.autocorrectionType = .no
         searchBar.returnKeyType = .search
         searchBar.translatesAutoresizingMaskIntoConstraints = false
-        searchHeaderView.addSubview(searchBar)
+        searchContainerView.addSubview(searchBar)
 
         NSLayoutConstraint.activate([
-            searchBar.leadingAnchor.constraint(equalTo: searchHeaderView.leadingAnchor, constant: 8),
-            searchBar.trailingAnchor.constraint(equalTo: searchHeaderView.trailingAnchor, constant: -8),
-            searchBar.topAnchor.constraint(equalTo: searchHeaderView.topAnchor, constant: 4),
-            searchBar.bottomAnchor.constraint(equalTo: searchHeaderView.bottomAnchor, constant: -4)
+            searchContainerView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            searchContainerView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            searchContainerView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            searchContainerView.heightAnchor.constraint(equalToConstant: Layout.searchBarHeight),
+            searchBar.leadingAnchor.constraint(equalTo: searchContainerView.safeAreaLayoutGuide.leadingAnchor, constant: 8),
+            searchBar.trailingAnchor.constraint(equalTo: searchContainerView.safeAreaLayoutGuide.trailingAnchor, constant: -8),
+            searchBar.topAnchor.constraint(equalTo: searchContainerView.topAnchor, constant: 4),
+            searchBar.bottomAnchor.constraint(equalTo: searchContainerView.bottomAnchor, constant: -4)
         ])
     }
 
@@ -231,10 +227,13 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
         tableView.delegate = self
         tableView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(tableView)
+        // 搜索栏与列表互为同级视图，切换书签时列表直接回到安全区顶部，不保留空栏。
+        let tableTop = tableView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: Layout.searchBarHeight)
+        tableTopConstraint = tableTop
         NSLayoutConstraint.activate([
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            tableView.topAnchor.constraint(equalTo: view.topAnchor),
+            tableTop,
             tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
     }
@@ -353,42 +352,15 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
     }
 
     private func updateModeChrome() {
-        updateSearchHeaderAvailability()
+        updateSearchBarAvailability()
         updateCatalogJumpButton()
         updateBackgroundView()
     }
 
-    private func updateSearchHeaderAvailability() {
-        switch currentMode {
-        case .chapters:
-            if tableView.tableHeaderView !== searchHeaderView {
-                tableView.tableHeaderView = searchHeaderView
-            }
-            updateSearchHeaderFrame()
-        case .bookmarks:
-            tableView.tableHeaderView = nil
-        }
-    }
-
-    private func updateSearchHeaderFrame() {
-        guard tableView.tableHeaderView === searchHeaderView else {
-            return
-        }
-
-        var frame = searchHeaderView.frame
-        let targetSize = CGSize(
-            width: tableView.bounds.width,
-            height: Layout.searchHeaderHeight
-        )
-        guard abs(frame.width - targetSize.width) > 0.5
-            || abs(frame.height - targetSize.height) > 0.5
-        else {
-            return
-        }
-
-        frame.size = targetSize
-        searchHeaderView.frame = frame
-        tableView.tableHeaderView = searchHeaderView
+    private func updateSearchBarAvailability() {
+        let showsSearch = currentMode == .chapters
+        searchContainerView.isHidden = !showsSearch
+        tableTopConstraint?.constant = showsSearch ? Layout.searchBarHeight : 0
     }
 
     private func clearCatalogSearch(animated: Bool) {
@@ -412,7 +384,6 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
                   item.originalIndex == selectedChapterIndex
               })
         else {
-            hideSearchHeaderIfNeeded(animated: false)
             return
         }
 
@@ -434,60 +405,12 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
             at: position,
             animated: animated
         )
-        guard isCatalogSearchActive == false else {
-            return
-        }
-
-        DispatchQueue.main.async { [weak self] in
-            self?.hideSearchHeaderIfNeeded(animated: false)
-        }
     }
 
-    private func hideSearchHeaderIfNeeded(animated: Bool) {
-        guard currentMode == .chapters,
-              tableView.tableHeaderView === searchHeaderView,
-              isCatalogSearchActive == false
-        else {
-            return
-        }
-
-        let hiddenOffset = -tableView.adjustedContentInset.top + Layout.searchHeaderHeight
-        guard tableView.contentOffset.y < hiddenOffset else {
-            return
-        }
-
-        tableView.setContentOffset(
-            CGPoint(x: 0, y: hiddenOffset),
-            animated: animated
-        )
-    }
-
-    private func collapseSearchHeaderToCatalogTop(animated: Bool) {
-        guard currentMode == .chapters,
-              tableView.tableHeaderView === searchHeaderView
-        else {
-            return
-        }
-
+    private func scrollCatalogToTop(animated: Bool) {
+        guard currentMode == .chapters else { return }
         tableView.layoutIfNeeded()
-        let hiddenOffset = -tableView.adjustedContentInset.top + Layout.searchHeaderHeight
-        tableView.setContentOffset(
-            CGPoint(x: 0, y: hiddenOffset),
-            animated: animated
-        )
-    }
-
-    private func revealSearchHeader(animated: Bool) {
-        guard currentMode == .chapters,
-              tableView.tableHeaderView === searchHeaderView
-        else {
-            return
-        }
-
-        tableView.setContentOffset(
-            CGPoint(x: 0, y: -tableView.adjustedContentInset.top),
-            animated: animated
-        )
+        tableView.setContentOffset(CGPoint(x: 0, y: -tableView.adjustedContentInset.top), animated: animated)
     }
 
     func numberOfSections(in tableView: UITableView) -> Int {
@@ -621,7 +544,6 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
 
     func searchBarTextDidBeginEditing(_ searchBar: UISearchBar) {
         searchBar.setShowsCancelButton(true, animated: true)
-        revealSearchHeader(animated: true)
     }
 
     func searchBar(
@@ -633,14 +555,13 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
         catalogJumpTarget = .bottom
         tableView.reloadData()
         updateCatalogJumpButton()
-        revealSearchHeader(animated: false)
+        scrollCatalogToTop(animated: false)
     }
 
     func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
         searchBar.resignFirstResponder()
         if searchText.isEmpty {
             searchBar.setShowsCancelButton(false, animated: true)
-            collapseSearchHeaderToCatalogTop(animated: true)
         }
     }
 
@@ -649,7 +570,7 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
         catalogJumpTarget = .bottom
         tableView.reloadData()
         updateCatalogJumpButton()
-        collapseSearchHeaderToCatalogTop(animated: true)
+        scrollCatalogToTop(animated: true)
     }
 
     func searchBarTextDidEndEditing(_ searchBar: UISearchBar) {
@@ -658,7 +579,6 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
         }
 
         searchBar.setShowsCancelButton(false, animated: true)
-        collapseSearchHeaderToCatalogTop(animated: true)
     }
 
     private func emptyCell(text: String) -> UITableViewCell {

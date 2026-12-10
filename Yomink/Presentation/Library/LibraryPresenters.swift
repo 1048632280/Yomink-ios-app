@@ -27,6 +27,7 @@ struct LibraryNavigationContainer<Content: View, Destinations: View>: View {
                         .frame(width: 0, height: 0)
                 }
                 .navigationBarHidden(true)
+                .navigationBarTitleDisplayMode(.inline)
         }
         .navigationViewStyle(.stack)
     }
