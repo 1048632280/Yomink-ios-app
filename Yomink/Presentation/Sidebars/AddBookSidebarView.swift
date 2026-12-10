@@ -60,7 +60,6 @@ struct AddBookSidebarView: View {
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.top, SidebarStyle.groupHeaderHeight)
             .padding(.bottom, SidebarStyle.groupHeaderHeight)
         }
         .background(SidebarStyle.background)

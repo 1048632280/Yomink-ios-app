@@ -128,7 +128,6 @@ struct LibrarySidebarView: View {
             }
             .buttonStyle(.plain)
         }
-        .padding(.top, SidebarStyle.groupHeaderHeight)
         .background(SidebarStyle.background)
     }
 

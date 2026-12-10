@@ -62,6 +62,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     private var lastPaginationSize = CGSize.zero
     private var isViewVisible = false
     private var closesMenuAfterAuxiliaryReturn = false
+    private var auxiliaryNavigationBarHidden = false
     private var isApplicationActive = UIApplication.shared.applicationState == .active
     private(set) var isPreparingAutoRead = false
     var isAutoReading: Bool { autoReadController.isReading }
@@ -156,6 +157,8 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        edgesForExtendedLayout = .all
+        extendedLayoutIncludesOpaqueBars = true
         navigationItem.backButtonTitle = NSLocalizedString("common.back", comment: "")
         view.backgroundColor = theme.backgroundColor
         configureContainer(for: activeTurnPageType)
@@ -1876,7 +1879,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         }
 
         transitionCoordinator.animate(alongsideTransition: nil) { [weak self] context in
-            let shouldHideNavigationBar = !context.isCancelled
+            let shouldHideNavigationBar = !context.isCancelled || self?.auxiliaryNavigationBarHidden == true
             Task { @MainActor in
                 guard let self else {
                     return
@@ -1897,6 +1900,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         guard navigationController?.transitionCoordinator == nil else { return }
         clearTextSelection()
         closesMenuAfterAuxiliaryReturn = true
+        auxiliaryNavigationBarHidden = prefersNavigationBarHidden
         stopAutoReading(animated: false)
         saveProgressImmediately()
         restoreReaderInteractivePopGesture()
@@ -1912,10 +1916,11 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             return
         }
 
-        navigationController.setNavigationBarHidden(
-            prefersNavigationBarHidden,
-            animated: false
-        )
+        // 不在 push 之前切换导航栏；由目的页进入生命周期后与页面一同呈现，阅读页继续延伸在栏下。
+        if let stackController = navigationStackControllerForReader() {
+            stackController.edgesForExtendedLayout = .all
+            stackController.extendedLayoutIncludesOpaqueBars = true
+        }
         navigationController.pushViewController(viewController, animated: true)
     }
 

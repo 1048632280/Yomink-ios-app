@@ -72,6 +72,12 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        // 导航栏随本页入场，不在点击阅读菜单时提前改变底层安全区。
+        navigationController?.setNavigationBarHidden(false, animated: animated)
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemGroupedBackground

@@ -19,13 +19,20 @@ struct LibraryView: View {
     @State private var pendingReaderOpenID = UUID()
     @State private var readerNavigationGuardUntil: Date?
     @State private var favoriteDetailBook: Book?
+    @State private var navigationBarHeight: CGFloat = 44
+    @State private var measuredDrawerWidth: CGFloat = 0
 
     init() {
         Self.configureNavigationBarAppearance()
     }
 
     var body: some View {
-        LibraryNavigationContainer(isRootNavigationBarHidden: isDrawerOpen, onRootCovered: resetDrawerAfterPresentation) {
+        LibraryNavigationContainer(
+            drawerOffset: mainOffset(width: measuredDrawerWidth),
+            opensFromLeft: activeDrawer == .right && isDrawerOpen,
+            onRootCovered: resetDrawerAfterPresentation,
+            onNavigationBarHeightChange: { navigationBarHeight = $0 }
+        ) {
             // 先读取系统安全区，再让背景与书架延伸到屏幕边缘，避免菜单拿到零安全区。
             GeometryReader { proxy in
                 let drawerWidth = drawerWidth(for: proxy.size)
@@ -46,6 +53,8 @@ struct LibraryView: View {
                 .background(LibraryPageStyle.background)
                 .clipped()
                 .ignoresSafeArea(.all)
+                .onAppear { measuredDrawerWidth = drawerWidth }
+                .onChange(of: drawerWidth) { measuredDrawerWidth = $0 }
             }
             .navigationTitle("app.title")
             .navigationBarTitleDisplayMode(.inline)
@@ -112,7 +121,7 @@ struct LibraryView: View {
                 HStack(spacing: 0) {
                     drawerView(for: .left)
                         .frame(width: width)
-                        .padding(.top, safeAreaInsets.top + SidebarStyle.verticalContentInset)
+                        .padding(.top, max(safeAreaInsets.top, navigationBarHeight))
                         .padding(.bottom, safeAreaInsets.bottom + SidebarStyle.verticalContentInset)
                         .background(SidebarStyle.background)
                         .offset(x: isDrawerOpen ? 0 : -width * 0.18)
@@ -128,7 +137,7 @@ struct LibraryView: View {
 
                     drawerView(for: .right)
                         .frame(width: width)
-                        .padding(.top, safeAreaInsets.top + SidebarStyle.verticalContentInset)
+                        .padding(.top, max(safeAreaInsets.top, navigationBarHeight))
                         .padding(.bottom, safeAreaInsets.bottom + SidebarStyle.verticalContentInset)
                         .background(SidebarStyle.background)
                         .offset(x: isDrawerOpen ? 0 : width * 0.18)

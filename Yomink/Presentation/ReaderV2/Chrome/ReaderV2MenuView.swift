@@ -18,6 +18,8 @@ final class ReaderV2MenuView: UIView {
     let moreContentFilterButton = UIButton(type: .system)
     let morePageTouchAreasButton = UIButton(type: .system)
 
+    private let statusBarSpace = UILayoutGuide()
+    private var statusBarSpaceHeight: NSLayoutConstraint?
     private let topBar = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
     private let bottomBar = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
     private let titleLabel = UILabel()
@@ -72,7 +74,27 @@ final class ReaderV2MenuView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        updateStatusBarSpace()
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        updateStatusBarSpace()
+    }
+
+    private func updateStatusBarSpace() {
+        // 系统导航栏出现时 safeAreaInsets.top 会增大，阅读菜单只跟随窗口状态栏，不跟随导航栏。
+        guard let window else { return }
+        let top = max(0, window.safeAreaInsets.top - convert(bounds, to: window).minY)
+        if let constraint = statusBarSpaceHeight, abs(constraint.constant - top) > 0.5 {
+            constraint.constant = top
+        }
+    }
+
     override func layoutSubviews() {
+        updateStatusBarSpace()
         super.layoutSubviews()
         // 动画期间的位置由动画管理，布局不能把菜单提前移到目标位置。
         if !isAnimatingMenu { applyMenuPosition() }
@@ -378,6 +400,15 @@ final class ReaderV2MenuView: UIView {
     }
 
     private func configureViews() {
+        addLayoutGuide(statusBarSpace)
+        let height = statusBarSpace.heightAnchor.constraint(equalToConstant: 0)
+        statusBarSpaceHeight = height
+        NSLayoutConstraint.activate([
+            statusBarSpace.topAnchor.constraint(equalTo: topAnchor),
+            statusBarSpace.leadingAnchor.constraint(equalTo: leadingAnchor),
+            statusBarSpace.trailingAnchor.constraint(equalTo: trailingAnchor),
+            height
+        ])
         backgroundColor = .clear
         alpha = 1
 
@@ -439,7 +470,7 @@ final class ReaderV2MenuView: UIView {
             topBar.trailingAnchor.constraint(equalTo: trailingAnchor),
             topBar.topAnchor.constraint(equalTo: topAnchor),
             topBar.bottomAnchor.constraint(
-                equalTo: safeAreaLayoutGuide.topAnchor,
+                equalTo: statusBarSpace.bottomAnchor,
                 constant: Layout.topBarContentHeight
             ),
 
@@ -974,18 +1005,22 @@ final class ReaderV2MenuView: UIView {
     }
 
     @objc private func moreBookDetailTapped() {
+        setMoreMenuVisible(false, animated: true)
         onMoreBookDetail?()
     }
 
     @objc private func moreContentSearchTapped() {
+        setMoreMenuVisible(false, animated: true)
         onMoreContentSearch?()
     }
 
     @objc private func moreContentFilterTapped() {
+        setMoreMenuVisible(false, animated: true)
         onMoreContentFilter?()
     }
 
     @objc private func morePageTouchAreasTapped() {
+        setMoreMenuVisible(false, animated: true)
         onMorePageTouchAreas?()
     }
 

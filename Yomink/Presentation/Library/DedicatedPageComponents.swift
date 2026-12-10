@@ -228,6 +228,10 @@ struct InteractivePopGestureRestorer: UIViewControllerRepresentable {
             }
 
             self.navigationController = navigationController
+            if (navigationController.delegate as? LibraryNavigationTransitions)?.usesRightEdgeReturn == true {
+                gesture.isEnabled = false
+                return
+            }
             gesture.delegate = self
             gesture.isEnabled = true
         }
