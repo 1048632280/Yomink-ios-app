@@ -32,7 +32,7 @@ struct LibraryView: View {
             opensFromLeft: activeDrawer == .right && isDrawerOpen,
             onRootCovered: resetDrawerAfterPresentation,
             onNavigationBarHeightChange: { navigationBarHeight = $0 }
-        ) {
+        ) { frameOffset in
             // 先读取系统安全区，再让背景与书架延伸到屏幕边缘，避免菜单拿到零安全区。
             GeometryReader { proxy in
                 let drawerWidth = drawerWidth(for: proxy.size)
@@ -47,8 +47,8 @@ struct LibraryView: View {
                     mainSurface(width: drawerWidth)
                         .padding(.top, safeAreaInsets.top)
                         .padding(.bottom, safeAreaInsets.bottom)
-                        .offset(x: mainOffset(width: drawerWidth))
-                        .animation(Self.drawerAnimation, value: isDrawerOpen)
+                        .offset(x: frameOffset)
+                        .animation(nil, value: frameOffset)
                 }
                 .background(LibraryPageStyle.background)
                 .clipped()
@@ -119,11 +119,7 @@ struct LibraryView: View {
         ZStack {
             if activeDrawer == .left {
                 HStack(spacing: 0) {
-                    drawerView(for: .left)
-                        .frame(width: width)
-                        .padding(.top, max(safeAreaInsets.top, navigationBarHeight))
-                        .padding(.bottom, safeAreaInsets.bottom + SidebarStyle.verticalContentInset)
-                        .background(SidebarStyle.background)
+                    drawerPanel(for: .left, width: width, safeAreaInsets: safeAreaInsets)
                         .offset(x: isDrawerOpen ? 0 : -width * 0.18)
                         .allowsHitTesting(isDrawerOpen && isDrawerInputEnabled)
 
@@ -135,11 +131,7 @@ struct LibraryView: View {
                 HStack(spacing: 0) {
                     Spacer(minLength: 0)
 
-                    drawerView(for: .right)
-                        .frame(width: width)
-                        .padding(.top, max(safeAreaInsets.top, navigationBarHeight))
-                        .padding(.bottom, safeAreaInsets.bottom + SidebarStyle.verticalContentInset)
-                        .background(SidebarStyle.background)
+                    drawerPanel(for: .right, width: width, safeAreaInsets: safeAreaInsets)
                         .offset(x: isDrawerOpen ? 0 : width * 0.18)
                         .allowsHitTesting(isDrawerOpen && isDrawerInputEnabled)
                 }
@@ -148,6 +140,20 @@ struct LibraryView: View {
         .background(SidebarStyle.background)
         .ignoresSafeArea()
         .animation(Self.drawerAnimation, value: isDrawerOpen)
+    }
+
+    private func drawerPanel(for side: LibraryDrawerSide, width: CGFloat, safeAreaInsets: EdgeInsets) -> some View {
+        VStack(spacing: 0) {
+            // 独立的黑色区域不参与按钮、滚动列表或选中背景的绘制。
+            SidebarStyle.edgeBackground
+                .frame(height: max(safeAreaInsets.top, navigationBarHeight))
+            drawerView(for: side)
+                .frame(maxHeight: .infinity)
+            SidebarStyle.edgeBackground
+                .frame(height: safeAreaInsets.bottom + SidebarStyle.verticalContentInset)
+        }
+        .frame(width: width)
+        .background(SidebarStyle.background)
     }
 
     private func mainSurface(width: CGFloat) -> some View {

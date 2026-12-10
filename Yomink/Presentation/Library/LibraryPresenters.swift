@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 /// 页面共用原生导航栏；抽屉只改变书架与导航栏的位置，不切换系统栏显隐。
 struct LibraryNavigationContainer<Content: View, Destinations: View>: View {
-    private let content: Content
+    private let content: (CGFloat) -> Content
     private let destinations: Destinations
     private let drawerOffset: CGFloat
     private let opensFromLeft: Bool
@@ -16,30 +16,51 @@ struct LibraryNavigationContainer<Content: View, Destinations: View>: View {
         opensFromLeft: Bool,
         onRootCovered: @escaping () -> Void,
         onNavigationBarHeightChange: @escaping (CGFloat) -> Void,
-        @ViewBuilder content: () -> Content,
+        @ViewBuilder content: @escaping (CGFloat) -> Content,
         @ViewBuilder destinations: () -> Destinations
     ) {
         self.drawerOffset = drawerOffset
         self.opensFromLeft = opensFromLeft
         self.onRootCovered = onRootCovered
         self.onNavigationBarHeightChange = onNavigationBarHeightChange
-        self.content = content()
+        self.content = content
         self.destinations = destinations()
     }
 
     var body: some View {
         NavigationView {
-            content
-                .background {
-                    destinations
-                    LibraryNavigationObserver(drawerOffset: drawerOffset, opensFromLeft: opensFromLeft,
-                                              onCovered: onRootCovered, onBarHeightChange: onNavigationBarHeightChange)
-                        .frame(width: 0, height: 0)
-                }
+            LibraryDrawerFrame(offset: drawerOffset, opensFromLeft: opensFromLeft,
+                               onCovered: onRootCovered, onBarHeightChange: onNavigationBarHeightChange,
+                               content: content, destinations: destinations)
                 .navigationBarHidden(false)
                 .navigationBarTitleDisplayMode(.inline)
         }
         .navigationViewStyle(.stack)
+    }
+}
+
+/// SwiftUI 只插值一次，正文和原生导航栏都读取当前帧的同一个位移。
+private struct LibraryDrawerFrame<Content: View, Destinations: View>: View, Animatable {
+    var offset: CGFloat
+    let opensFromLeft: Bool
+    let onCovered: () -> Void
+    let onBarHeightChange: (CGFloat) -> Void
+    let content: (CGFloat) -> Content
+    let destinations: Destinations
+
+    var animatableData: CGFloat {
+        get { offset }
+        set { offset = newValue }
+    }
+
+    var body: some View {
+        content(offset)
+            .background {
+                destinations
+                LibraryNavigationObserver(drawerOffset: offset, opensFromLeft: opensFromLeft,
+                                          onCovered: onCovered, onBarHeightChange: onBarHeightChange)
+                    .frame(width: 0, height: 0)
+            }
     }
 }
 
@@ -56,7 +77,7 @@ private struct LibraryNavigationObserver: UIViewControllerRepresentable {
         controller.onBarHeightChange = onBarHeightChange
         controller.transitions.opensFromLeft = opensFromLeft
         controller.drawerOffset = drawerOffset
-        controller.updateNavigation(animated: context.transaction.animation != nil && !context.transaction.disablesAnimations)
+        controller.updateNavigation()
     }
 
     final class Controller: UIViewController {
@@ -75,17 +96,17 @@ private struct LibraryNavigationObserver: UIViewControllerRepresentable {
 
         override func didMove(toParent parent: UIViewController?) {
             super.didMove(toParent: parent)
-            updateNavigation(animated: false)
+            updateNavigation()
         }
 
         override func viewDidLayoutSubviews() {
             super.viewDidLayoutSubviews()
-            updateNavigation(animated: false)
+            updateNavigation()
         }
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
-            updateNavigation(animated: false)
+            updateNavigation()
         }
 
         override func viewDidDisappear(_ animated: Bool) {
@@ -93,7 +114,7 @@ private struct LibraryNavigationObserver: UIViewControllerRepresentable {
             onCovered?()
         }
 
-        func updateNavigation(animated: Bool) {
+        func updateNavigation() {
             guard let navigation = navigationController else { return }
             var ancestor = parent
             while let current = ancestor, !navigation.viewControllers.contains(where: { $0 === current }) {
@@ -110,12 +131,9 @@ private struct LibraryNavigationObserver: UIViewControllerRepresentable {
             guard navigation.topViewController === root, navigation.transitionCoordinator == nil,
                   lastOffset != drawerOffset else { return }
             lastOffset = drawerOffset
-            let changes = { navigation.navigationBar.transform = CGAffineTransform(translationX: self.drawerOffset, y: 0) }
-            if animated, !UIAccessibility.isReduceMotionEnabled {
-                UIView.animate(withDuration: 0.28, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0,
-                               options: [.beginFromCurrentState, .allowUserInteraction], animations: changes)
-            } else {
-                UIView.performWithoutAnimation(changes)
+            // 使用当前帧的位移，不再启动另一套 UIKit 动画。
+            UIView.performWithoutAnimation {
+                navigation.navigationBar.transform = CGAffineTransform(translationX: drawerOffset, y: 0)
             }
         }
     }
@@ -123,31 +141,17 @@ private struct LibraryNavigationObserver: UIViewControllerRepresentable {
 
 /// 只接管右侧菜单的首层转场，其余导航事件继续交还 SwiftUI 原有代理。
 @MainActor
-final class LibraryNavigationTransitions: NSObject, UINavigationControllerDelegate, UIGestureRecognizerDelegate {
-    weak var navigation: UINavigationController?
+final class LibraryNavigationTransitions: NSObject, UINavigationControllerDelegate {
     private weak var root: UIViewController?
     private weak var previousDelegate: UINavigationControllerDelegate?
-    private weak var leftOpeningPage: UIViewController?
-    private var returnInteraction: UIPercentDrivenInteractiveTransition?
-    private var rightEdgeGesture: UIScreenEdgePanGestureRecognizer?
     var opensFromLeft = false
     var rootDrawerOffset: CGFloat = 0
 
-    var usesRightEdgeReturn: Bool { navigation?.topViewController === leftOpeningPage && leftOpeningPage != nil }
-
     func install(on navigation: UINavigationController, root: UIViewController) {
-        self.navigation = navigation
         self.root = root
         if navigation.delegate !== self {
             previousDelegate = navigation.delegate
             navigation.delegate = self
-        }
-        if rightEdgeGesture == nil {
-            let gesture = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(rightEdgeChanged(_:)))
-            gesture.edges = .right
-            gesture.delegate = self
-            navigation.view.addGestureRecognizer(gesture)
-            rightEdgeGesture = gesture
         }
     }
 
@@ -177,67 +181,26 @@ final class LibraryNavigationTransitions: NSObject, UINavigationControllerDelega
 
     func navigationController(_ navigationController: UINavigationController, didShow viewController: UIViewController, animated: Bool) {
         previousDelegate?.navigationController?(navigationController, didShow: viewController, animated: animated)
-        if let page = leftOpeningPage, !navigationController.viewControllers.contains(where: { $0 === page }) {
-            leftOpeningPage = nil
-        }
-        navigationController.interactivePopGestureRecognizer?.isEnabled = !usesRightEdgeReturn && navigationController.viewControllers.count > 1
         navigationController.navigationBar.transform = CGAffineTransform(translationX: viewController === root ? rootDrawerOffset : 0, y: 0)
     }
 
     func navigationController(_ navigationController: UINavigationController, animationControllerFor operation: UINavigationController.Operation,
                               from fromVC: UIViewController, to toVC: UIViewController) -> UIViewControllerAnimatedTransitioning? {
         if operation == .push, fromVC === root, opensFromLeft {
-            leftOpeningPage = toVC
-            return LibraryLeftPageAnimator(operation: operation)
-        }
-        if operation == .pop, fromVC === leftOpeningPage, toVC === root {
-            return LibraryLeftPageAnimator(operation: operation)
+            return LibraryLeftPagePushAnimator()
         }
         return previousDelegate?.navigationController?(navigationController, animationControllerFor: operation, from: fromVC, to: toVC)
     }
 
     func navigationController(_ navigationController: UINavigationController,
                               interactionControllerFor animationController: UIViewControllerAnimatedTransitioning) -> UIViewControllerInteractiveTransitioning? {
-        if animationController is LibraryLeftPageAnimator { return returnInteraction }
-        return previousDelegate?.navigationController?(navigationController, interactionControllerFor: animationController)
-    }
-
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        usesRightEdgeReturn && navigation?.transitionCoordinator == nil
-    }
-
-    func beginRightEdgeReturn() {
-        guard usesRightEdgeReturn, navigation?.transitionCoordinator == nil else { return }
-        returnInteraction = UIPercentDrivenInteractiveTransition()
-        navigation?.popViewController(animated: true)
-    }
-
-    func updateRightEdgeReturn(progress: CGFloat) { returnInteraction?.update(min(max(progress, 0), 1)) }
-
-    func endRightEdgeReturn(completes: Bool) {
-        if completes { returnInteraction?.finish() } else { returnInteraction?.cancel() }
-        returnInteraction = nil
-    }
-
-    @objc private func rightEdgeChanged(_ gesture: UIScreenEdgePanGestureRecognizer) {
-        guard let view = navigation?.view else { return }
-        let progress = -gesture.translation(in: view).x / max(view.bounds.width, 1)
-        switch gesture.state {
-        case .began: beginRightEdgeReturn()
-        case .changed: updateRightEdgeReturn(progress: progress)
-        case .ended: endRightEdgeReturn(completes: progress > 0.45 || gesture.velocity(in: view).x < -600)
-        case .cancelled, .failed: endRightEdgeReturn(completes: false)
-        default: break
-        }
+        previousDelegate?.navigationController?(navigationController, interactionControllerFor: animationController)
     }
 }
 
-/// 镜像首层页面的水平位移，不改变文字、按钮布局方向或系统状态栏。
+/// 只改变右侧菜单首层页面的进入方向，所有返回操作继续使用系统转场。
 @MainActor
-final class LibraryLeftPageAnimator: NSObject, UIViewControllerAnimatedTransitioning {
-    let operation: UINavigationController.Operation
-    init(operation: UINavigationController.Operation) { self.operation = operation }
-
+final class LibraryLeftPagePushAnimator: NSObject, UIViewControllerAnimatedTransitioning {
     func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval {
         UIAccessibility.isReduceMotionEnabled ? 0.15 : 0.3
     }
@@ -249,13 +212,12 @@ final class LibraryLeftPageAnimator: NSObject, UIViewControllerAnimatedTransitio
             return
         }
         let container = context.containerView
-        let pushing = operation == .push
         let fromTransform = from.transform
         let toTransform = to.transform
         to.frame = context.finalFrame(for: destination)
-        if pushing { container.addSubview(to) } else { container.insertSubview(to, belowSubview: from) }
+        container.addSubview(to)
         let reduced = UIAccessibility.isReduceMotionEnabled
-        to.transform = reduced ? toTransform : toTransform.translatedBy(x: pushing ? -container.bounds.width : container.bounds.width * 0.3, y: 0)
+        to.transform = reduced ? toTransform : toTransform.translatedBy(x: -container.bounds.width, y: 0)
         let fromAlpha = from.alpha
         let toAlpha = to.alpha
         if reduced { to.alpha = 0 }
@@ -263,7 +225,7 @@ final class LibraryLeftPageAnimator: NSObject, UIViewControllerAnimatedTransitio
                        options: [.curveEaseInOut, .allowUserInteraction], animations: {
             to.transform = toTransform
             if reduced { from.alpha = 0; to.alpha = toAlpha }
-            else { from.transform = fromTransform.translatedBy(x: pushing ? container.bounds.width * 0.3 : -container.bounds.width, y: 0) }
+            else { from.transform = fromTransform.translatedBy(x: container.bounds.width * 0.3, y: 0) }
         }, completion: { _ in
             from.transform = fromTransform
             to.transform = toTransform
