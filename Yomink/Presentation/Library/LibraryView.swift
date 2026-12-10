@@ -25,24 +25,28 @@ struct LibraryView: View {
     }
 
     var body: some View {
-        GeometryReader { proxy in
-            let drawerWidth = drawerWidth(for: proxy.size)
-            let safeAreaInsets = proxy.safeAreaInsets
+        LibraryNavigationContainer(onRootCovered: resetDrawerAfterPresentation) {
+            GeometryReader { proxy in
+                let drawerWidth = drawerWidth(for: proxy.size)
+                let safeAreaInsets = proxy.safeAreaInsets
 
-            ZStack {
-                drawerRevealLayer(
-                    width: drawerWidth,
-                    safeAreaInsets: safeAreaInsets
-                )
+                ZStack {
+                    drawerRevealLayer(
+                        width: drawerWidth,
+                        safeAreaInsets: safeAreaInsets
+                    )
 
-                mainSurface(width: drawerWidth)
-                    .offset(x: mainOffset(width: drawerWidth))
-                    .animation(Self.drawerAnimation, value: isDrawerOpen)
+                    mainSurface(width: drawerWidth)
+                        .offset(x: mainOffset(width: drawerWidth))
+                        .animation(Self.drawerAnimation, value: isDrawerOpen)
+                }
+                .background(LibraryPageStyle.background)
+                .clipped()
             }
-            .background(LibraryPageStyle.background)
-            .clipped()
+            .ignoresSafeArea(.all)
+        } destinations: {
+            routeLinks
         }
-        .ignoresSafeArea(.all)
         .statusBar(hidden: activeReaderBook != nil && isReaderStatusBarHidden)
         .alert(
             viewModel.importErrorTitle,
@@ -90,7 +94,7 @@ struct LibraryView: View {
                         .padding(.bottom, safeAreaInsets.bottom)
                         .background(SidebarStyle.background)
                         .offset(x: isDrawerOpen ? 0 : -width * 0.18)
-                        .allowsHitTesting(isDrawerOpen)
+                        .allowsHitTesting(isDrawerOpen && isDrawerInputEnabled)
 
                     Spacer(minLength: 0)
                 }
@@ -106,7 +110,7 @@ struct LibraryView: View {
                         .padding(.bottom, safeAreaInsets.bottom)
                         .background(SidebarStyle.background)
                         .offset(x: isDrawerOpen ? 0 : width * 0.18)
-                        .allowsHitTesting(isDrawerOpen)
+                        .allowsHitTesting(isDrawerOpen && isDrawerInputEnabled)
                 }
             }
         }
@@ -128,10 +132,12 @@ struct LibraryView: View {
                     }
                     .gesture(closeDragGesture(width: width))
                     .accessibilityLabel(Text("library.drawer.close"))
+                    .allowsHitTesting(isDrawerInputEnabled)
             }
         }
     }
 
+    // 内层只显示随侧栏一起移动的书架导航栏，页面跳转统一由外层导航承载。
     private var libraryNavigationView: some View {
         NavigationView {
             ZStack {
@@ -141,13 +147,12 @@ struct LibraryView: View {
                 contentView
                     .padding(24)
 
-                routeLinks
-
                 if viewModel.isImporting {
                     importingOverlay
                 }
             }
             .navigationTitle("app.title")
+            .navigationBarHidden(false)
             .navigationBarTitleDisplayMode(.inline)
             .disabled(viewModel.isImporting)
             .toolbar {
@@ -172,7 +177,8 @@ struct LibraryView: View {
                     isPresented: $isImportPickerPresented,
                     allowedContentTypes: [Self.txtContentType],
                     asCopy: true,
-                    allowsMultipleSelection: false
+                    allowsMultipleSelection: false,
+                    onPresented: resetDrawerAfterPresentation
                 ) { result in
                     guard case let .ready(services) = environment.bootstrapState else {
                         return
@@ -189,7 +195,8 @@ struct LibraryView: View {
                     isPresented: $isBatchImportPickerPresented,
                     allowedContentTypes: [.folder],
                     asCopy: false,
-                    allowsMultipleSelection: false
+                    allowsMultipleSelection: false,
+                    onPresented: resetDrawerAfterPresentation
                 ) { result in
                     guard case let .ready(services) = environment.bootstrapState else {
                         return
@@ -441,6 +448,7 @@ struct LibraryView: View {
                         reloadBooksIfReady()
                     }
                 )
+                .navigationBarHidden(false)
             } label: {
                 EmptyView()
             }
@@ -457,6 +465,7 @@ struct LibraryView: View {
                         openBookAfterRouteDismissal(book)
                     }
                 )
+                .navigationBarHidden(false)
             } label: {
                 EmptyView()
             }
@@ -473,6 +482,7 @@ struct LibraryView: View {
                         openBookAfterRouteDismissal(book)
                     }
                 )
+                .navigationBarHidden(false)
             } label: {
                 EmptyView()
             }
@@ -490,6 +500,7 @@ struct LibraryView: View {
                         openBookAfterRouteDismissal(book)
                     }
                 )
+                .navigationBarHidden(false)
             } label: {
                 EmptyView()
             }
@@ -507,6 +518,7 @@ struct LibraryView: View {
                         openBookAfterRouteDismissal(book)
                     }
                 )
+                .navigationBarHidden(false)
             } label: {
                 EmptyView()
             }
@@ -534,6 +546,7 @@ struct LibraryView: View {
                         )
                     }
                 )
+                .navigationBarHidden(false)
             } label: {
                 EmptyView()
             }
@@ -562,6 +575,7 @@ struct LibraryView: View {
                             closeImportRoute()
                         }
                     )
+                    .navigationBarHidden(false)
                 } else {
                     EmptyView()
                 }
@@ -1130,23 +1144,34 @@ struct LibraryView: View {
         }
     }
 
-    private func requestImportFromDrawer() {
-        closeDrawer()
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.drawerAnimationDuration + 0.02) {
-            isImportPickerPresented = true
+    private var isDrawerInputEnabled: Bool {
+        activeRoute == nil && activeReaderBook == nil
+            && !isImportPickerPresented && !isBatchImportPickerPresented
+    }
+
+    private func resetDrawerAfterPresentation() {
+        // 新页面完成推入或选择器完成呈现后，才在被遮住的底层复位，返回时直接显示书架。
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            isDrawerOpen = false
+            activeDrawer = nil
         }
+    }
+
+    private func requestImportFromDrawer() {
+        guard isDrawerInputEnabled else { return }
+        isImportPickerPresented = true
     }
 
     private func requestBatchImportFromDrawer() {
-        closeDrawer()
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.drawerAnimationDuration + 0.02) {
-            isBatchImportPickerPresented = true
-        }
+        guard isDrawerInputEnabled else { return }
+        isBatchImportPickerPresented = true
     }
 
     private func openRouteFromDrawer(_ route: LibraryRoute) {
+        guard isDrawerInputEnabled else { return }
         activeRoute = route
-        closeDrawer()
     }
 
     private func openBookAfterRouteDismissal(_ book: Book, onOpened: (() -> Void)? = nil) {

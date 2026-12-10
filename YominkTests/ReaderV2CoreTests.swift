@@ -2,9 +2,84 @@ import XCTest
 import CoreText
 import UIKit
 import SwiftUI
+import UniformTypeIdentifiers
 @testable import Yomink
 
 final class ReaderV2CoreTests: XCTestCase {
+    @MainActor
+    func testDrawerPagePushUsesFullWidthOuterNavigationAndResetsOnlyAfterCoveringRoot() async throws {
+        let widths: [CGFloat] = [375, 812]
+        let sides: [CGFloat] = [-1, 1]
+        for width in widths {
+            for side in sides {
+                let state = LibraryDrawerNavigationTestState()
+                let root = UIHostingController(rootView: LibraryDrawerNavigationTestPage(state: state, offset: side * 280))
+                let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: width, height: 812))
+                window.rootViewController = root
+                window.makeKeyAndVisible()
+                defer { window.isHidden = true; window.rootViewController = nil }
+                func descendants(_ controller: UIViewController) -> [UIViewController] {
+                    [controller] + controller.children.flatMap { descendants($0) }
+                }
+                try await waitForImportUI {
+                    let controllers = descendants(root).compactMap { $0 as? UINavigationController }
+                    return controllers.count == 2 && controllers.first?.isNavigationBarHidden == true
+                        && controllers.last?.isNavigationBarHidden == false
+                }
+                let navigations = descendants(root).compactMap { $0 as? UINavigationController }
+                let outer = try XCTUnwrap(navigations.first)
+                let shelf = try XCTUnwrap(navigations.last)
+                XCTAssertTrue(outer.isNavigationBarHidden)
+                XCTAssertFalse(shelf.isNavigationBarHidden, "书架导航栏应保留现有外观")
+                XCTAssertTrue(state.drawerIsOpen)
+                XCTAssertEqual(state.coveredCount, 0)
+                state.isActive = true
+                XCTAssertTrue(state.drawerIsOpen, "点击跳转不能先收回侧栏露出书架")
+                try await waitForImportUI {
+                    outer.viewControllers.count == 2 && outer.transitionCoordinator == nil && state.coveredCount == 1
+                }
+                XCTAssertEqual(shelf.viewControllers.count, 1, "不能在横移的内层书架导航中推入页面")
+                XCTAssertFalse(state.drawerIsOpen)
+                XCTAssertFalse(outer.isNavigationBarHidden)
+                let page = try XCTUnwrap(outer.topViewController)
+                page.view.layoutIfNeeded()
+                let frame = page.view.convert(page.view.bounds, to: window)
+                XCTAssertEqual(frame.minX, window.bounds.minX, accuracy: 1)
+                XCTAssertEqual(frame.width, window.bounds.width, accuracy: 1, "目标页应覆盖完整窗口，不受侧栏偏移影响")
+                outer.popViewController(animated: true)
+                try await waitForImportUI {
+                    outer.viewControllers.count == 1 && outer.transitionCoordinator == nil && !state.isActive
+                }
+                XCTAssertFalse(state.drawerIsOpen, "返回书架不能重新弹出原侧栏")
+                XCTAssertTrue(outer.isNavigationBarHidden)
+                XCTAssertFalse(shelf.isNavigationBarHidden)
+            }
+        }
+    }
+
+    @MainActor
+    func testDocumentPickerResetsDrawerAfterPresentationCompletion() throws {
+        let presenter = DeferredDocumentPickerPresentationController()
+        let window = makeTestWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = presenter
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        var drawerIsOpen = true
+        var didReadFile = false
+        let picker = DocumentPickerPresenter(
+            isPresented: .constant(true), allowedContentTypes: [.plainText],
+            onPresented: { drawerIsOpen = false },
+            onCompletion: { _ in didReadFile = true }
+        )
+        let coordinator = picker.makeCoordinator()
+        coordinator.presentPickerIfNeeded(from: presenter)
+        XCTAssertTrue(presenter.requestedController is UIDocumentPickerViewController)
+        XCTAssertTrue(drawerIsOpen, "选择器转场开始前不能露出书架")
+        presenter.presentationCompletion?()
+        XCTAssertFalse(drawerIsOpen, "选择器完成呈现后才复位底层侧栏")
+        XCTAssertFalse(didReadFile, "呈现回调不能影响原来的文件读取链路")
+    }
+
     func testTextDecoderHonorsUTF16BOMAndRejectsMalformedDeclaredUnicode() throws {
         let decoder = TXTTextDecoder()
         let expected = "第一章\n正文😀"
@@ -3157,6 +3232,129 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testReaderStatusBarDeferralFreezesRootStyleButKeepsIdleTimerUpdates() async throws {
+        let host = UIViewController()
+        let root = YominkHostingController(rootView: StatusBarReaderTestHost(controller: host))
+        let window = makeTestWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        let originalIdleTimer = UIApplication.shared.isIdleTimerDisabled
+        defer {
+            UIApplication.shared.isIdleTimerDisabled = originalIdleTimer
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        try await waitForImportUI { host.viewIfLoaded?.window != nil }
+        let originalStyle = root.preferredStatusBarStyle
+        let originalChild = root.childForStatusBarStyle
+        var hiddenChanges: [Bool] = []
+        let appearance = ReaderSystemAppearanceController(hostViewController: host, onStatusBarHiddenChange: { hiddenChanges.append($0) })
+        var settings = ReaderSettings.default
+        settings.keepScreenAwake = true
+        appearance.deferStatusBarUpdates()
+        // 同一转场可能触发多次菜单、设置或自动阅读刷新，不能覆盖冻结时的偏好。
+        for menuVisible in [false, true, false] {
+            appearance.update(settings: settings, theme: .dark, isViewVisible: true,
+                              isTopBarVisible: menuVisible, isSettingsPanelVisible: false,
+                              isAutoReadPanelVisible: false, isAutoReading: true)
+            appearance.deferStatusBarUpdates()
+            XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled, "冻结状态栏不能暂停正常防休眠逻辑")
+            XCTAssertFalse(appearance.prefersStatusBarHidden)
+            XCTAssertEqual(appearance.preferredStatusBarStyle, .darkContent, "转场期间不能提前切换到深色阅读主题的白色状态栏")
+            XCTAssertTrue(hiddenChanges.isEmpty)
+            XCTAssertEqual(root.preferredStatusBarStyle, originalStyle)
+            XCTAssertTrue(root.childForStatusBarStyle === originalChild)
+        }
+        appearance.resumeStatusBarUpdates()
+        XCTAssertEqual(hiddenChanges, [true])
+        XCTAssertTrue(appearance.prefersStatusBarHidden)
+        XCTAssertEqual(root.preferredStatusBarStyle, .lightContent)
+        appearance.reset()
+        XCTAssertEqual(hiddenChanges, [true, false])
+        XCTAssertEqual(root.preferredStatusBarStyle, originalStyle)
+        XCTAssertTrue(root.childForStatusBarStyle === originalChild)
+    }
+
+    @MainActor
+    func testCancelledReaderStatusBarDeferralNeverEmitsHiddenOrKeepsStalePreference() {
+        let originalIdleTimer = UIApplication.shared.isIdleTimerDisabled
+        defer { UIApplication.shared.isIdleTimerDisabled = originalIdleTimer }
+        var changes: [Bool] = []
+        let appearance = ReaderSystemAppearanceController(onStatusBarHiddenChange: { changes.append($0) })
+        let settings = ReaderSettings.default
+        appearance.deferStatusBarUpdates()
+        appearance.update(settings: settings, theme: .dark, isViewVisible: true,
+                          isTopBarVisible: false, isSettingsPanelVisible: false,
+                          isAutoReadPanelVisible: false, isAutoReading: false)
+        // 取消返回时会先调用阅读页 viewWillDisappear，记录不可见后才解除冻结。
+        appearance.update(settings: settings, theme: .dark, isViewVisible: false,
+                          isTopBarVisible: false, isSettingsPanelVisible: false,
+                          isAutoReadPanelVisible: false, isAutoReading: false)
+        appearance.resumeStatusBarUpdates()
+        XCTAssertTrue(changes.isEmpty)
+        XCTAssertFalse(appearance.prefersStatusBarHidden)
+        appearance.deferStatusBarUpdates()
+        appearance.reset()
+        appearance.update(settings: settings, theme: .standard, isViewVisible: true,
+                          isTopBarVisible: false, isSettingsPanelVisible: false,
+                          isAutoReadPanelVisible: false, isAutoReading: false)
+        XCTAssertEqual(changes, [true], "reset 必须清除冻结，不能阻止以后重新进入阅读时接管")
+    }
+
+    @MainActor
+    func testReaderAuxiliaryInteractiveReturnKeepsStatusBarUntilFinishedAndSurvivesCancellation() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        var hiddenChanges: [Bool] = []
+        let reader = ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: repository,
+                                            onClose: {}, onStatusBarHiddenChange: { hiddenChanges.append($0) })
+        let navigation = UINavigationController(rootViewController: reader)
+        let originalIdleTimer = UIApplication.shared.isIdleTimerDisabled
+        let driver = ReaderAuxiliaryReturnTestDriver()
+        navigation.delegate = driver
+        let window = makeTestWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        defer {
+            navigation.delegate = nil
+            window.isHidden = true
+            window.rootViewController = nil
+            UIApplication.shared.isIdleTimerDisabled = originalIdleTimer
+        }
+        try await waitForImportUI { reader.viewIfLoaded?.window != nil && reader.prefersStatusBarHidden }
+        let auxiliary = ReaderFilterRulesViewController(bookID: book.id, repository: repository, rules: [], onRulesChanged: { _ in })
+        navigation.setNavigationBarHidden(false, animated: false)
+        navigation.pushViewController(auxiliary, animated: false)
+        try await waitForImportUI { navigation.topViewController === auxiliary && !reader.prefersStatusBarHidden }
+        for cancel in [true, false] {
+            hiddenChanges.removeAll()
+            driver.interaction = UIPercentDrivenInteractiveTransition()
+            navigation.popViewController(animated: true)
+            try await waitForImportUI { navigation.transitionCoordinator?.isInteractive == true }
+            driver.interaction?.update(0.35)
+            try await Task.sleep(nanoseconds: 50_000_000)
+            XCTAssertFalse(reader.prefersStatusBarHidden, "辅助页面仍在屏幕上时不能提前隐藏状态栏")
+            XCTAssertFalse(hiddenChanges.contains(true))
+            XCTAssertFalse(navigation.isNavigationBarHidden)
+            if cancel { driver.interaction?.cancel() } else { driver.interaction?.finish() }
+            try await waitForImportUI { navigation.transitionCoordinator == nil }
+            driver.interaction = nil
+            if cancel {
+                XCTAssertTrue(navigation.topViewController === auxiliary)
+                XCTAssertFalse(reader.prefersStatusBarHidden)
+                XCTAssertFalse(hiddenChanges.contains(true), "取消侧滑不能出现隐藏再显示的闪烁")
+                XCTAssertFalse(navigation.isNavigationBarHidden)
+            } else {
+                try await waitForImportUI { reader.prefersStatusBarHidden && navigation.isNavigationBarHidden }
+                XCTAssertTrue(navigation.topViewController === reader)
+                XCTAssertEqual(hiddenChanges, [true])
+            }
+        }
+    }
+
+    @MainActor
     func testReaderStatusBarStyleTracksTopMenuAndRestoresThroughSwiftUIHosting() async throws {
         let reader = UIViewController()
         let root = YominkHostingController(rootView:
@@ -3925,4 +4123,88 @@ private struct StatusBarReaderTestHost: UIViewControllerRepresentable {
     let controller: UIViewController
     func makeUIViewController(context: Context) -> UIViewController { controller }
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
+}
+
+private final class LibraryDrawerNavigationTestState: ObservableObject {
+    @Published var isActive = false
+    @Published var drawerIsOpen = true
+    var coveredCount = 0
+}
+
+private struct LibraryDrawerNavigationTestPage: View {
+    @ObservedObject var state: LibraryDrawerNavigationTestState
+    let offset: CGFloat
+
+    var body: some View {
+        LibraryNavigationContainer(onRootCovered: {
+            state.coveredCount += 1
+            state.drawerIsOpen = false
+        }) {
+            ZStack {
+                Color.gray
+                NavigationView {
+                    Color.white
+                        .navigationTitle("书架")
+                        .navigationBarHidden(false)
+                }
+                .navigationViewStyle(.stack)
+                .offset(x: state.drawerIsOpen ? offset : 0)
+            }
+        } destinations: {
+            NavigationLink(isActive: $state.isActive) {
+                Text("目标页")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .navigationTitle("目标页")
+                    .navigationBarHidden(false)
+            } label: { EmptyView() }
+            .hidden()
+            .frame(width: 0, height: 0)
+        }
+    }
+}
+
+private final class DeferredDocumentPickerPresentationController: UIViewController {
+    var requestedController: UIViewController?
+    var presentationCompletion: (() -> Void)?
+
+    override func present(_ controller: UIViewController, animated: Bool, completion: (() -> Void)? = nil) {
+        requestedController = controller
+        presentationCompletion = completion
+    }
+}
+
+/// 使用公开的交互转场接口驱动返回完成与取消，验证真实阅读控制器的生命周期接线。
+@MainActor
+private final class ReaderAuxiliaryReturnTestDriver: NSObject, UINavigationControllerDelegate, UIViewControllerAnimatedTransitioning {
+    var interaction: UIPercentDrivenInteractiveTransition?
+
+    func navigationController(_ navigationController: UINavigationController,
+                              animationControllerFor operation: UINavigationController.Operation,
+                              from fromVC: UIViewController, to toVC: UIViewController) -> UIViewControllerAnimatedTransitioning? {
+        operation == .pop ? self : nil
+    }
+
+    func navigationController(_ navigationController: UINavigationController,
+                              interactionControllerFor animationController: UIViewControllerAnimatedTransitioning) -> UIViewControllerInteractiveTransitioning? {
+        interaction
+    }
+
+    func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval { 0.2 }
+
+    func animateTransition(using context: UIViewControllerContextTransitioning) {
+        guard let source = context.viewController(forKey: .from), let destination = context.viewController(forKey: .to) else {
+            context.completeTransition(false)
+            return
+        }
+        let container = context.containerView
+        destination.view.frame = context.finalFrame(for: destination)
+        container.insertSubview(destination.view, belowSubview: source.view)
+        UIView.animate(withDuration: transitionDuration(using: context), animations: {
+            source.view.transform = CGAffineTransform(translationX: container.bounds.width, y: 0)
+        }, completion: { _ in
+            let completed = !context.transitionWasCancelled
+            source.view.transform = .identity
+            context.completeTransition(completed)
+        })
+    }
 }

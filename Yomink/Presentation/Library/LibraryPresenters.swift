@@ -2,11 +2,72 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+/// 所有页面从完整的侧栏与书架画面推入；书架自己的导航栏不参与页面路由。
+struct LibraryNavigationContainer<Content: View, Destinations: View>: View {
+    private let content: Content
+    private let destinations: Destinations
+    private let onRootCovered: () -> Void
+
+    init(
+        onRootCovered: @escaping () -> Void,
+        @ViewBuilder content: () -> Content,
+        @ViewBuilder destinations: () -> Destinations
+    ) {
+        self.onRootCovered = onRootCovered
+        self.content = content()
+        self.destinations = destinations()
+    }
+
+    var body: some View {
+        NavigationView {
+            content
+                .background {
+                    destinations
+                    LibraryRootVisibilityObserver(onCovered: onRootCovered)
+                        .frame(width: 0, height: 0)
+                }
+                .navigationBarHidden(true)
+        }
+        .navigationViewStyle(.stack)
+    }
+}
+
+/// 使用 UIKit 完整离场回调，不用固定延迟或 SwiftUI 提前触发的 onDisappear 判断转场完成。
+private struct LibraryRootVisibilityObserver: UIViewControllerRepresentable {
+    let onCovered: () -> Void
+
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        controller.onCovered = onCovered
+        return controller
+    }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.onCovered = onCovered
+    }
+
+    final class Controller: UIViewController {
+        var onCovered: (() -> Void)?
+
+        override func loadView() {
+            view = UIView()
+            view.backgroundColor = .clear
+            view.isUserInteractionEnabled = false
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            onCovered?()
+        }
+    }
+}
+
 struct DocumentPickerPresenter: UIViewControllerRepresentable {
     @Binding fileprivate var isPresented: Bool
     fileprivate let allowedContentTypes: [UTType]
     fileprivate var asCopy = true
     fileprivate var allowsMultipleSelection = false
+    fileprivate let onPresented: () -> Void
     fileprivate let onCompletion: (Result<[URL], Error>) -> Void
 
     init(
@@ -14,12 +75,14 @@ struct DocumentPickerPresenter: UIViewControllerRepresentable {
         allowedContentTypes: [UTType],
         asCopy: Bool = true,
         allowsMultipleSelection: Bool = false,
+        onPresented: @escaping () -> Void,
         onCompletion: @escaping (Result<[URL], Error>) -> Void
     ) {
         self._isPresented = isPresented
         self.allowedContentTypes = allowedContentTypes
         self.asCopy = asCopy
         self.allowsMultipleSelection = allowsMultipleSelection
+        self.onPresented = onPresented
         self.onCompletion = onCompletion
     }
 
@@ -74,7 +137,9 @@ struct DocumentPickerPresenter: UIViewControllerRepresentable {
             picker.presentationController?.delegate = self
             picker.allowsMultipleSelection = parent.allowsMultipleSelection
             self.picker = picker
-            viewController.present(picker, animated: true)
+            viewController.present(picker, animated: true) { [weak self] in
+                self?.parent.onPresented()
+            }
         }
 
         func dismissPickerIfNeeded() {

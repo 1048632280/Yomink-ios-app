@@ -172,12 +172,16 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        let isReturningFromAuxiliaryPage = isReturningFromAuxiliaryPageDuringTransition()
+        if isReturningFromAuxiliaryPage {
+            systemAppearanceController.deferStatusBarUpdates()
+        }
         isViewVisible = true
         HostingControllerHomeIndicatorBridge.ensureInstalledForCurrentlyRegisteredClasses()
         refreshHomeIndicatorDeferralPreferences()
         restoreReaderInteractivePopGesture()
         bindReaderGesturesToInteractivePopIfNeeded()
-        if deferNavigationBarHidingForAuxiliaryReturn() {
+        if isReturningFromAuxiliaryPage {
             scheduleNavigationBarHidingAfterAuxiliaryReturn()
         } else {
             navigationController?.setNavigationBarHidden(true, animated: animated)
@@ -188,8 +192,9 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        // 确保嵌入的阅读控制器已进入窗口后，根容器收到最新状态栏颜色。
+        // 成功返回且子页面完全离场后才接管状态栏；间接的菜单/自动阅读更新也经过同一冻结入口。
         updateSystemAppearance()
+        systemAppearanceController.resumeStatusBarUpdates()
         restoreReaderInteractivePopGesture()
         bindReaderGesturesToInteractivePopIfNeeded()
         if navigationController?.topViewController === navigationStackControllerForReader() {
@@ -213,6 +218,8 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         pauseAutoReadingForBackground()
         saveProgressImmediately()
         updateSystemAppearance()
+        // 取消侧滑会重新触发离场，先记录不可见状态，再解除冻结，不能短暂隐藏辅助页状态栏。
+        systemAppearanceController.resumeStatusBarUpdates()
     }
 
     func update(book: Book) {
@@ -1844,16 +1851,17 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         }
     }
 
-    private func deferNavigationBarHidingForAuxiliaryReturn() -> Bool {
-        guard transitionCoordinator != nil,
-              let navigationController,
+    private func isReturningFromAuxiliaryPageDuringTransition() -> Bool {
+        guard let transitionCoordinator,
               let readerStackController = navigationStackControllerForReader(),
-              let topViewController = navigationController.topViewController
+              let source = transitionCoordinator.viewController(forKey: .from),
+              let destination = transitionCoordinator.viewController(forKey: .to)
         else {
             return false
         }
 
-        return topViewController !== readerStackController
+        // 交互式返回开始时 topViewController 可能已是目标，必须依据转场双方判断。
+        return destination === readerStackController && source !== readerStackController
     }
 
     private func scheduleNavigationBarHidingAfterAuxiliaryReturn() {

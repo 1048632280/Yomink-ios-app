@@ -38,78 +38,74 @@ struct LibrarySidebarView: View {
     }
 
     var body: some View {
-        NavigationView {
-            VStack(spacing: 0) {
-                displayControls
+        VStack(spacing: 0) {
+            displayControls
 
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        groupHeader
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    groupHeader
 
-                        if favoriteBookCount > 0 {
-                            Button {
-                                onSelectScope(.favorites)
-                            } label: {
-                                SidebarItemRow(
-                                    verbatimTitle: favoriteTitle,
-                                    isSelected: selectedScope == .favorites
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        }
-
+                    if favoriteBookCount > 0 {
                         Button {
-                            onSelectScope(.ungrouped)
+                            onSelectScope(.favorites)
                         } label: {
                             SidebarItemRow(
-                                localizedTitle: "sidebar.ungrouped",
-                                isSelected: selectedScope == .ungrouped
-                            )
-                        }
-                        .buttonStyle(.plain)
-
-                        ForEach(groups) { group in
-                            Button {
-                                onSelectScope(.group(group.id))
-                            } label: {
-                                SidebarItemRow(
-                                    verbatimTitle: groupTitle(group),
-                                    isSelected: selectedScope == .group(group.id)
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        }
-
-                        Button {
-                            onOpenGroupsPage()
-                        } label: {
-                            SidebarItemRow(
-                                localizedTitle: "sidebar.manageGroups"
+                                verbatimTitle: favoriteTitle,
+                                isSelected: selectedScope == .favorites
                             )
                         }
                         .buttonStyle(.plain)
                     }
-                    .padding(.bottom, SidebarStyle.groupHeaderHeight)
-                }
 
-                sectionGap
+                    Button {
+                        onSelectScope(.ungrouped)
+                    } label: {
+                        SidebarItemRow(
+                            localizedTitle: "sidebar.ungrouped",
+                            isSelected: selectedScope == .ungrouped
+                        )
+                    }
+                    .buttonStyle(.plain)
 
-                Button {
-                    onOpenSettingsPage()
-                } label: {
-                    SidebarItemRow(
-                        localizedTitle: "settings.title"
-                    )
+                    ForEach(groups) { group in
+                        Button {
+                            onSelectScope(.group(group.id))
+                        } label: {
+                            SidebarItemRow(
+                                verbatimTitle: groupTitle(group),
+                                isSelected: selectedScope == .group(group.id)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Button {
+                        onOpenGroupsPage()
+                    } label: {
+                        SidebarItemRow(
+                            localizedTitle: "sidebar.manageGroups"
+                        )
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
+                .padding(.bottom, SidebarStyle.groupHeaderHeight)
             }
-            .navigationBarHidden(true)
-            .background(SidebarStyle.background)
-            .onChange(of: settings) { nextSettings in
-                librarySettings = nextSettings ?? .default
+
+            sectionGap
+
+            Button {
+                onOpenSettingsPage()
+            } label: {
+                SidebarItemRow(
+                    localizedTitle: "settings.title"
+                )
             }
+            .buttonStyle(.plain)
         }
-        .navigationViewStyle(.stack)
+        .background(SidebarStyle.background)
+        .onChange(of: settings) { nextSettings in
+            librarySettings = nextSettings ?? .default
+        }
     }
 
     private var displayControls: some View {

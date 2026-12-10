@@ -23,50 +23,46 @@ struct AddBookSidebarView: View {
     }
 
     var body: some View {
-        NavigationView {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    Button {
-                        onImportFromFile()
-                    } label: {
-                        SidebarItemRow(localizedTitle: "add.import.file")
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        onImportFromFolder()
-                    } label: {
-                        SidebarItemRow(localizedTitle: "add.import.folder")
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        onOpenTagsPage()
-                    } label: {
-                        SidebarItemRow(localizedTitle: "tags.page.title")
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        onOpenHistoryPage()
-                    } label: {
-                        SidebarItemRow(localizedTitle: "add.reading.history")
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        onOpenRandomPickerPage()
-                    } label: {
-                        SidebarItemRow(localizedTitle: "randomPicker.title")
-                    }
-                    .buttonStyle(.plain)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                Button {
+                    onImportFromFile()
+                } label: {
+                    SidebarItemRow(localizedTitle: "add.import.file")
                 }
-                .padding(.top, SidebarStyle.groupHeaderHeight)
-                .padding(.bottom, SidebarStyle.groupHeaderHeight)
+                .buttonStyle(.plain)
+
+                Button {
+                    onImportFromFolder()
+                } label: {
+                    SidebarItemRow(localizedTitle: "add.import.folder")
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    onOpenTagsPage()
+                } label: {
+                    SidebarItemRow(localizedTitle: "tags.page.title")
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    onOpenHistoryPage()
+                } label: {
+                    SidebarItemRow(localizedTitle: "add.reading.history")
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    onOpenRandomPickerPage()
+                } label: {
+                    SidebarItemRow(localizedTitle: "randomPicker.title")
+                }
+                .buttonStyle(.plain)
             }
-            .navigationBarHidden(true)
-            .background(SidebarStyle.background)
+            .padding(.top, SidebarStyle.groupHeaderHeight)
+            .padding(.bottom, SidebarStyle.groupHeaderHeight)
         }
-        .navigationViewStyle(.stack)
+        .background(SidebarStyle.background)
     }
 }

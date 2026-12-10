@@ -32,6 +32,7 @@ final class ReaderSystemAppearanceController {
     private let onStatusBarHiddenChange: (Bool) -> Void
     private(set) var state = ReaderSystemAppearanceState.initial
     private(set) var lastStatusBarHidden = false
+    private var deferredStatusBarState: ReaderSystemAppearanceState?
 
     init(
         hostViewController: UIViewController? = nil,
@@ -42,11 +43,12 @@ final class ReaderSystemAppearanceController {
     }
 
     var prefersStatusBarHidden: Bool {
-        Self.shouldHideStatusBar(for: state)
+        Self.shouldHideStatusBar(for: deferredStatusBarState ?? state)
     }
 
     var preferredStatusBarStyle: UIStatusBarStyle {
-        state.isTopBarVisible || state.theme.isDark ? .lightContent : .darkContent
+        let appearance = deferredStatusBarState ?? state
+        return appearance.isTopBarVisible || appearance.theme.isDark ? .lightContent : .darkContent
     }
 
     func update(
@@ -70,7 +72,20 @@ final class ReaderSystemAppearanceController {
         refresh()
     }
 
+    // 侧滑返回期间冻结状态栏偏好和根容器通知，阅读可见性与防休眠逻辑仍实时更新。
+    func deferStatusBarUpdates() {
+        guard deferredStatusBarState == nil else { return }
+        deferredStatusBarState = state
+    }
+
+    func resumeStatusBarUpdates() {
+        guard deferredStatusBarState != nil else { return }
+        deferredStatusBarState = nil
+        refresh()
+    }
+
     func reset() {
+        deferredStatusBarState = nil
         state = .initial
         UIApplication.shared.isIdleTimerDisabled = false
         notifyStatusBarHiddenIfNeeded(forceValue: false)
@@ -80,6 +95,7 @@ final class ReaderSystemAppearanceController {
     func refresh() {
         UIApplication.shared.isIdleTimerDisabled = state.isViewVisible
             && (state.settings.normalized.keepScreenAwake || state.isAutoReading)
+        guard deferredStatusBarState == nil else { return }
         notifyStatusBarHiddenIfNeeded(forceValue: nil)
         refreshStatusBarPreferences()
     }
