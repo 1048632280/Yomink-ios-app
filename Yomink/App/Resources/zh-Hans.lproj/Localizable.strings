@@ -349,3 +349,6 @@
 "import.local.confirm.message" = "是否导入文件：%@";
 "import.local.loading" = "正在读取图书…";
 "import.local.readError" = "无法读取图书：%@";
+"import.local.discard.message" = "是否放弃导入书本？";
+"import.local.discard.continue" = "继续导入";
+"import.local.discard.confirm" = "放弃";

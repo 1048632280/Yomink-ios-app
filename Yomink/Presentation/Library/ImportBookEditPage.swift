@@ -4,8 +4,8 @@ import UIKit
 
 /// AppDelegate 在系统确认窗之后打开此页，先异步读取，再展示现有元信息表单。
 struct LocalTextImportPage: View {
+    @EnvironmentObject private var environment: AppEnvironment
     let sourceURL: URL
-    let services: AppServices
     let onImported: () -> Void
     let onOpenExistingBook: (Book) -> Void
     let onCancel: () -> Void
@@ -14,7 +14,7 @@ struct LocalTextImportPage: View {
 
     var body: some View {
         Group {
-            if let document {
+            if let document, case let .ready(services) = environment.bootstrapState {
                 ImportBookEditPage(preview: document.preview, importService: services.importService,
                                    repository: services.libraryRepository, localDocument: document,
                                    onImported: onImported, onOpenExistingBook: onOpenExistingBook, onCancel: onCancel)
@@ -23,6 +23,8 @@ struct LocalTextImportPage: View {
                     LibraryPageStyle.background.ignoresSafeArea()
                     if let errorMessage {
                         Text(errorMessage).foregroundColor(.secondary).padding(24)
+                    } else if case let .failed(message) = environment.bootstrapState {
+                        Text(message).foregroundColor(.secondary).padding(24)
                     } else {
                         ProgressView("import.local.loading")
                     }

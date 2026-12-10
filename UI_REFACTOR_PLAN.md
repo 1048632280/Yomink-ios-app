@@ -230,3 +230,12 @@
 - 书架内文件/文件夹选择导入仍使用原有文件访问流程。外部导入完成通知书架刷新，重复书籍可关闭导入页并打开已有书籍。阅读页面逻辑不变。
 - 新回归覆盖实际 AppDelegate 打开回调产生原生确认窗、加载页面显示元信息、Inbox 读取后源文件消失仍可编辑入库和查重、读取失败保留来源以及清理边界。旧 Scene/Relay 测试已移除，窗口测试恢复非 Scene 宿主。
 - Windows 本机无法运行 Xcode/iOS 测试，仅做静态检查；不会以这些新用例尚未执行的状态宣称 iOS 15.5 真机问题已解决。按用户要求推送后不跟踪 Actions。
+
+### 2026-12-10 清理上一版额外阻断条件，逐步对应参考入口（取代上一节的等待与队列）
+
+- 用户要求完整照参考链路实现。删除上一版额外加入的 Combine 服务订阅、pendingDocuments 队列、isPresentingImport 标记、DispatchWorkItem 调度、App 激活回调、bootstrap 就绪判断、窗口挂载与转场检查、重试和 finishDocument。不存在新旧两条共享接收路径。
+- 当前 AppDelegate 的 application(_:open:options:) 与参考一致：每次调用都安排主队列 0.3 秒后执行 applicationOpenURL，并立即返回 true。延迟方法按 isFileURL、fileExistsAtPath、txt 后缀判断，再直接从当前顶层控制器弹原生确认窗。服务初始化状态不再阻挡确认窗。
+- 导入页返回也按参考先弹“是否放弃导入书本”，选择继续则留在页面，选择放弃再返回；初始是否导入文件的取消仍直接清理该 Inbox 副本。
+- 取消确认清理单个 Inbox 副本；确认后关闭确认窗，有导航栈就 push 导入页，没有则用导航容器 present。导入页接收 App 环境，在页内处理服务状态，先后台读取并分章，保留内存中的正文和 ImportedChapterDraft；之后清理 Inbox，显示元信息表单，提交时直接复用已准备的章节，不重复读取或分章。
+- 现有数据库、正文哈希查重、标签、元信息编辑和阅读器存储格式继续使用项目实现，避免按参考 App 的私有 plist 结构破坏现有书架；UTF-8/中文解码沿用项目已有解码器。读取失败不删除来源、清理仅限本 App Inbox，这两处保护保留，不会在确认窗前增加等待或返回条件。
+- AppDelegate 回调测试覆盖 bootstrapping、failed、ready 三种状态都会延迟出现确认窗；导入测试验证清理 Inbox 前分章完成，入库目录与已准备章节一致。Windows 本机无法执行 Xcode/iOS，静态检查通过后推送，不追踪 Actions。

@@ -1,4 +1,3 @@
-import Combine
 import SwiftUI
 import UIKit
 
@@ -6,10 +5,6 @@ import UIKit
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
     let environment: AppEnvironment
-    private var bootstrapObservation: AnyCancellable?
-    private var pendingDocuments: [URL] = []
-    private var isPresentingImport = false
-    private var presentationWork: DispatchWorkItem?
 
     override init() {
         _ = HostingControllerHomeIndicatorBridge.install
@@ -31,9 +26,6 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         window.rootViewController = YominkHostingController(rootView: LibraryView().environmentObject(environment))
         self.window = window
         window.makeKeyAndVisible()
-        bootstrapObservation = environment.$bootstrapState.receive(on: RunLoop.main).sink { [weak self] _ in
-            self?.scheduleDocumentPresentation()
-        }
         return true
     }
 
@@ -42,90 +34,73 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         open url: URL,
         options: [UIApplication.OpenURLOptionsKey: Any] = [:]
     ) -> Bool {
-        guard url.isFileURL, url.pathExtension.lowercased() == "txt" else { return false }
-        pendingDocuments.append(url)
-        // 与参考实现一致，系统回调返回后延迟呈现，避免冷启动窗口尚未就绪。
-        scheduleDocumentPresentation()
+        // 完全按参考入口处理：每次回调延迟 0.3 秒，不等待服务、不排队、不设置占用标记。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.applicationOpenURL(url)
+        }
         return true
     }
 
-    func applicationDidBecomeActive(_ application: UIApplication) {
-        scheduleDocumentPresentation()
-    }
-
-    private func scheduleDocumentPresentation() {
-        guard !pendingDocuments.isEmpty, !isPresentingImport else { return }
-        presentationWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.presentNextDocument() }
-        presentationWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
-    }
-
-    private func presentNextDocument() {
-        guard !pendingDocuments.isEmpty, !isPresentingImport,
-              UIApplication.shared.applicationState == .active,
-              let root = window?.rootViewController, root.viewIfLoaded?.window != nil else { return }
-        let services: AppServices
-        switch environment.bootstrapState {
-        case .bootstrapping: return
-        case let .ready(readyServices): services = readyServices
-        case let .failed(message):
-            pendingDocuments.removeAll()
-            let alert = UIAlertController(title: NSLocalizedString("import.error.title", comment: ""), message: message, preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: NSLocalizedString("common.ok", comment: ""), style: .cancel))
-            topController(root).present(alert, animated: true)
-            return
-        }
+    private func applicationOpenURL(_ url: URL) {
+        guard url.isFileURL,
+              FileManager.default.fileExists(atPath: url.path),
+              url.pathExtension.lowercased() == "txt",
+              let root = window?.rootViewController else { return }
         let presenter = topController(root)
-        guard !(presenter is UIAlertController), !presenter.isBeingDismissed, !presenter.isBeingPresented,
-              presenter.transitionCoordinator == nil else {
-            scheduleDocumentPresentation()
-            return
-        }
-        let sourceURL = pendingDocuments.removeFirst()
-        isPresentingImport = true
-        let message = String(format: NSLocalizedString("import.local.confirm.message", comment: ""), sourceURL.lastPathComponent)
+        let message = String(format: NSLocalizedString("import.local.confirm.message", comment: ""), url.lastPathComponent)
         let alert = UIAlertController(title: NSLocalizedString("import.local.confirm.title", comment: ""), message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: NSLocalizedString("common.cancel", comment: ""), style: .cancel) { [weak self] _ in
-            // 取消只清理属于本 App Inbox 的系统副本，不触及分享方的原件。
-            LocalTextDocument.removeInboxCopy(sourceURL)
-            self?.finishDocument()
+        alert.addAction(UIAlertAction(title: NSLocalizedString("common.cancel", comment: ""), style: .cancel) { _ in
+            LocalTextDocument.removeInboxCopy(url)
         })
         alert.addAction(UIAlertAction(title: NSLocalizedString("common.confirm", comment: ""), style: .default) { [weak self, weak presenter] _ in
             guard let self, let presenter else { return }
-            // 使用 UIKit 完成确认窗的关闭，再打开导入页，不经过书架的 SwiftUI 跳转状态。
             presenter.dismiss(animated: true) {
-                self.presentImportPage(sourceURL: sourceURL, services: services, presenter: presenter)
+                self.openLocalTextImport(url, from: presenter)
             }
         })
         presenter.present(alert, animated: true)
     }
 
-    private func presentImportPage(sourceURL: URL, services: AppServices, presenter: UIViewController) {
+    private func openLocalTextImport(_ url: URL, from presenter: UIViewController) {
+        // 与参考路由一致：已有导航栈就 push，没有则包装导航后 present。
+        let navigation = (presenter as? UINavigationController) ?? presenter.navigationController
+        let previousControllers = navigation?.viewControllers
+        let close: () -> Void = { [weak presenter, weak navigation] in
+            if let navigation, let previousControllers {
+                navigation.setViewControllers(previousControllers, animated: true)
+            } else {
+                presenter?.dismiss(animated: true)
+            }
+        }
         let page = LocalTextImportPage(
-            sourceURL: sourceURL, services: services,
-            onImported: { [weak self, weak presenter] in
+            sourceURL: url,
+            onImported: {
                 NotificationCenter.default.post(name: .localTextBookImported, object: nil)
-                presenter?.dismiss(animated: true) { self?.finishDocument() }
+                close()
             },
-            onOpenExistingBook: { [weak self, weak presenter] book in
-                presenter?.dismiss(animated: true) {
+            onOpenExistingBook: { book in
+                close()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                     NotificationCenter.default.post(name: .localTextBookSelected, object: book)
-                    self?.finishDocument()
                 }
             },
-            onCancel: { [weak self, weak presenter] in
-                presenter?.dismiss(animated: true) { self?.finishDocument() }
+            onCancel: { [weak self] in
+                guard let root = self?.window?.rootViewController else { return }
+                let alert = UIAlertController(title: NSLocalizedString("import.local.confirm.title", comment: ""),
+                                              message: NSLocalizedString("import.local.discard.message", comment: ""), preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: NSLocalizedString("import.local.discard.continue", comment: ""), style: .cancel))
+                alert.addAction(UIAlertAction(title: NSLocalizedString("import.local.discard.confirm", comment: ""), style: .destructive) { _ in close() })
+                self?.topController(root).present(alert, animated: true)
             }
-        )
-        let controller = UIHostingController(rootView: NavigationView { page }.navigationViewStyle(.stack))
-        controller.modalPresentationStyle = .fullScreen
-        presenter.present(controller, animated: true)
-    }
-
-    private func finishDocument() {
-        isPresentingImport = false
-        scheduleDocumentPresentation()
+        ).environmentObject(environment)
+        if let navigation {
+            let controller = UIHostingController(rootView: page)
+            navigation.pushViewController(controller, animated: true)
+        } else {
+            let controller = UIHostingController(rootView: NavigationView { page }.navigationViewStyle(.stack))
+            controller.modalPresentationStyle = .fullScreen
+            presenter.present(controller, animated: true)
+        }
     }
 
     private func topController(_ controller: UIViewController) -> UIViewController {

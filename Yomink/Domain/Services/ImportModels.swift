@@ -18,6 +18,7 @@ struct ImportBookPreview: Equatable, Sendable {
 struct LocalTextDocument: Sendable {
     let sourceURL: URL
     let decodedText: TXTTextDecoder.DecodedText
+    let chapters: [ImportedChapterDraft]
 
     var preview: ImportBookPreview {
         ImportBookPreview(sourceURL: sourceURL, fileName: sourceURL.lastPathComponent,
@@ -34,7 +35,9 @@ struct LocalTextDocument: Sendable {
         guard decoded.text.unicodeScalars.contains(where: { !CharacterSet.whitespacesAndNewlines.contains($0) }) else {
             throw ImportService.ImportError.emptyContent
         }
-        let document = LocalTextDocument(sourceURL: url, decodedText: decoded)
+        // 参考实现先在导入页完成解码和分章，确认入库时直接使用已准备好的正文与目录。
+        let chapters = ChapterIndexer().indexChapters(for: decoded.text)
+        let document = LocalTextDocument(sourceURL: url, decodedText: decoded, chapters: chapters)
         removeInboxCopy(url, inboxDirectory: inboxDirectory)
         return document
     }

@@ -17,6 +17,7 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(document.preview.fileName, source.lastPathComponent)
         XCTAssertEqual(document.preview.title, "书名 空格 #1")
         XCTAssertEqual(document.decodedText.text, content)
+        XCTAssertFalse(document.chapters.isEmpty, "Inbox 清理前必须已完成分章")
         XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
@@ -29,7 +30,7 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(book.fileName, source.lastPathComponent)
         XCTAssertEqual(try String(contentsOf: fixture.fileStore.contentURL(for: book.id), encoding: .utf8), content)
         let chapters = try await repository.fetchChapters(bookID: book.id)
-        XCTAssertFalse(chapters.isEmpty)
+        XCTAssertEqual(chapters.map(\.title), document.chapters.map(\.title))
         guard case let .duplicate(existing) = try await service.importLocalTextCheckingDuplicate(document, metadata: metadata) else {
             return XCTFail("相同正文再次导入应命中查重")
         }
@@ -71,7 +72,6 @@ final class ReaderV2CoreTests: XCTestCase {
         let delegate = try XCTUnwrap(UIApplication.shared.delegate as? AppDelegate)
         XCTAssertNotNil(delegate.window?.rootViewController)
         XCTAssertTrue(delegate.responds(to: NSSelectorFromString("application:openURL:options:")))
-        XCTAssertFalse(delegate.application(UIApplication.shared, open: URL(fileURLWithPath: "/tmp/不支持.pdf")))
     }
 
     @MainActor
@@ -80,24 +80,30 @@ final class ReaderV2CoreTests: XCTestCase {
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
         let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository, importService: service)
-        let delegate = AppDelegate(environment: AppEnvironment(bootstrapState: .ready(services), makeServices: { services }))
-        XCTAssertTrue(delegate.application(UIApplication.shared, didFinishLaunchingWithOptions: nil))
-        let window = try XCTUnwrap(delegate.window)
-        defer { window.rootViewController?.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
         let source = fixture.fileStore.contentURL(for: fixture.book.id)
-        XCTAssertTrue(delegate.application(UIApplication.shared, open: source))
-        var confirmation: UIAlertController?
-        for _ in 0..<500 {
-            confirmation = window.rootViewController?.presentedViewController as? UIAlertController
-            if confirmation != nil { break }
-            try await Task.sleep(nanoseconds: 10_000_000)
+        // 确认窗不依赖书架服务状态，启动中与失败状态也必须先接收系统交付并询问用户。
+        let states: [AppEnvironment.BootstrapState] = [.bootstrapping, .failed("测试错误"), .ready(services)]
+        for state in states {
+            let delegate = AppDelegate(environment: AppEnvironment(bootstrapState: state, makeServices: { services }))
+            XCTAssertTrue(delegate.application(UIApplication.shared, didFinishLaunchingWithOptions: nil))
+            let window = try XCTUnwrap(delegate.window)
+            defer { window.rootViewController?.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
+            XCTAssertTrue(delegate.application(UIApplication.shared, open: source))
+            XCTAssertNil(window.rootViewController?.presentedViewController, "系统回调不能同步弹窗，应先延迟")
+            var confirmation: UIAlertController?
+            for _ in 0..<500 {
+                confirmation = window.rootViewController?.presentedViewController as? UIAlertController
+                if confirmation != nil { break }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            let alert = try XCTUnwrap(confirmation, "启动、失败、就绪状态都必须出现原生确认窗")
+            XCTAssertTrue(alert.message?.contains(source.lastPathComponent) == true)
+            XCTAssertEqual(alert.actions.map(\.title), [
+                NSLocalizedString("common.cancel", comment: ""), NSLocalizedString("common.confirm", comment: "")
+            ])
+            XCTAssertTrue(FileManager.default.fileExists(atPath: source.path), "确认前不得读取并清理投递文件")
+            alert.dismiss(animated: false)
         }
-        let alert = try XCTUnwrap(confirmation, "系统打开回调必须产生原生导入确认窗")
-        XCTAssertTrue(alert.message?.contains(source.lastPathComponent) == true)
-        XCTAssertEqual(alert.actions.map(\.title), [
-            NSLocalizedString("common.cancel", comment: ""), NSLocalizedString("common.confirm", comment: "")
-        ])
-        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path), "确认前不得读取并清理投递文件")
     }
 
     @MainActor
@@ -109,7 +115,8 @@ final class ReaderV2CoreTests: XCTestCase {
         let source = fixture.fileStore.contentURL(for: fixture.book.id)
         func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { descendants($0) } }
         let root = UIHostingController(rootView: NavigationView {
-            LocalTextImportPage(sourceURL: source, services: services, onImported: {}, onOpenExistingBook: { _ in }, onCancel: {})
+            LocalTextImportPage(sourceURL: source, onImported: {}, onOpenExistingBook: { _ in }, onCancel: {})
+                .environmentObject(AppEnvironment(bootstrapState: .ready(services), makeServices: { services }))
         }.navigationViewStyle(.stack))
         let window = makeTestWindow(frame: UIScreen.main.bounds)
         window.rootViewController = root
