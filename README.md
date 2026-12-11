@@ -6,7 +6,7 @@
 
 Yomink 是一款 iOS 纯本地 TXT 阅读器，支持离线导入、整理、阅读、搜索与导出。没有书源、广告、追踪或云同步服务。
 
-**正式版：[v2.0.0](https://github.com/1048632280/Yomink-ios-app/releases/tag/v2.0.0)** · **[下载 IPA](https://github.com/1048632280/Yomink-ios-app/releases/download/v2.0.0/Yomink-v2.0.0.ipa)** · [构建与测试](https://github.com/1048632280/Yomink-ios-app/actions/workflows/build-unsigned-ipa.yml)
+**正式版：[v2.0.0](https://github.com/1048632280/Yomink-ios-app/releases/tag/v2.0.0)** · **[下载 IPA](https://github.com/1048632280/Yomink-ios-app/releases/download/v2.0.0/Yomink-v2.0.0-unsigned.ipa)** · [构建与测试](https://github.com/1048632280/Yomink-ios-app/actions/workflows/build-unsigned-ipa.yml)
 
 > [!NOTE]
 > Release 提供未签名 IPA，需要自行签名后安装，支持 iOS 15.5 及以上。项目借鉴了香色闺阁的部分阅读 UI 与交互习惯，主要面向个人学习与自用；相关产品名称与权益归原作者或权利方所有。
@@ -103,7 +103,7 @@ scripts/           构建标识与 IPA 体积报告
 | Actions IPA 文件 | `Yomink-v2.0.0(构建号)-unsigned.ipa` |
 | Actions 产物 | `Yomink-unsigned-ipa-v2.0.0(构建号)`；符号包与测试截图同样带版本和构建号 |
 | 正式 Release 标题与标签 | `v2.0.0` |
-| 正式 Release 附件 | `Yomink-v2.0.0.ipa`，不加构建号 |
+| 正式 Release 附件 | `Yomink-v2.0.0-unsigned.ipa`，不加构建号 |
 
 Actions 的 IPA 与测试截图保留 14 天，符号包和体积报告保留 90 天。正式 Release 附件从通过构建及测试的同一提交产物直接重命名发布；App 内部仍保留实际构建号供开发核对。
 

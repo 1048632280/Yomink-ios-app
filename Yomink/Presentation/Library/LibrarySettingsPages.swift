@@ -171,18 +171,22 @@ struct SettingsNavigationRow<Destination: View, Label: View>: View {
 
 struct SettingsAboutPage: View {
     var body: some View {
-        VStack(spacing: 18) {
-            Image("AboutAppIcon")
-                .resizable()
-                .frame(width: 88, height: 88)
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .accessibilityLabel(Text("app.title"))
-            Text("v" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"))
-                .font(.body.monospacedDigit())
+        LibraryGroupedList {
+            Section {
+                VStack(spacing: 18) {
+                    Image("AboutAppIcon")
+                        .resizable()
+                        .frame(width: 88, height: 88)
+                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .accessibilityLabel(Text("app.title"))
+                    Text("v" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"))
+                        .font(.body.monospacedDigit())
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 28)
+                .libraryGroupedRow()
+            }
         }
-        .padding(.top, 48)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(LibraryPageStyle.background.ignoresSafeArea())
         .navigationTitle("settings.section.about")
         .navigationBarTitleDisplayMode(.inline)
     }
