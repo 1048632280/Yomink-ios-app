@@ -123,8 +123,8 @@ struct ImportBookEditPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle(navigationTitle)
         .toolbar {
-            if localDocument != nil {
-                ToolbarItem(placement: .cancellationAction) {
+            ToolbarItem(placement: .cancellationAction) {
+                if localDocument != nil {
                     Button("common.cancel") { cancel() }
                 }
             }
