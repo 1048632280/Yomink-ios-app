@@ -53,7 +53,7 @@ final class ReaderV2CoreTests: XCTestCase {
                 let barFrame = outer.navigationBar.convert(outer.navigationBar.bounds, to: window)
                 let transitions = try XCTUnwrap(outer.delegate as? LibraryNavigationTransitions)
                 XCTAssertFalse(transitions.navigationController(outer, animationControllerFor: .pop,
-                                                                from: page, to: outer.viewControllers[0]) is LibraryLeftPagePushAnimator,
+                                                                from: page, to: outer.viewControllers[0]) is LibraryDrawerPagePushAnimator,
                                "左右菜单进入的页面都不能接管系统返回转场")
                 XCTAssertTrue(outer.interactivePopGestureRecognizer?.isEnabled == true)
                 let extraRightEdges = outer.view.gestureRecognizers?.compactMap { $0 as? UIScreenEdgePanGestureRecognizer }
@@ -103,23 +103,103 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testMenuPagePushMovesSourceNavigationBarWithShelfOnBothSides() async throws {
+        let sides: [CGFloat] = [1, -1]
+        for side in sides {
+            let state = LibraryDrawerNavigationTestState()
+            let root = UIHostingController(rootView: LibraryDrawerNavigationTestPage(state: state, offset: side * 280))
+            let window = makeTestWindow(frame: UIScreen.main.bounds)
+            window.rootViewController = root
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil }
+            func descendants(_ controller: UIViewController) -> [UIViewController] {
+                [controller] + controller.children.flatMap { descendants($0) }
+            }
+            func views(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { views($0) } }
+            try await waitForImportUI { state.navigationBarHeight > 0 }
+            let navigation = try XCTUnwrap(descendants(root).compactMap { $0 as? UINavigationController }.first)
+            let source = try XCTUnwrap(navigation.topViewController)
+            let marker = try XCTUnwrap(views(source.view).first { $0.accessibilityIdentifier == "drawer-frame-marker" })
+            let markerStart = marker.convert(marker.bounds, to: source.view).minX
+            state.isActive = true
+            try await waitForImportUI {
+                navigation.view.subviews.contains { $0.accessibilityIdentifier == "drawer-push-source-bar" }
+            }
+            let sourceBar = try XCTUnwrap(navigation.view.subviews.first { $0.accessibilityIdentifier == "drawer-push-source-bar" })
+            var samples = 0
+            // 直接比较同一转场内两层的呈现变换，覆盖进入页面的中间帧，而非侧栏开合。
+            for _ in 0..<40 {
+                try await Task.sleep(nanoseconds: 5_000_000)
+                if navigation.transitionCoordinator == nil { break }
+                guard let bodyLayer = source.view.layer.presentation(), let barLayer = sourceBar.layer.presentation() else { continue }
+                XCTAssertEqual(bodyLayer.transform.m41, barLayer.transform.m41, accuracy: 2,
+                               "离场书架和离场导航栏必须同方向、同速度")
+                XCTAssertEqual(navigation.navigationBar.transform.tx, 0, accuracy: 0.5,
+                               "目标栏应留在原位淡入，不能继续单独回中")
+                XCTAssertEqual(marker.convert(marker.bounds, to: source.view).minX, markerStart, accuracy: 1,
+                               "push 期间不能先复位底层侧栏")
+                if abs(bodyLayer.transform.m41) > 2 { samples += 1 }
+            }
+            try await waitForImportUI { navigation.transitionCoordinator == nil && !state.drawerIsOpen }
+            if !UIAccessibility.isReduceMotionEnabled { XCTAssertGreaterThan(samples, 0) }
+            XCTAssertNil(sourceBar.superview, "完成后必须移除转场快照")
+            XCTAssertEqual(navigation.navigationBar.alpha, 1, accuracy: 0.01)
+            XCTAssertTrue(navigation.interactivePopGestureRecognizer?.isEnabled == true)
+        }
+    }
+
+    @MainActor
+    func testLeftSidebarButtonBackgroundDoesNotPaintTopSafeArea() async throws {
+        let root = UIHostingController(rootView: LibrarySidebarView(settings: .default))
+        root.additionalSafeAreaInsets.top = 44
+        root.view.backgroundColor = .black
+        let window = makeTestWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        root.view.layoutIfNeeded()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        root.view.layoutIfNeeded()
+        let image = UIGraphicsImageRenderer(bounds: root.view.bounds).image { context in
+            root.view.layer.render(in: context.cgContext)
+        }
+        let cgImage = try XCTUnwrap(image.cgImage)
+        // 取最近阅读按钮上方、位于安全区内的像素；旧背景会将这里涂成按钮的深灰色。
+        let point = CGPoint(x: root.view.bounds.midX, y: root.view.safeAreaInsets.top - 12)
+        let pixel = try XCTUnwrap(cgImage.cropping(to: CGRect(x: point.x * image.scale, y: point.y * image.scale, width: 1, height: 1)))
+        var rgba = [UInt8](repeating: 0, count: 4)
+        try rgba.withUnsafeMutableBytes { bytes in
+            let context = try XCTUnwrap(CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                                 bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        XCTAssertLessThan(rgba[0], 5)
+        XCTAssertLessThan(rgba[1], 5)
+        XCTAssertLessThan(rgba[2], 5)
+    }
+
+    @MainActor
     func testRightMenuChangesPushOnlyAndPreservesSystemPop() async throws {
         let root = UIViewController()
         let navigation = UINavigationController(rootViewController: root)
         let transitions = LibraryNavigationTransitions()
         transitions.install(on: navigation, root: root)
         transitions.opensFromLeft = true
+        transitions.rootDrawerOffset = -280
+        navigation.navigationBar.transform = CGAffineTransform(translationX: -280, y: 0)
         let window = makeTestWindow(frame: UIScreen.main.bounds)
         window.rootViewController = navigation
         window.makeKeyAndVisible()
         defer { navigation.delegate = nil; window.isHidden = true; window.rootViewController = nil }
         let first = UIViewController()
-        XCTAssertTrue(transitions.navigationController(navigation, animationControllerFor: .push, from: root, to: first) is LibraryLeftPagePushAnimator)
+        XCTAssertTrue(transitions.navigationController(navigation, animationControllerFor: .push, from: root, to: first) is LibraryDrawerPagePushAnimator)
         navigation.pushViewController(first, animated: true)
         if !UIAccessibility.isReduceMotionEnabled {
             try await waitForImportUI { (first.view.layer.presentation()?.frame.minX ?? 0) < -1 }
         }
         try await waitForImportUI { navigation.topViewController === first && navigation.transitionCoordinator == nil }
+        transitions.rootDrawerOffset = 0
         let systemPopGesture = try XCTUnwrap(navigation.interactivePopGestureRecognizer)
         XCTAssertTrue(systemPopGesture.isEnabled)
         XCTAssertNil(transitions.navigationController(navigation, animationControllerFor: .pop, from: first, to: root),

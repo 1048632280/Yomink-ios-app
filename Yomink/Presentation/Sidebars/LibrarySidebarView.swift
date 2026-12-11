@@ -102,7 +102,7 @@ struct LibrarySidebarView: View {
             }
             .buttonStyle(.plain)
         }
-        .background(SidebarStyle.background)
+        .background(SidebarStyle.background, ignoresSafeAreaEdges: [])
         .onChange(of: settings) { nextSettings in
             librarySettings = nextSettings ?? .default
         }
@@ -128,7 +128,7 @@ struct LibrarySidebarView: View {
             }
             .buttonStyle(.plain)
         }
-        .background(SidebarStyle.background)
+        .background(SidebarStyle.background, ignoresSafeAreaEdges: [])
     }
 
     private var groupHeader: some View {
@@ -138,7 +138,7 @@ struct LibrarySidebarView: View {
             .frame(maxWidth: .infinity, minHeight: SidebarStyle.groupHeaderHeight, alignment: .bottomLeading)
             .padding(.horizontal, 24)
             .padding(.bottom, 6)
-            .background(SidebarStyle.background)
+            .background(SidebarStyle.background, ignoresSafeAreaEdges: [])
     }
 
     private var sectionGap: some View {
@@ -235,7 +235,7 @@ struct SidebarItemRow: View {
         }
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity, minHeight: SidebarStyle.itemHeight, alignment: .leading)
-        .background(SidebarStyle.rowBackground)
+        .background(SidebarStyle.rowBackground, ignoresSafeAreaEdges: [])
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(SidebarStyle.separator)

@@ -139,13 +139,14 @@ private struct LibraryNavigationObserver: UIViewControllerRepresentable {
     }
 }
 
-/// 只接管右侧菜单的首层转场，其余导航事件继续交还 SwiftUI 原有代理。
+/// 只接管抽屉进入首层页面的动画，返回与二级页面继续交给系统。
 @MainActor
 final class LibraryNavigationTransitions: NSObject, UINavigationControllerDelegate {
     private weak var root: UIViewController?
     private weak var previousDelegate: UINavigationControllerDelegate?
     var opensFromLeft = false
     var rootDrawerOffset: CGFloat = 0
+    private var drawerPushAnimator: LibraryDrawerPagePushAnimator?
 
     func install(on navigation: UINavigationController, root: UIViewController) {
         self.root = root
@@ -165,74 +166,136 @@ final class LibraryNavigationTransitions: NSObject, UINavigationControllerDelega
             ?? navigationController.topViewController?.preferredInterfaceOrientationForPresentation ?? .portrait
     }
 
+    private func prepareDrawerPush(in navigation: UINavigationController) -> LibraryDrawerPagePushAnimator {
+        if let drawerPushAnimator { return drawerPushAnimator }
+        let animator = LibraryDrawerPagePushAnimator(opensFromLeft: opensFromLeft, navigation: navigation)
+        drawerPushAnimator = animator
+        return animator
+    }
+
     func navigationController(_ navigationController: UINavigationController, willShow viewController: UIViewController, animated: Bool) {
+        // 在 SwiftUI 更新导航项目之前保存离场栏，避免把目标标题误当成书架标题。
+        if animated, viewController !== root, abs(rootDrawerOffset) > 0.5 {
+            _ = prepareDrawerPush(in: navigationController)
+        }
         previousDelegate?.navigationController?(navigationController, willShow: viewController, animated: animated)
+        if let drawerPushAnimator {
+            drawerPushAnimator.showSourceBar()
+            return
+        }
         let offset = viewController === root ? rootDrawerOffset : 0
-        let changes = { navigationController.navigationBar.transform = CGAffineTransform(translationX: offset, y: 0) }
-        if let coordinator = navigationController.transitionCoordinator, animated {
-            coordinator.animate(alongsideTransition: { _ in changes() }, completion: { context in
-                if context.isCancelled {
-                    let restoredOffset = navigationController.topViewController === self.root ? self.rootDrawerOffset : 0
-                    navigationController.navigationBar.transform = CGAffineTransform(translationX: restoredOffset, y: 0)
-                }
-            })
-        } else { changes() }
+        navigationController.navigationBar.transform = CGAffineTransform(translationX: offset, y: 0)
     }
 
     func navigationController(_ navigationController: UINavigationController, didShow viewController: UIViewController, animated: Bool) {
         previousDelegate?.navigationController?(navigationController, didShow: viewController, animated: animated)
+        drawerPushAnimator?.finish(cancelled: viewController === root)
+        drawerPushAnimator = nil
         navigationController.navigationBar.transform = CGAffineTransform(translationX: viewController === root ? rootDrawerOffset : 0, y: 0)
     }
 
     func navigationController(_ navigationController: UINavigationController, animationControllerFor operation: UINavigationController.Operation,
                               from fromVC: UIViewController, to toVC: UIViewController) -> UIViewControllerAnimatedTransitioning? {
-        if operation == .push, fromVC === root, opensFromLeft {
-            return LibraryLeftPagePushAnimator()
+        if operation == .push, fromVC === root, abs(rootDrawerOffset) > 0.5 {
+            return prepareDrawerPush(in: navigationController)
         }
         return previousDelegate?.navigationController?(navigationController, animationControllerFor: operation, from: fromVC, to: toVC)
     }
 
     func navigationController(_ navigationController: UINavigationController,
                               interactionControllerFor animationController: UIViewControllerAnimatedTransitioning) -> UIViewControllerInteractiveTransitioning? {
-        previousDelegate?.navigationController?(navigationController, interactionControllerFor: animationController)
+        if animationController is LibraryDrawerPagePushAnimator { return nil }
+        return previousDelegate?.navigationController?(navigationController, interactionControllerFor: animationController)
     }
 }
 
-/// 只改变右侧菜单首层页面的进入方向，所有返回操作继续使用系统转场。
+/// 离场导航栏的快照与书架共用同一动画块、曲线和位移，目标原生栏保持原位淡入。
 @MainActor
-final class LibraryLeftPagePushAnimator: NSObject, UIViewControllerAnimatedTransitioning {
+final class LibraryDrawerPagePushAnimator: NSObject, UIViewControllerAnimatedTransitioning {
+    let opensFromLeft: Bool
+    private weak var navigation: UINavigationController?
+    private let sourceBar: UIView?
+    private let sourceBarFrame: CGRect
+    private let originalBarTransform: CGAffineTransform
+    private let originalBarAlpha: CGFloat
+
+    init(opensFromLeft: Bool, navigation: UINavigationController) {
+        self.opensFromLeft = opensFromLeft
+        self.navigation = navigation
+        let bar = navigation.navigationBar
+        sourceBar = bar.snapshotView(afterScreenUpdates: false)
+        sourceBarFrame = bar.convert(bar.bounds, to: navigation.view)
+        originalBarTransform = bar.transform
+        originalBarAlpha = bar.alpha
+        super.init()
+        sourceBar?.accessibilityIdentifier = "drawer-push-source-bar"
+        sourceBar?.isUserInteractionEnabled = false
+    }
+
+    func showSourceBar() {
+        guard let navigation else { return }
+        if let sourceBar, sourceBar.superview == nil {
+            sourceBar.frame = sourceBarFrame
+            navigation.view.addSubview(sourceBar)
+        }
+        // 原生栏先在快照后面准备目标项目，不显示独立的横向回中过程。
+        UIView.performWithoutAnimation {
+            navigation.navigationBar.alpha = 0
+            navigation.navigationBar.transform = .identity
+        }
+    }
+
     func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval {
-        UIAccessibility.isReduceMotionEnabled ? 0.15 : 0.3
+        UIAccessibility.isReduceMotionEnabled ? 0.15 : 0.35
     }
 
     func animateTransition(using context: UIViewControllerContextTransitioning) {
         guard let from = context.view(forKey: .from), let to = context.view(forKey: .to),
               let destination = context.viewController(forKey: .to) else {
+            finish(cancelled: true)
             context.completeTransition(false)
             return
         }
+        showSourceBar()
         let container = context.containerView
         let fromTransform = from.transform
         let toTransform = to.transform
-        to.frame = context.finalFrame(for: destination)
-        container.addSubview(to)
-        let reduced = UIAccessibility.isReduceMotionEnabled
-        to.transform = reduced ? toTransform : toTransform.translatedBy(x: -container.bounds.width, y: 0)
         let fromAlpha = from.alpha
         let toAlpha = to.alpha
+        let direction: CGFloat = opensFromLeft ? -1 : 1
+        let reduced = UIAccessibility.isReduceMotionEnabled
+        let departure = -direction * container.bounds.width * 0.3
+        to.frame = context.finalFrame(for: destination)
+        container.addSubview(to)
+        to.transform = reduced ? toTransform : toTransform.translatedBy(x: direction * container.bounds.width, y: 0)
         if reduced { to.alpha = 0 }
         UIView.animate(withDuration: transitionDuration(using: context), delay: 0,
                        options: [.curveEaseInOut, .allowUserInteraction], animations: {
             to.transform = toTransform
-            if reduced { from.alpha = 0; to.alpha = toAlpha }
-            else { from.transform = fromTransform.translatedBy(x: container.bounds.width * 0.3, y: 0) }
+            self.navigation?.navigationBar.alpha = self.originalBarAlpha
+            if reduced {
+                from.alpha = 0
+                to.alpha = toAlpha
+                self.sourceBar?.alpha = 0
+            } else {
+                from.transform = fromTransform.translatedBy(x: departure, y: 0)
+                self.sourceBar?.transform = CGAffineTransform(translationX: departure, y: 0)
+                self.sourceBar?.alpha = 0
+            }
         }, completion: { _ in
             from.transform = fromTransform
             to.transform = toTransform
             from.alpha = fromAlpha
             to.alpha = toAlpha
+            self.finish(cancelled: context.transitionWasCancelled)
             context.completeTransition(!context.transitionWasCancelled)
         })
+    }
+
+    func finish(cancelled: Bool) {
+        sourceBar?.removeFromSuperview()
+        navigation?.navigationBar.transform = cancelled ? originalBarTransform : .identity
+        navigation?.navigationBar.alpha = originalBarAlpha
     }
 }
 
