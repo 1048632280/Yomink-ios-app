@@ -59,17 +59,6 @@ final class ImportService {
         return try await importCandidateCheckingDuplicate(candidate, tagIDs: tagIDs)
     }
 
-    func importLocalTextCheckingDuplicate(
-        _ document: LocalTextDocument,
-        metadata: ImportBookMetadata,
-        tagIDs: Set<UUID> = []
-    ) async throws -> ImportResult {
-        let candidate = try await prepareImportCandidate(
-            from: document.sourceURL, metadata: metadata, targetGroupID: nil, loadedDocument: document
-        )
-        return try await importCandidateCheckingDuplicate(candidate, tagIDs: tagIDs)
-    }
-
     private func importCandidateCheckingDuplicate(_ candidate: ImportPreparationCandidate, tagIDs: Set<UUID>) async throws -> ImportResult {
         try Task.checkCancellation()
 
@@ -107,6 +96,7 @@ final class ImportService {
         return try await persistPreparedImport(preparedImport)
     }
 
+    // 内外导入共用轻量预览：只验证文件访问，不能在显示表单前解码或分章。
     func previewImport(from sourceURL: URL) async throws -> ImportBookPreview {
         try await validateImportSource(sourceURL)
         return ImportBookPreview(
@@ -314,8 +304,7 @@ final class ImportService {
     private func prepareImportCandidate(
         from sourceURL: URL,
         metadata: ImportBookMetadata?,
-        targetGroupID: UUID?,
-        loadedDocument: LocalTextDocument? = nil
+        targetGroupID: UUID?
     ) async throws -> ImportPreparationCandidate {
         let fileStore = fileStore
         let decoder = decoder
@@ -329,25 +318,19 @@ final class ImportService {
         let sourceIntro = Self.normalizedOptionalText(metadata?.intro)
 
         return try await Task.detached(priority: .userInitiated) {
-            let decodedText: TXTTextDecoder.DecodedText
-            if let loadedDocument {
-                // 外部导入已经将系统副本读取到内存，编辑与入库不再访问已清理的 Inbox。
-                decodedText = loadedDocument.decodedText
-            } else {
-                let accessGranted = sourceURL.startAccessingSecurityScopedResource()
-                defer {
-                    if accessGranted { sourceURL.stopAccessingSecurityScopedResource() }
-                }
-                guard Self.isSupportedTextFile(sourceURL) else { throw ImportError.unsupportedFileType }
-                try Self.requestUbiquitousDownloadIfNeeded(sourceURL)
-                let data: Data
-                do {
-                    data = try Self.readDataCoordinated(from: sourceURL)
-                } catch {
-                    throw ImportError.cannotReadFile
-                }
-                decodedText = try decoder.decode(data)
+            let accessGranted = sourceURL.startAccessingSecurityScopedResource()
+            defer {
+                if accessGranted { sourceURL.stopAccessingSecurityScopedResource() }
             }
+            guard Self.isSupportedTextFile(sourceURL) else { throw ImportError.unsupportedFileType }
+            try Self.requestUbiquitousDownloadIfNeeded(sourceURL)
+            let data: Data
+            do {
+                data = try Self.readDataCoordinated(from: sourceURL)
+            } catch {
+                throw ImportError.cannotReadFile
+            }
+            let decodedText = try decoder.decode(data)
             try Task.checkCancellation()
             let bookID = UUID()
             let contentURL = fileStore.contentURL(for: bookID)
@@ -370,7 +353,6 @@ final class ImportService {
                 sourceIntro: sourceIntro,
                 targetGroupID: targetGroupID,
                 decodedText: decodedText,
-                chapters: loadedDocument?.chapters,
                 utf8Data: utf8Data,
                 contentHash: contentHash
             )
@@ -414,7 +396,7 @@ final class ImportService {
                     encoding: candidate.decodedText.encodingName,
                     wordCount: Self.visibleCharacterCount(in: candidate.decodedText.text),
                     contentHash: candidate.contentHash,
-                    chapters: candidate.chapters ?? chapterIndexer.indexChapters(for: candidate.decodedText.text),
+                    chapters: chapterIndexer.indexChapters(for: candidate.decodedText.text),
                     importedAt: importedAt,
                     importSourceDisplayPath: candidate.sourceDisplayPath,
                     sourcePath: candidate.contentPath,
@@ -666,7 +648,6 @@ private struct ImportPreparationCandidate: Sendable {
     let sourceIntro: String?
     let targetGroupID: UUID?
     let decodedText: TXTTextDecoder.DecodedText
-    let chapters: [ImportedChapterDraft]?
     let utf8Data: Data
     let contentHash: String
 }

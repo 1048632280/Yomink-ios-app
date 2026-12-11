@@ -474,8 +474,8 @@ struct LibraryView: View {
     private var routeLinks: some View {
         NavigationLink(isActive: $isLocalTextImportActive) {
             if let route = localTextImportRoute, case let .ready(services) = environment.bootstrapState {
-                ImportBookEditPage(preview: route.document.preview, importService: services.importService,
-                                   repository: services.libraryRepository, localDocument: route.document,
+                ImportBookEditPage(preview: route.preview, importService: services.importService,
+                                   repository: services.libraryRepository,
                                    onImported: route.onImported, onOpenExistingBook: route.onOpenExistingBook)
                     .navigationBarHidden(false)
                     .background(ImportNavigationLifetimeObserver(onRemoved: {

@@ -985,7 +985,7 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertFalse(scrollViews.isEmpty)
         XCTAssertTrue(scrollViews.allSatisfy { $0.refreshControl == nil }, "本地书架不能挂接下拉刷新控件")
         environment.receivedDocument()
-        environment.localTextImport = LocalTextImportRoute(document: try LocalTextDocument.read(from: source), onImported: {}, onOpenExistingBook: { _ in }, onRemoved: {})
+        environment.localTextImport = LocalTextImportRoute(preview: try await service.previewImport(from: source), onImported: {}, onOpenExistingBook: { _ in }, onRemoved: {})
         try await waitForImportUI {
             guard let navigation = self.importNavigation(in: root), navigation.viewControllers.count == 2,
                   navigation.transitionCoordinator == nil, let top = navigation.topViewController else { return false }
@@ -1134,7 +1134,8 @@ final class ReaderV2CoreTests: XCTestCase {
 
     @MainActor
     func testExternalImportKeepsFieldNavigationAndReleasesDeliveryOnBack() async throws {
-        let (delegate, source) = try makeLocalImportDelegate()
+        let (delegate, _) = try makeLocalImportDelegate()
+        let source = try makeDeliveredInboxFile(name: "编辑期间保留.txt", contents: Data("第一章\n正文".utf8))
         let window = try XCTUnwrap(delegate.window)
         let root = try XCTUnwrap(window.rootViewController)
         defer { root.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
@@ -1152,15 +1153,20 @@ final class ReaderV2CoreTests: XCTestCase {
         navigation.pushViewController(UIViewController(), animated: true)
         try await waitForImportUI { navigation.viewControllers.count == 3 && navigation.transitionCoordinator == nil }
         XCTAssertEqual(delegate.environment.localTextImport?.id, route.id)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
         navigation.popViewController(animated: true)
         try await waitForImportUI { navigation.viewControllers.count == 2 && navigation.transitionCoordinator == nil }
         XCTAssertEqual(delegate.environment.localTextImport?.id, route.id)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
         navigation.popViewController(animated: true)
-        try await waitForImportUI { navigation.viewControllers.count == 1 && delegate.environment.localTextImport == nil }
+        try await waitForImportUI {
+            navigation.viewControllers.count == 1 && delegate.environment.localTextImport == nil
+                && !FileManager.default.fileExists(atPath: source.path)
+        }
     }
 
     @MainActor
-    func testImportWaitsForBootstrapBeforeConsumingInbox() async throws {
+    func testImportWaitsForBootstrapAndKeepsInboxUntilExit() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository,
@@ -1178,7 +1184,7 @@ final class ReaderV2CoreTests: XCTestCase {
         root.presentedViewController?.dismiss(animated: false)
         delegate.confirmLocalTextImport()
         try await Task.sleep(nanoseconds: 250_000_000)
-        XCTAssertNil(environment.localTextImport, "读取完成前不能交付导入页面")
+        XCTAssertNil(environment.localTextImport, "服务就绪前不能交付导入页面")
         XCTAssertEqual(importNavigation(in: root)?.viewControllers.count, 1, "等待启动时停留在当前页面")
         XCTAssertTrue(FileManager.default.fileExists(atPath: source.path), "启动尚未就绪不能读取并删除来源")
         environment.retryBootstrap()
@@ -1186,14 +1192,17 @@ final class ReaderV2CoreTests: XCTestCase {
             guard let navigation = self.importNavigation(in: root) else { return false }
             return navigation.viewControllers.count == 2 && self.importAction(in: navigation) != nil
         }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
-        XCTAssertEqual(environment.localTextImport?.document.decodedText.text, "第一章\n正文")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path), "打开表单不能提前清理导入来源")
+        XCTAssertEqual(environment.localTextImport?.preview.sourceURL, source)
         delegate.closeLocalTextImport()
-        try await waitForImportUI { self.importNavigation(in: root)?.viewControllers.count == 1 }
+        try await waitForImportUI {
+            self.importNavigation(in: root)?.viewControllers.count == 1
+                && !FileManager.default.fileExists(atPath: source.path)
+        }
     }
 
     @MainActor
-    func testFailedImportShowsErrorWithoutPushingIntermediatePage() async throws {
+    func testUnreadableSharedFileShowsErrorWithoutPushingIntermediatePage() async throws {
         let (delegate, _) = try makeLocalImportDelegate()
         let source = try makeDeliveredInboxFile(name: "空白.txt", contents: Data(" \n".utf8))
         let neighbor = try makeDeliveredInboxFile(name: "保留.txt", contents: Data("另一份交付".utf8))
@@ -1203,13 +1212,14 @@ final class ReaderV2CoreTests: XCTestCase {
         delegate.application(UIApplication.shared, open: source)
         try await waitForImportUI { root.presentedViewController is UIAlertController }
         root.presentedViewController?.dismiss(animated: false)
+        try FileManager.default.removeItem(at: source)
         delegate.confirmLocalTextImport()
         try await waitForImportUI {
             (root.presentedViewController as? UIAlertController)?.title == NSLocalizedString("import.error.title", comment: "")
         }
         XCTAssertNil(delegate.environment.localTextImport)
         XCTAssertEqual(importNavigation(in: root)?.viewControllers.count, 1)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path), "错误确认前保留交付副本")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: neighbor.path))
     }
 
@@ -1338,26 +1348,20 @@ final class ReaderV2CoreTests: XCTestCase {
         throw NSError(domain: "ImportUITest", code: 1)
     }
 
-    func testLocalTextDocumentLoadsInboxThenImportsWithoutSource() async throws {
+    func testImportPreviewDefersDecodingAndChapterIndexingUntilImport() async throws {
         let fixture = try makeFileBackedBookFixture()
-        let inbox = fixture.fileStore.contentURL(for: fixture.book.id).deletingLastPathComponent()
-            .appendingPathComponent("Inbox", isDirectory: true)
-        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
-        let source = inbox.appendingPathComponent("书名 空格 #1.TXT")
-        let content = "第一章 开始\n正文内容。\n第二章 继续\n后续内容。"
-        try Data(content.utf8).write(to: source)
-        let document = try await Task.detached { try LocalTextDocument.read(from: source) }.value
-        XCTAssertEqual(document.preview.fileName, source.lastPathComponent)
-        XCTAssertEqual(document.preview.title, "书名 空格 #1")
-        XCTAssertEqual(document.decodedText.text, content)
-        XCTAssertFalse(document.chapters.isEmpty, "Inbox 清理前必须已完成分章")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path), "后台读取不能抢先删除未被界面接纳的来源")
-        LocalTextDocument.removeInboxCopy(source, inboxDirectory: inbox)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        let directory = fixture.fileStore.contentURL(for: fixture.book.id).deletingLastPathComponent()
+        let source = directory.appendingPathComponent("书名 空格 #1.TXT")
+        let content = "第一章 开始\n正文内容。\n第二章 继续\n后续内容。"
+        try Data(content.utf8).write(to: source)
+        let preview = try await service.previewImport(from: source)
+        XCTAssertEqual(preview.fileName, source.lastPathComponent)
+        XCTAssertEqual(preview.title, "书名 空格 #1")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
         let metadata = ImportBookMetadata(title: "编辑后的书名", author: "作者", intro: "简介")
-        guard case let .imported(book) = try await service.importLocalTextCheckingDuplicate(document, metadata: metadata) else {
+        guard case let .imported(book) = try await service.importBookCheckingDuplicate(from: preview.sourceURL, metadata: metadata) else {
             return XCTFail("首次导入应入库")
         }
         XCTAssertEqual(book.title, metadata.title)
@@ -1365,38 +1369,54 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(book.fileName, source.lastPathComponent)
         XCTAssertEqual(try String(contentsOf: fixture.fileStore.contentURL(for: book.id), encoding: .utf8), content)
         let chapters = try await repository.fetchChapters(bookID: book.id)
-        XCTAssertEqual(chapters.map(\.title), document.chapters.map(\.title))
-        guard case let .duplicate(existing) = try await service.importLocalTextCheckingDuplicate(document, metadata: metadata) else {
+        XCTAssertEqual(chapters.map(\.title), ChapterIndexer().indexChapters(for: content).map(\.title))
+        guard case let .duplicate(existing) = try await service.importBookCheckingDuplicate(from: preview.sourceURL, metadata: metadata) else {
             return XCTFail("相同正文再次导入应命中查重")
         }
         XCTAssertEqual(existing.id, book.id)
+
+        // 预览应接受可读取的 TXT，正文错误留到用户确认导入后处理，不能在进入表单前扫描全文。
+        for (name, data) in [("空白.txt", Data(" \n\t".utf8)), ("编码错误.txt", Data([0xEF, 0xBB, 0xBF, 0xFF]))] {
+            let invalid = directory.appendingPathComponent(name)
+            try data.write(to: invalid)
+            let draft = try await service.previewImport(from: invalid)
+            XCTAssertEqual(draft.sourceURL, invalid)
+            do {
+                _ = try await service.importBookCheckingDuplicate(from: draft.sourceURL)
+                XCTFail("确认导入后必须报告正文错误")
+            } catch {
+                if name == "空白.txt" {
+                    XCTAssertEqual(error as? ImportService.ImportError, .emptyContent)
+                } else {
+                    XCTAssertTrue(error is TXTTextDecoder.DecodeError)
+                }
+            }
+            XCTAssertEqual(try Data(contentsOf: invalid), data, "导入失败不能删除来源")
+        }
     }
 
-    func testLocalTextReadFailurePreservesInboxAndCleanupCannotDeleteExternalFile() throws {
+    func testLocalTextCleanupCannotDeleteExternalFileOrNeighbor() throws {
         let fixture = try makeFileBackedBookFixture()
         let root = fixture.fileStore.contentURL(for: fixture.book.id).deletingLastPathComponent()
         let inbox = root.appendingPathComponent("Inbox", isDirectory: true)
         try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
-        let empty = inbox.appendingPathComponent("空白.txt")
-        try Data(" \n\t".utf8).write(to: empty)
-        XCTAssertThrowsError(try LocalTextDocument.read(from: empty))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: empty.path))
-        let invalid = inbox.appendingPathComponent("编码错误.txt")
-        try Data([0xEF, 0xBB, 0xBF, 0xFF]).write(to: invalid)
-        XCTAssertThrowsError(try LocalTextDocument.read(from: invalid))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: invalid.path))
-        let external = root.appendingPathComponent("外部.txt")
+        let delivered = inbox.appendingPathComponent("交付.txt")
+        let neighbor = inbox.appendingPathComponent("保留.txt")
         let content = Data("正文".utf8)
+        try content.write(to: delivered)
+        try content.write(to: neighbor)
+        let external = root.appendingPathComponent("外部.txt")
         try content.write(to: external)
-        LocalTextDocument.removeInboxCopy(external, inboxDirectory: inbox)
+        LocalTextImportFiles.removeInboxCopy(external, inboxDirectory: inbox)
         XCTAssertEqual(try Data(contentsOf: external), content)
         let link = inbox.appendingPathComponent("链接.txt")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: external)
-        LocalTextDocument.removeInboxCopy(link, inboxDirectory: inbox)
+        LocalTextImportFiles.removeInboxCopy(link, inboxDirectory: inbox)
         XCTAssertEqual(try Data(contentsOf: external), content)
         XCTAssertTrue(FileManager.default.fileExists(atPath: link.path))
-        LocalTextDocument.removeInboxCopy(empty, inboxDirectory: inbox)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: empty.path))
+        LocalTextImportFiles.removeInboxCopy(delivered, inboxDirectory: inbox)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: delivered.path))
+        XCTAssertEqual(try Data(contentsOf: neighbor), content)
         XCTAssertTrue(FileManager.default.fileExists(atPath: inbox.path))
     }
 
@@ -1442,8 +1462,11 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testSharedImportPushesPreparedMetadataWithoutCloseButton() async throws {
-        let (delegate, source) = try makeLocalImportDelegate()
+    func testSharedImportOpensPreviewWithoutDecodingOrCloseButton() async throws {
+        let (delegate, _) = try makeLocalImportDelegate()
+        // 损坏的 BOM 正文若被提前解码就无法进入表单，可据此验证路径确实只做轻量预览。
+        let bytes = Data([0xEF, 0xBB, 0xBF, 0xFF])
+        let source = try makeDeliveredInboxFile(name: "暂不解码.txt", contents: bytes)
         let window = try XCTUnwrap(delegate.window)
         let root = try XCTUnwrap(window.rootViewController)
         defer { root.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
@@ -1453,9 +1476,9 @@ final class ReaderV2CoreTests: XCTestCase {
         delegate.confirmLocalTextImport()
         try await waitForImportUI { delegate.environment.localTextImport != nil }
         let route = try XCTUnwrap(delegate.environment.localTextImport)
-        XCTAssertEqual(route.document.sourceURL, source)
-        XCTAssertFalse(route.document.decodedText.text.isEmpty)
-        XCTAssertFalse(route.document.chapters.isEmpty)
+        XCTAssertEqual(route.preview.sourceURL, source)
+        XCTAssertEqual(route.preview.fileName, source.lastPathComponent)
+        XCTAssertEqual(try Data(contentsOf: source), bytes, "表单出现时不能删除交付副本")
         let navigation = try XCTUnwrap(importNavigation(in: root))
         try await waitForImportUI { navigation.viewControllers.count == 2 && navigation.transitionCoordinator == nil }
         let page = try XCTUnwrap(navigation.topViewController)
@@ -1463,7 +1486,9 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertFalse(page.navigationItem.hidesBackButton)
         XCTAssertNotNil(importAction(in: navigation))
         delegate.closeLocalTextImport()
-        try await waitForImportUI { navigation.viewControllers.count == 1 }
+        try await waitForImportUI {
+            navigation.viewControllers.count == 1 && !FileManager.default.fileExists(atPath: source.path)
+        }
     }
 
     @MainActor
@@ -5566,8 +5591,8 @@ private struct LocalTextImportRouteTestPage: View {
                 .background {
                     NavigationLink(isActive: $isActive) {
                         if let route, case let .ready(services) = environment.bootstrapState {
-                            ImportBookEditPage(preview: route.document.preview, importService: services.importService,
-                                               repository: services.libraryRepository, localDocument: route.document,
+                            ImportBookEditPage(preview: route.preview, importService: services.importService,
+                                               repository: services.libraryRepository,
                                                onImported: route.onImported, onOpenExistingBook: route.onOpenExistingBook)
                                 .background(ImportNavigationLifetimeObserver(onRemoved: route.onRemoved).frame(width: 0, height: 0))
                                 .id(route.id)

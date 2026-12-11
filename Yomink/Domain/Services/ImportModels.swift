@@ -14,37 +14,8 @@ struct ImportBookPreview: Equatable, Sendable {
     var intro: String?
 }
 
-/// 外部交付的 TXT 读取后保留内存内容，编辑与入库不再依赖分享文件的寿命。
-struct LocalTextDocument: Sendable {
-    let sourceURL: URL
-    let decodedText: TXTTextDecoder.DecodedText
-    let chapters: [ImportedChapterDraft]
-
-    var preview: ImportBookPreview {
-        ImportBookPreview(sourceURL: sourceURL, fileName: sourceURL.lastPathComponent,
-                          title: sourceURL.deletingPathExtension().lastPathComponent, author: nil, intro: nil)
-    }
-
-    /// 系统已按副本方式交付；这里只读本地文件，不申请外部作用域或主动下载。
-    static func read(from url: URL) throws -> LocalTextDocument {
-        guard url.isFileURL, url.pathExtension.lowercased() == "txt" else {
-            throw ImportService.ImportError.unsupportedFileType
-        }
-        try Task.checkCancellation()
-        let data = try Data(contentsOf: url)
-        try Task.checkCancellation()
-        let decoded = try TXTTextDecoder().decode(data)
-        guard decoded.text.unicodeScalars.contains(where: { !CharacterSet.whitespacesAndNewlines.contains($0) }) else {
-            throw ImportService.ImportError.emptyContent
-        }
-        // 进入导入表单前完成解码和分章，确认入库时直接使用已准备好的正文与目录。
-        try Task.checkCancellation()
-        let chapters = ChapterIndexer().indexChapters(for: decoded.text)
-        let document = LocalTextDocument(sourceURL: url, decodedText: decoded, chapters: chapters)
-        try Task.checkCancellation()
-        return document
-    }
-
+/// 只清理已结束交付的系统 Inbox 副本，导入表单打开期间保留来源。
+enum LocalTextImportFiles {
     static func removeInboxCopy(_ url: URL, inboxDirectory: URL? = nil) {
         guard url.isFileURL,
               let inbox = inboxDirectory ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?

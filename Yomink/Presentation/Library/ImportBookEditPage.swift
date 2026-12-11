@@ -4,7 +4,6 @@ import UIKit
 
 struct ImportBookEditPage: View {
     let preview: ImportBookPreview
-    let localDocument: LocalTextDocument?
     let importService: ImportService
     let repository: any LibraryRepository
     let targetGroupID: UUID?
@@ -25,12 +24,10 @@ struct ImportBookEditPage: View {
         importService: ImportService,
         repository: any LibraryRepository,
         targetGroupID: UUID? = nil,
-        localDocument: LocalTextDocument? = nil,
         onImported: @escaping () -> Void,
         onOpenExistingBook: @escaping (Book) -> Void
     ) {
         self.preview = preview
-        self.localDocument = localDocument
         self.importService = importService
         self.repository = repository
         self.targetGroupID = targetGroupID
@@ -197,17 +194,10 @@ struct ImportBookEditPage: View {
         )
         importTask = Task {
             do {
-                let result: ImportService.ImportResult
-                if let localDocument {
-                    result = try await importService.importLocalTextCheckingDuplicate(
-                        localDocument, metadata: metadata, tagIDs: tagIDsToApply
-                    )
-                } else {
-                    result = try await importService.importBookCheckingDuplicate(
-                        from: preview.sourceURL, metadata: metadata,
-                        targetGroupID: targetGroupID, tagIDs: tagIDsToApply
-                    )
-                }
+                let result = try await importService.importBookCheckingDuplicate(
+                    from: preview.sourceURL, metadata: metadata,
+                    targetGroupID: targetGroupID, tagIDs: tagIDsToApply
+                )
                 switch result {
                 case let .duplicate(existingBook):
                     try Task.checkCancellation()
