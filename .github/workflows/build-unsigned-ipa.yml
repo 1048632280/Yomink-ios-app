@@ -11,6 +11,7 @@ on:
       - "YominkTests/**"
       - "Yomink.xcodeproj/**"
       - ".github/workflows/build-unsigned-ipa.yml"
+      - "scripts/report_ipa_size.py"
 
 env:
   PROJECT: Yomink.xcodeproj
@@ -77,6 +78,41 @@ jobs:
           test -f "$IPA_PATH"
           ls -lh "$IPA_PATH"
 
+      - name: Verify debug symbols and report size
+        run: |
+          set -euo pipefail
+          APP_BINARY="$ARCHIVE_PATH/Products/Applications/Yomink.app/Yomink"
+          DSYM_PATH="$ARCHIVE_PATH/dSYMs/Yomink.app.dSYM"
+          test -f "$DSYM_PATH/Contents/Resources/DWARF/Yomink"
+          xcrun dwarfdump --uuid "$APP_BINARY" > artifacts/binary-uuid.txt
+          xcrun dwarfdump --uuid "$DSYM_PATH" > artifacts/dsym-uuid.txt
+          diff <(awk '{print $2, $3}' artifacts/binary-uuid.txt) <(awk '{print $2, $3}' artifacts/dsym-uuid.txt)
+          ditto -c -k --keepParent "$DSYM_PATH" artifacts/Yomink.app.dSYM.zip
+          xcodebuild -version > artifacts/build-info.txt
+          printf 'Commit: %s\nRun: %s\n' "$GITHUB_SHA" "$GITHUB_RUN_NUMBER" >> artifacts/build-info.txt
+          python3 scripts/report_ipa_size.py "$IPA_PATH" --output artifacts/size.json
+          {
+            echo '### Release size (bytes)'
+            echo "Commit: $GITHUB_SHA"
+            echo '```json'
+            cat artifacts/size.json
+            echo '```'
+            echo 'App size is the sum of uncompressed files, not device filesystem allocation.'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload symbols and size report
+        uses: actions/upload-artifact@v4
+        with:
+          name: Yomink-symbols-${{ github.run_number }}
+          path: |
+            artifacts/Yomink.app.dSYM.zip
+            artifacts/size.json
+            artifacts/binary-uuid.txt
+            artifacts/dsym-uuid.txt
+            artifacts/build-info.txt
+          if-no-files-found: error
+          retention-days: 90
+
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
@@ -86,11 +122,15 @@ jobs:
           retention-days: 14
 
   run-tests:
-    name: Run unit tests
+    name: Run unit tests (${{ matrix.configuration }})
     runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [Debug, Release]
 
     env:
-      CONFIGURATION: Debug
+      CONFIGURATION: ${{ matrix.configuration }}
 
     steps:
       - name: Checkout
@@ -144,16 +184,28 @@ jobs:
 
       - name: Build for testing
         run: |
+          set -euo pipefail
+          TEST_BUILD_FLAGS=()
+          if [ "$CONFIGURATION" = Release ]; then
+            # 保留 Release 优化，仅为 @testable 测试宿主保留可链接符号；正式归档不受影响。
+            TEST_BUILD_FLAGS=(ENABLE_TESTABILITY=YES DEPLOYMENT_POSTPROCESSING=NO STRIP_INSTALLED_PRODUCT=NO)
+          fi
           xcodebuild build-for-testing \
             -project "$PROJECT" \
             -scheme "$SCHEME" \
             -configuration "$CONFIGURATION" \
             -destination "$SIMULATOR_TEST_DESTINATION" \
             -parallel-testing-enabled NO \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO \
+            "${TEST_BUILD_FLAGS[@]}"
 
       - name: Run unit tests
         run: |
+          set -euo pipefail
+          TEST_BUILD_FLAGS=()
+          if [ "$CONFIGURATION" = Release ]; then
+            TEST_BUILD_FLAGS=(ENABLE_TESTABILITY=YES DEPLOYMENT_POSTPROCESSING=NO STRIP_INSTALLED_PRODUCT=NO)
+          fi
           xcodebuild test-without-building \
             -resultBundlePath build/TestResults.xcresult \
             -testLanguage zh-Hans \
@@ -164,7 +216,8 @@ jobs:
             -destination "$SIMULATOR_TEST_DESTINATION" \
             -parallel-testing-enabled NO \
             -maximum-concurrent-test-simulator-destinations 1 \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO \
+            "${TEST_BUILD_FLAGS[@]}"
 
       - name: Export UI regression screenshots
         if: always()
@@ -177,7 +230,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Yomink-ui-previews-${{ github.run_number }}
+          name: Yomink-ui-previews-${{ matrix.configuration }}-${{ github.run_number }}
           path: artifacts/ui-previews
           if-no-files-found: warn
           retention-days: 14

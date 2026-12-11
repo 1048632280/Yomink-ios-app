@@ -361,3 +361,10 @@
 - 使用用户提供的 tmp/antigravity/icon/D7_极简书架 原始资源：保留三本书与红色斜书的简洁构图，不额外添加边框、阴影或预裁切圆角。应用图标以 1024 方图提供默认、深色和着色外观，尺寸由 Xcode 资产编译器生成；iOS 15.5 使用默认外观，支持图标外观选择的新系统使用对应变体。
 - 清除资源清单中的旧应用图标；AppIcon 资源名称与项目编译入口不变。关于页面沿用 AboutAppIcon 名称，同步更换为 D7，增加随应用深浅色显示的图像变体。
 - 本机校验所有图像尺寸、颜色模式、不透明像素、清单引用、旧文件清理和来源一致性；未运行 Xcode 或真机桌面验证。按用户要求提交推送，不主动查询 Actions。
+
+### 2026-12-11 Release 体积优化与符号保存
+
+- 用户授权实施体积优化并云端验证。只在 Yomink App Target 的 Release 显式设置 -Osize、DEAD_CODE_STRIPPING=YES、DEPLOYMENT_POSTPROCESSING=YES、STRIP_INSTALLED_PRODUCT=YES、STRIP_STYLE=all、STRIP_SWIFT_SYMBOLS=YES 和 dwarf-with-dsym；保留原有 wholemodule。Project、Debug 和测试目标配置不改，不增加 ThinLTO、GRDB 导出隐藏、C 优化或反射裁剪。
+- 基线为 c781301、Actions 48703976020、构建 392，Xcode 16.4：IPA 2,841,158 字节，App 解压文件总量 6,602,636 字节，主程序 6,205,576 字节，__TEXT.__text 4,510,732 字节。原归档日志已含 -dead_strip 与 Strip 步骤，不能把原本已启用的行为算作新收益。
+- CI 增加正式主程序与 dSYM UUID 一致性检查，压缩保存 dSYM、编译工具版本、提交与构建号、UUID 及体积报告，保留 90 天。符号与报告独立上传，不放入 IPA。新增标准库脚本直接读取当前单架构 arm64 IPA，区分 ZIP 大小、App 文件总量、主程序和代码段，避免将其误称为设备实际占用。
+- 保留原 Debug 测试，增加 Release 优化测试矩阵。只有 Release 的测试宿主命令启用 ENABLE_TESTABILITY，并关闭后处理和剥离以支持 @testable 链接；正式归档保持完整剥离配置。两套测试运行同样的导入、分章、搜索、过滤、分页和界面回归。性能与 iOS 15.5 真机体验仍需实际设备验证，不承诺固定收益比例。
