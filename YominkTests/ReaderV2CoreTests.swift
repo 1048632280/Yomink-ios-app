@@ -355,7 +355,7 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testNativeSettingsTextRemainsReadableWhenNavigationLinkIsDisabled() async throws {
+    func testSettingsSiblingLabelRemainsReadableWhenNavigationRowIsDisabled() async throws {
         func darkPixelCount(in view: UIView) throws -> Int {
             let image = UIGraphicsImageRenderer(bounds: view.bounds).image { context in
                 view.layer.render(in: context.cgContext)
@@ -378,7 +378,7 @@ final class ReaderV2CoreTests: XCTestCase {
         func render(disabled: Bool) async throws -> Int {
             let host = UIHostingController(rootView: NavigationView {
                 LibraryGroupedList {
-                    NavigationLink {
+                    SettingsNavigationRow {
                         Text("目标页")
                     } label: {
                         SettingsListRow(title: "settings.sortOrder", value: "common.back")
@@ -400,7 +400,7 @@ final class ReaderV2CoreTests: XCTestCase {
         let disabled = try await render(disabled: true)
         XCTAssertGreaterThan(normal, 100)
         XCTAssertEqual(Double(disabled), Double(normal), accuracy: Double(normal) * 0.08,
-                       "纯文字标签可读性保持不变，NavigationLink 本身仍处于禁用态")
+                       "并列可见内容保持可读，透明 NavigationLink 继续遵守禁用状态")
     }
 
     @MainActor

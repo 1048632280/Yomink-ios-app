@@ -38,11 +38,10 @@ struct LibrarySettingsPage: View {
             LibraryGroupedList {
                 Section("settings.section.library") { librarySection }
                 Section("settings.section.reading") {
-                    NavigationLink {
+                    SettingsNavigationRow {
                         GlobalReaderSettingsPage(repository: repository)
                     } label: {
                         Text("settings.reader.title")
-                            .environment(\.isEnabled, true)
                             .background(SettingsNavigationStateProbe(name: "reading-link"))
                     }
                     .libraryGroupedRow()
@@ -52,11 +51,10 @@ struct LibrarySettingsPage: View {
                 }
                 Section("settings.section.storage") { storageSection }
                 Section("settings.section.about") {
-                    NavigationLink {
+                    SettingsNavigationRow {
                         SettingsAboutPage()
                     } label: {
                         Text("settings.section.about")
-                            .environment(\.isEnabled, true)
                             .background(SettingsNavigationStateProbe(name: "about-link"))
                     }
                     .libraryGroupedRow()
@@ -86,7 +84,7 @@ struct LibrarySettingsPage: View {
 
     private var librarySection: some View {
         Group {
-            NavigationLink {
+            SettingsNavigationRow {
                 SettingsSortOrderPage(selection: $settings.sortOrder)
             } label: {
                 SettingsListRow(
@@ -97,7 +95,7 @@ struct LibrarySettingsPage: View {
             }
             .libraryGroupedRow()
 
-            NavigationLink {
+            SettingsNavigationRow {
                 SettingsViewModePage(selection: $settings.viewMode)
             } label: {
                 SettingsListRow(
@@ -128,23 +126,55 @@ struct LibrarySettingsPage: View {
     }
 
     private var storageSection: some View {
-        NavigationLink {
+        SettingsNavigationRow {
             StorageManagementPage(repository: repository, fileStore: fileStore,
                                   onOpenBook: onOpenBook, onLibraryChanged: onLibraryChanged)
         } label: {
             HStack {
                 Text("storage.title")
-                    .environment(\.isEnabled, true)
                 Spacer()
                 Text(storageBytes.map { StorageByteCountFormatter.string(from: $0) } ?? "—")
                     .foregroundColor(.secondary)
-                    .environment(\.isEnabled, true)
             }
         }
         .background(SettingsNavigationStateProbe(name: "storage-link"))
         .libraryGroupedRow()
     }
 
+}
+
+/// 可见内容与导航链接并列，避免旧系统离场时将链接标签整体灰显。
+struct SettingsNavigationRow<Destination: View, Label: View>: View {
+    private let destination: () -> Destination
+    private let label: () -> Label
+
+    init(@ViewBuilder destination: @escaping () -> Destination, @ViewBuilder label: @escaping () -> Label) {
+        self.destination = destination
+        self.label = label
+    }
+
+    var body: some View {
+        ZStack {
+            NavigationLink(destination: destination) { EmptyView() }
+                .opacity(0)
+
+            HStack(spacing: 8) {
+                // 标签占满剩余宽度；弹性留白只由标签内部管理，数值与箭头固定相邻。
+                label()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(Color(uiColor: .tertiaryLabel))
+            }
+            .foregroundColor(.primary)
+            .allowsHitTesting(false)
+        }
+        .contentShape(Rectangle())
+        // 透明链接和可见标签对辅助功能合为一个有名称的原生导航入口。
+        .accessibilityRepresentation {
+            NavigationLink(destination: destination, label: label)
+        }
+    }
 }
 
 struct SettingsAboutPage: View {
@@ -356,7 +386,6 @@ private struct SettingsOptionListPage<Content: View>: View {
 }
 
 
-/// iOS 15 交互离场会禁用 NavigationLink；仅隔离纯文字的视觉环境，链接仍由系统禁用。
 struct SettingsListRow: View {
     let title: LocalizedStringKey
     let value: LocalizedStringKey
@@ -366,7 +395,6 @@ struct SettingsListRow: View {
             Text(title)
                 .font(.body)
                 .foregroundColor(.primary)
-                .environment(\.isEnabled, true)
 
             Spacer(minLength: 16)
 
@@ -374,7 +402,6 @@ struct SettingsListRow: View {
                 .font(.body)
                 .foregroundColor(.secondary)
                 .lineLimit(1)
-                .environment(\.isEnabled, true)
 
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -498,12 +525,12 @@ struct GlobalReaderSettingsPage: View {
         LibraryGroupedList {
             if model.isLoaded {
                 Section("settings.reader.page") {
-                    NavigationLink {
+                    SettingsNavigationRow {
                         ReaderSettingsChoicePage(title: "reader.settings.pageTurn", selection: binding(\.pageMode), titleForValue: { $0.readerV2Title })
                     } label: {
                         SettingsListRow(title: "reader.settings.pageTurn", value: LocalizedStringKey(model.settings.pageMode.readerV2Title))
                     }.libraryGroupedRow()
-                    NavigationLink {
+                    SettingsNavigationRow {
                         ReaderSettingsChoicePage(title: "reader.settings.theme", selection: binding(\.theme), titleForValue: { $0.readerV2Title })
                     } label: {
                         SettingsListRow(title: "reader.settings.theme", value: LocalizedStringKey(model.settings.theme.readerV2Title))
@@ -514,7 +541,7 @@ struct GlobalReaderSettingsPage: View {
                     Stepper(value: binding(\.autoReadSpeed), in: ReaderSettings.minimumAutoReadSpeed...ReaderSettings.maximumAutoReadSpeed, step: 1) {
                         Text(String(format: NSLocalizedString("settings.reader.autoReadSpeed", comment: ""), model.settings.autoReadSpeed))
                     }.libraryGroupedRow()
-                    NavigationLink {
+                    SettingsNavigationRow {
                         GlobalReaderLayoutPage(model: model)
                     } label: {
                         SettingsListRow(title: "reader.settings.layoutPreset", value: LocalizedStringKey(model.settings.layoutPreset.readerV2Title))
@@ -535,7 +562,7 @@ struct GlobalReaderSettingsPage: View {
                     widgetToggle("reader.settings.widgets.globalProgress", \.globalProgress)
                 }
                 Section("reader.more.pageTouchAreas") {
-                    NavigationLink {
+                    SettingsNavigationRow {
                         GlobalReaderTouchAreasPage(model: model)
                     } label: {
                         Text("settings.reader.touchAreas")

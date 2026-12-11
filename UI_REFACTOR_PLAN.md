@@ -412,3 +412,10 @@
 - 用户提供 401 真机日志：iOS 15.5 交互返回开始后 sort/view-mode/reading/about 导航标签 isEnabled 变为 false，文字 CGDrawingView/_UIGraphicsView 的 alpha 为 0.5；容器 alpha 始终为 1、tint 始终为 normal，Picker/Toggle 始终启用。取消返回后导航标签恢复 true。由此确认灰显来自旧系统导航链接离场禁用状态，而不是根容器着色或整页透明度。
 - 保留原生 NavigationLink，仅在纯 Text 标签处隔离禁用视觉环境，不启用链接、不新增按钮/箭头、不改系统转场或 UIKit 私有层；新增显式禁用原生链接的文字对比回归。ButtonStyle 的旧处理位置不再使用。需真机再次验证标签效果，诊断入口暂留以便核验。
 - 撤销已被真机证伪的 isActive 首层路由实验，书架路由恢复统一 tag/selection。
+
+### 2026-12-11 按用户确认采用并列可见行方案
+
+- 402 真机仍有外层 alpha=0.5，移除 Text 上无效的 isEnabled 覆盖。用户明确接受方案 A：可见文字/数值/箭头与透明原生 NavigationLink 在同一 ZStack 并列，视觉内容不接收点击，链接负责系统导航与禁用保护；不手动 push 新宿主，不替换列表或导航栈。
+- 共用 SettingsNavigationRow 覆盖设置与阅读设置入口；标签撑满剩余宽度，不在标签与箭头间追加 Spacer，数值与箭头保持 8pt。辅助功能通过 accessibilityRepresentation 提供一个带完整标签的原生导航入口。
+- 显式禁用和真实页面侧滑的像素回归保留，不降低断言；诊断入口暂留以待 iOS 15.5 验收，未宣称模拟器通过等同旧系统修复。
+- App 浅色/深色/tinted 和关于页图标同步为用户指定 export-v1 的 bold PNG 原图。本轮继续不改版本/构建配置、不打标签。
