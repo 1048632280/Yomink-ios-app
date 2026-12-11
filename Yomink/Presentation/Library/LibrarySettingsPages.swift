@@ -226,96 +226,132 @@ struct SettingsViewModePage: View {
     @Binding var selection: LibrarySettings.ViewMode
 
     var body: some View {
-        ScrollView {
-            HStack(alignment: .top, spacing: 16) {
-                ForEach(LibrarySettings.ViewMode.allCases, id: \.self) { mode in
-                    Button {
-                        selection = mode
-                    } label: {
-                        VStack(spacing: 12) {
-                            SettingsViewModeThumbnail(mode: mode, isSelected: selection == mode)
-                                .frame(width: 112)
-                            Image(systemName: selection == mode ? "largecircle.fill.circle" : "circle")
-                                .font(.system(size: 22))
-                                .foregroundColor(selection == mode ? .accentColor : Color(uiColor: .tertiaryLabel))
-                                .accessibilityHidden(true)
-                            Text(mode.localizedTitle)
-                                .font(.body)
-                                .foregroundColor(.primary)
-                                .fixedSize(horizontal: false, vertical: true)
+        ZStack {
+            LibraryPageStyle.background
+                .ignoresSafeArea()
+
+            LibraryGroupedList {
+                Section {
+                    HStack(alignment: .top, spacing: 0) {
+                        ForEach(LibrarySettings.ViewMode.allCases, id: \.self) { mode in
+                            let isSelected = selection == mode
+                            Button {
+                                selection = mode
+                            } label: {
+                                VStack(spacing: 0) {
+                                    SettingsViewModeThumbnail(mode: mode)
+                                        .padding(.bottom, 13)
+
+                                    Text(mode.localizedTitle)
+                                        .font(.body)
+                                        .foregroundColor(.primary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .padding(.bottom, 9)
+
+                                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 22, weight: isSelected ? .regular : .light))
+                                        .foregroundColor(isSelected ? .accentColor : Color(uiColor: .tertiaryLabel))
+                                        .accessibilityHidden(true)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(Text(mode.localizedTitle))
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
+                            .accessibilityIdentifier("settings.viewMode.\(mode.rawValue)")
                         }
-                        .frame(maxWidth: .infinity)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text(mode.localizedTitle))
-                    .accessibilityAddTraits(selection == mode ? .isSelected : [])
-                    .accessibilityIdentifier("settings.viewMode.\(mode.rawValue)")
+                    .padding(.top, 16)
+                    .padding(.bottom, 12)
+                    .libraryGroupedRow()
                 }
             }
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 20)
-            .padding(.top, 24)
-            .padding(.bottom, 24)
         }
-        .background(LibraryPageStyle.background.ignoresSafeArea())
         .navigationTitle("settings.viewMode")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
 
-/// 只用封面矩形和横线示意布局，不加载真实书籍或进度。
+/// 仅用纯几何封面矩形与横线示意布局，不读取真实书籍或进度。
+/// 缩略图背景沿用书架页底色（.systemGray6），封面块使用加深一档的 .systemGray4 保证小尺寸清晰度。
 private struct SettingsViewModeThumbnail: View {
     let mode: LibrarySettings.ViewMode
-    let isSelected: Bool
+
+    private static let listLineRatios: [(CGFloat, CGFloat)] = [
+        (1.00, 0.64),
+        (0.76, 0.50),
+        (0.88, 0.62),
+        (0.70, 0.44)
+    ]
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 13, style: .continuous)
-            .fill(LibraryPageStyle.surface)
-            .aspectRatio(3.0 / 4.0, contentMode: .fit)
-            .overlay {
-                if isSelected {
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(Color.accentColor.opacity(0.05))
-                }
-            }
+        RoundedRectangle(cornerRadius: 15, style: .continuous)
+            .fill(LibraryPageStyle.background)
+            .frame(width: 72, height: 132)
             .overlay {
                 if mode == .list {
-                    VStack(spacing: 10) {
-                        ForEach(0..<3, id: \.self) { _ in
-                            HStack(spacing: 6) {
-                                RoundedRectangle(cornerRadius: 3)
-                                    .fill(Color(uiColor: .systemGray3))
-                                    .frame(width: 18, height: 24)
-                                VStack(alignment: .leading, spacing: 5) {
-                                    Capsule().fill(Color(uiColor: .systemGray3)).frame(height: 3)
-                                    Capsule().fill(Color(uiColor: .systemGray4)).frame(height: 3)
-                                        .padding(.trailing, 9)
-                                }
-                            }
-                        }
-                    }
-                    .padding(12)
+                    listSchematic
                 } else {
-                    VStack(spacing: 6) {
-                        ForEach(0..<3, id: \.self) { _ in
-                            HStack(spacing: 6) {
-                                ForEach(0..<3, id: \.self) { _ in
-                                    RoundedRectangle(cornerRadius: 3)
-                                        .fill(Color(uiColor: .systemGray3))
-                                        .aspectRatio(3.0 / 4.0, contentMode: .fit)
-                                }
-                            }
-                        }
-                    }
-                    .padding(12)
+                    gridSchematic
                 }
             }
             .overlay {
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .strokeBorder(isSelected ? Color.accentColor : Color(uiColor: .systemGray4), lineWidth: 2)
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .strokeBorder(Color(uiColor: .separator).opacity(0.6), lineWidth: 0.75)
             }
             .accessibilityHidden(true)
+    }
+
+    private var listSchematic: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(Self.listLineRatios.enumerated()), id: \.offset) { index, ratios in
+                HStack(spacing: 6) {
+                    coverBlock
+                        .frame(width: 13, height: 18)
+
+                    VStack(alignment: .leading, spacing: 3.5) {
+                        Capsule()
+                            .fill(Color(uiColor: .systemGray2))
+                            .frame(width: 35 * ratios.0, height: 2.5)
+                        Capsule()
+                            .fill(Color(uiColor: .systemGray4))
+                            .frame(width: 35 * ratios.1, height: 2)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if index < Self.listLineRatios.count - 1 {
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(.vertical, 12)
+        .padding(.horizontal, 9)
+    }
+
+    private var gridSchematic: some View {
+        VStack(spacing: 4.5) {
+            ForEach(0..<4, id: \.self) { _ in
+                HStack(spacing: 4.5) {
+                    ForEach(0..<3, id: \.self) { _ in
+                        coverBlock
+                            .aspectRatio(3.0 / 4.0, contentMode: .fit)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 12)
+        .padding(.horizontal, 9)
+    }
+
+    private var coverBlock: some View {
+        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+            .fill(Color(uiColor: .systemGray4))
+            .overlay {
+                RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                    .strokeBorder(Color(uiColor: .separator).opacity(0.25), lineWidth: 0.5)
+            }
     }
 }
 
