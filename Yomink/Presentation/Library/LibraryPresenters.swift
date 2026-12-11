@@ -141,19 +141,53 @@ private struct LibraryNavigationObserver: UIViewControllerRepresentable {
 
 /// 只接管抽屉进入首层页面的动画，返回与二级页面继续交给系统。
 @MainActor
-final class LibraryNavigationTransitions: NSObject, UINavigationControllerDelegate {
+final class LibraryNavigationTransitions: NSObject, UINavigationControllerDelegate, UIGestureRecognizerDelegate {
     private weak var root: UIViewController?
+    private weak var navigation: UINavigationController?
     private weak var previousDelegate: UINavigationControllerDelegate?
+    private weak var popGesture: UIGestureRecognizer?
+    private weak var previousPopDelegate: UIGestureRecognizerDelegate?
     var opensFromLeft = false
     var rootDrawerOffset: CGFloat = 0
     private var drawerPushAnimator: LibraryDrawerPagePushAnimator?
 
     func install(on navigation: UINavigationController, root: UIViewController) {
         self.root = root
+        self.navigation = navigation
+        // 返回文字属于上一页的导航项，仅覆盖书架，不修改二级页面的默认标题。
+        root.navigationItem.backButtonTitle = NSLocalizedString("common.back", comment: "")
+        if popGesture !== navigation.interactivePopGestureRecognizer {
+            popGesture = navigation.interactivePopGestureRecognizer
+            previousPopDelegate = popGesture?.delegate
+        }
         if navigation.delegate !== self {
             previousDelegate = navigation.delegate
             navigation.delegate = self
         }
+        if navigation.transitionCoordinator == nil {
+            updatePopGesture(in: navigation)
+        }
+    }
+
+    private func updatePopGesture(in navigation: UINavigationController) {
+        guard let gesture = popGesture else { return }
+        if navigation.topViewController === root || navigation.isNavigationBarHidden {
+            if gesture.delegate === self { gesture.delegate = previousPopDelegate }
+            return
+        }
+        // 保留系统手势的识别器和返回动画，只接管普通页面的启动条件。
+        // 阅读页和全屏九宫格有自己的代理，不能被书架的更新覆盖。
+        guard gesture.delegate == nil || gesture.delegate === previousPopDelegate || gesture.delegate === self else { return }
+        gesture.delegate = self
+        gesture.isEnabled = true
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === popGesture, let navigation else { return false }
+        return navigation.viewControllers.count > 1
+            && !navigation.isNavigationBarHidden
+            && navigation.transitionCoordinator == nil
+            && !navigation.isBeingDismissed
     }
 
     func navigationControllerSupportedInterfaceOrientations(_ navigationController: UINavigationController) -> UIInterfaceOrientationMask {
@@ -179,6 +213,7 @@ final class LibraryNavigationTransitions: NSObject, UINavigationControllerDelega
             _ = prepareDrawerPush(in: navigationController)
         }
         previousDelegate?.navigationController?(navigationController, willShow: viewController, animated: animated)
+        root?.navigationItem.backButtonTitle = NSLocalizedString("common.back", comment: "")
         if let drawerPushAnimator {
             drawerPushAnimator.showSourceBar()
             return
@@ -192,6 +227,7 @@ final class LibraryNavigationTransitions: NSObject, UINavigationControllerDelega
         drawerPushAnimator?.finish(cancelled: viewController === root)
         drawerPushAnimator = nil
         navigationController.navigationBar.transform = CGAffineTransform(translationX: viewController === root ? rootDrawerOffset : 0, y: 0)
+        updatePopGesture(in: navigationController)
     }
 
     func navigationController(_ navigationController: UINavigationController, animationControllerFor operation: UINavigationController.Operation,

@@ -43,7 +43,7 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testIndependentLibraryPagesUseSystemBackAndKeepSystemGestureDelegate() async throws {
+    func testIndependentLibraryPagesUseSystemBackAndAllowEdgeSwipe() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
@@ -61,6 +61,7 @@ final class ReaderV2CoreTests: XCTestCase {
             ("统计", AnyView(RandomPickerStatsPage(books: [], pickerState: .default, onOpenBook: { _ in }))),
             ("书架视图", AnyView(SettingsViewModePage(selection: .constant(.list)))),
             ("关于", AnyView(SettingsAboutPage())),
+            ("搜索", AnyView(GlobalBookSearchView(repository: repository, sortOrder: .lastReadAt, onOpenBook: { _ in }))),
             ("导入编辑", AnyView(ImportBookEditPage(preview: ImportBookPreview(sourceURL: fixture.fileStore.contentURL(for: fixture.book.id),
                                                                              fileName: "测试.txt", title: "测试", author: nil, intro: nil),
                                                  importService: service, repository: repository, onImported: {}, onOpenExistingBook: { _ in }, onCancel: {})))
@@ -75,10 +76,17 @@ final class ReaderV2CoreTests: XCTestCase {
             window.rootViewController = root
             window.makeKeyAndVisible()
             defer { window.isHidden = true; window.rootViewController = nil }
-            try await waitForImportUI { descendants(root).contains { $0 is UINavigationController } }
+            try await waitForImportUI {
+                descendants(root).compactMap { $0 as? UINavigationController }
+                    .contains { $0.delegate is LibraryNavigationTransitions && $0.view.window != nil }
+            }
             let navigation = try XCTUnwrap(descendants(root).compactMap { $0 as? UINavigationController }.first)
             let gesture = try XCTUnwrap(navigation.interactivePopGestureRecognizer)
+            let transitions = try XCTUnwrap(navigation.delegate as? LibraryNavigationTransitions)
             let systemDelegate = gesture.delegate
+            let shelf = try XCTUnwrap(navigation.viewControllers.first)
+            XCTAssertEqual(shelf.navigationItem.backButtonTitle, NSLocalizedString("common.back", comment: ""))
+            XCTAssertFalse(transitions.gestureRecognizerShouldBegin(gesture), "书架根页不能侧滑出空导航栈")
             state.isActive = true
             try await waitForImportUI { navigation.viewControllers.count == 2 && navigation.transitionCoordinator == nil }
             let top = try XCTUnwrap(navigation.topViewController)
@@ -87,9 +95,27 @@ final class ReaderV2CoreTests: XCTestCase {
             XCTAssertNotNil(navigation.navigationBar.backItem, name)
             XCTAssertFalse(navigation.isNavigationBarHidden, name)
             XCTAssertTrue(gesture.isEnabled, name)
-            XCTAssertTrue(gesture.delegate === systemDelegate, "\(name)不能替换系统侧滑代理")
+            XCTAssertTrue(navigation.interactivePopGestureRecognizer === gesture, "\(name)必须复用系统识别器")
+            XCTAssertTrue(gesture.delegate === transitions, "\(name)需要接入共用的侧滑启动判断")
+            XCTAssertTrue(gesture.delegate?.gestureRecognizerShouldBegin?(gesture) == true, "\(name)侧滑必须允许启动")
+            if name == "设置" || name == "随机抽取" {
+                let nested: UIViewController = name == "设置"
+                    ? UIHostingController(rootView: SettingsViewModePage(selection: .constant(.list)))
+                    : UIHostingController(rootView: RandomPickerStatsPage(books: [], pickerState: .default, onOpenBook: { _ in }))
+                navigation.pushViewController(nested, animated: true)
+                try await waitForImportUI { navigation.topViewController === nested && navigation.transitionCoordinator == nil }
+                let expectedBackTitle = NSLocalizedString(name == "设置" ? "settings.title" : "randomPicker.title", comment: "")
+                let backItem = try XCTUnwrap(navigation.navigationBar.backItem)
+                XCTAssertEqual(backItem.backButtonTitle ?? backItem.title, expectedBackTitle,
+                               "二级页面返回文字应继续由上一页标题决定")
+                XCTAssertTrue(gesture.delegate?.gestureRecognizerShouldBegin?(gesture) == true, "二级页面也必须允许侧滑")
+                navigation.popViewController(animated: true)
+                try await waitForImportUI { navigation.topViewController === top && navigation.transitionCoordinator == nil }
+            }
             navigation.popViewController(animated: true)
             try await waitForImportUI { navigation.viewControllers.count == 1 && navigation.transitionCoordinator == nil }
+            XCTAssertTrue(gesture.delegate === systemDelegate, "回到书架后交还原代理")
+            XCTAssertFalse(transitions.gestureRecognizerShouldBegin(gesture))
         }
     }
 
@@ -338,6 +364,9 @@ final class ReaderV2CoreTests: XCTestCase {
                                                                 from: page, to: outer.viewControllers[0]) is LibraryDrawerPagePushAnimator,
                                "左右菜单进入的页面都不能接管系统返回转场")
                 XCTAssertTrue(outer.interactivePopGestureRecognizer?.isEnabled == true)
+                let gesture = try XCTUnwrap(outer.interactivePopGestureRecognizer)
+                XCTAssertTrue(gesture.delegate?.gestureRecognizerShouldBegin?(gesture) == true,
+                              "左右菜单进入后不仅要启用手势，还必须允许系统边缘返回启动")
                 let extraRightEdges = outer.view.gestureRecognizers?.compactMap { $0 as? UIScreenEdgePanGestureRecognizer }
                     .filter { $0.edges == .right } ?? []
                 XCTAssertTrue(extraRightEdges.isEmpty, "不能给右菜单增加右侧返回手势")
@@ -497,6 +526,50 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertTrue(navigation.interactivePopGestureRecognizer === systemPopGesture)
         XCTAssertTrue(systemPopGesture.isEnabled)
         XCTAssertNil(transitions.navigationController(navigation, animationControllerFor: .pop, from: first, to: root))
+    }
+
+    @MainActor
+    func testLibraryEdgeSwipeGateRecoversAfterCancelledReturn() async throws {
+        final class AppearanceTrackingViewController: UIViewController {
+            var hasAppeared = false
+
+            override func viewDidAppear(_ animated: Bool) {
+                super.viewDidAppear(animated)
+                hasAppeared = true
+            }
+        }
+        let root = AppearanceTrackingViewController()
+        let navigation = UINavigationController(rootViewController: root)
+        let driver = ReaderAuxiliaryReturnTestDriver()
+        navigation.delegate = driver
+        let transitions = LibraryNavigationTransitions()
+        transitions.install(on: navigation, root: root)
+        let window = makeTestWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        defer { navigation.delegate = nil; window.isHidden = true; window.rootViewController = nil }
+        try await waitForImportUI { root.hasAppeared }
+        let page = UIViewController()
+        navigation.pushViewController(page, animated: true)
+        try await waitForImportUI { navigation.topViewController === page && navigation.transitionCoordinator == nil }
+        let gesture = try XCTUnwrap(navigation.interactivePopGestureRecognizer)
+        XCTAssertTrue(gesture.delegate?.gestureRecognizerShouldBegin?(gesture) == true)
+        for cancelled in [true, false] {
+            driver.interaction = UIPercentDrivenInteractiveTransition()
+            navigation.popViewController(animated: true)
+            try await waitForImportUI { navigation.transitionCoordinator?.isInteractive == true }
+            XCTAssertFalse(transitions.gestureRecognizerShouldBegin(gesture), "转场中不能重复启动返回")
+            driver.interaction?.update(0.3)
+            if cancelled { driver.interaction?.cancel() }
+            else { driver.interaction?.finish() }
+            try await waitForImportUI { navigation.transitionCoordinator == nil }
+            driver.interaction = nil
+            XCTAssertTrue(navigation.topViewController === (cancelled ? page : root))
+            XCTAssertEqual(transitions.gestureRecognizerShouldBegin(gesture), cancelled)
+            if cancelled {
+                XCTAssertTrue(gesture.delegate === transitions, "取消返回后必须能重新侧滑")
+            }
+        }
     }
 
     @MainActor
@@ -3628,6 +3701,8 @@ final class ReaderV2CoreTests: XCTestCase {
                 && descendants(root).contains { $0 is ReaderV2ViewController }
         }
         let reader = try XCTUnwrap(descendants(root).compactMap { $0 as? ReaderV2ViewController }.first)
+        XCTAssertTrue(navigation.interactivePopGestureRecognizer?.delegate === reader,
+                      "书架共用导航不能覆盖阅读页自身的手势代理")
         let menu = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? ReaderV2MenuView }.first)
         menu.setMenuVisible(true, animated: false)
         menu.closeButton.sendActions(for: .touchUpInside)
@@ -4730,13 +4805,12 @@ private struct NativeLibraryReturnTestPage: View {
     let screen: AnyView
 
     var body: some View {
-        NavigationView {
-            Text("书架").navigationTitle("书架").navigationBarTitleDisplayMode(.inline)
-                .background {
-                    NavigationLink(isActive: $state.isActive) { screen } label: { EmptyView() }
-                        .hidden().frame(width: 0, height: 0)
-                }
-        }.navigationViewStyle(.stack)
+        LibraryNavigationContainer(drawerOffset: 0, opensFromLeft: false, onRootCovered: {}, onNavigationBarHeightChange: { _ in }) { _ in
+            Text("书架").navigationTitle("Yomink")
+        } destinations: {
+            NavigationLink(isActive: $state.isActive) { screen } label: { EmptyView() }
+                .hidden().frame(width: 0, height: 0)
+        }
     }
 }
 
