@@ -8,16 +8,28 @@ import UniformTypeIdentifiers
 final class ReaderV2CoreTests: XCTestCase {
     @MainActor
     func testTouchAreaEditorRemainsFullscreenAndRestoresPopDelegateOnExit() async throws {
-        let root = UIViewController()
+        final class AppearanceTrackingViewController: UIViewController {
+            var appearanceCount = 0
+
+            override func viewDidAppear(_ animated: Bool) {
+                super.viewDidAppear(animated)
+                appearanceCount += 1
+            }
+        }
+
+        let root = AppearanceTrackingViewController()
         let navigation = UINavigationController(rootViewController: root)
-        let systemDelegate = navigation.interactivePopGestureRecognizer?.delegate
         var saves = 0
         let editor = ReaderPageTouchAreasViewController(settings: .default) { _ in saves += 1 }
         let window = makeTestWindow(frame: UIScreen.main.bounds)
         window.rootViewController = navigation
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
+        // 窗口完成首次显示后再执行导航，确保 UIKit 实际派发生命周期回调。
+        try await waitForImportUI { root.appearanceCount == 1 }
+        let systemDelegate = navigation.interactivePopGestureRecognizer?.delegate
         navigation.pushViewController(editor, animated: false)
+        try await waitForImportUI { editor.viewIfLoaded?.window != nil && navigation.transitionCoordinator == nil }
         editor.view.layoutIfNeeded()
         XCTAssertTrue(navigation.isNavigationBarHidden)
         XCTAssertTrue(editor.prefersStatusBarHidden)
@@ -25,6 +37,7 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(editor.view.subviews.first?.frame, editor.view.bounds)
         XCTAssertTrue(navigation.interactivePopGestureRecognizer?.delegate === editor)
         navigation.popViewController(animated: false)
+        try await waitForImportUI { root.appearanceCount == 2 && navigation.transitionCoordinator == nil }
         XCTAssertTrue(navigation.interactivePopGestureRecognizer?.delegate === systemDelegate)
         XCTAssertEqual(saves, 1)
     }
