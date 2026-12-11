@@ -1,70 +1,66 @@
 # Yomink
 
 <p align="center">
-  <img src="Yomink/App/Assets.xcassets/AppIcon.appiconset/AppIcon-180.png" width="96" alt="Yomink 图标">
+  <img src="Yomink/App/Assets.xcassets/AppIcon.appiconset/icon-1024-light.png" width="96" alt="Yomink 图标">
 </p>
 
-Yomink 是一款 iOS 纯本地 TXT 阅读器，目标是提供安静、顺手、可离线保存数据的个人阅读体验。项目借鉴了香色闺阁的部分阅读 UI 与交互习惯，但不包含其联网能力，也不接入书源、广告、统计或云同步服务。
+Yomink 是一款 iOS 纯本地 TXT 阅读器，支持离线导入、整理、阅读、搜索与导出。没有书源、广告、追踪或云同步服务。
 
-当前正式版：`v1.0.0`
+**正式版：[v2.0.0](https://github.com/1048632280/Yomink-ios-app/releases/tag/v2.0.0)** · **[下载 IPA](https://github.com/1048632280/Yomink-ios-app/releases/download/v2.0.0/Yomink-v2.0.0.ipa)** · [构建与测试](https://github.com/1048632280/Yomink-ios-app/actions/workflows/build-unsigned-ipa.yml)
 
 > [!NOTE]
-> 本项目主要面向个人学习与自用场景。香色闺阁的名称、产品与相关权益归其原作者或权利方所有。
+> Release 提供未签名 IPA，需要自行签名后安装，支持 iOS 15.5 及以上。项目借鉴了香色闺阁的部分阅读 UI 与交互习惯，主要面向个人学习与自用；相关产品名称与权益归原作者或权利方所有。
+
+## v2.0.0 更新
+
+- 统一书架、侧边栏与阅读辅助页面的导航样式，完善原生返回、侧滑返回与状态栏转场。
+- 完善设置页：阅读设置汇总入口、恢复默认、启动继续上次阅读、跟随系统/浅色/深色外观及关于页。
+- 外部分享与内部导入使用相同表单；先展示书籍信息，点击“导入”后再解码全文和分章。
+- 优化自动阅读的每帧计算、正文排版复用与章节衔接，实时调速范围为 **20～250 点/秒，默认 50**；进入后台暂停滚动并保留调速面板。
+- 更新 App 图标与书架视图选择页，修复阅读进度、设置保存、足迹操作等问题。
 
 ## 功能概览
 
-- 纯本地 TXT 导入、整理、阅读、搜索、导出和删除。
-- 支持从文件导入 TXT，也支持从文件夹批量导入 TXT。
-- 支持 UTF-8、GBK、GB2312 等常见中文 TXT 编码识别与转换。
-- 导入后自动识别章节；章节识别失败时会回落为伪章节，保证文本仍可阅读。
-- 书架支持列表/网格视图、分组、标签、收藏、排序、全局书名搜索和搜索历史。
-- 支持多选、反选、移动到分组、删除、批量导出 TXT。
-- 阅读器支持目录、书签、内容搜索、内容过滤、阅读进度保存和章节跳转。
-- 阅读设置支持字号、字重、描边、行距、段距、页边距、首行缩进、主题、翻页区域、屏幕常亮、状态栏/小横条隐藏、阅读小部件显示。
-- 翻页方式支持左右平移、仿真翻页和上下连续阅读。
-- 支持自动阅读、速度调整、暗黑主题快捷切换。
-- 支持阅读足迹、随机抽书、标签管理、分组管理和存储管理。
+| 功能 | 支持内容 |
+| --- | --- |
+| 导入与导出 | 系统文件选择器、文件夹批量导入、其他 App 分享 TXT、单本或批量导出 |
+| 文本处理 | UTF-8、UTF-16、GB18030（含 GBK/GB2312）、Big5 等编码；自动识别章节与伪章节 |
+| 书架整理 | 列表/网格、分组、标签、收藏、排序、书名搜索与搜索历史、多选/反选 |
+| 阅读 | 左右平移、仿真翻页、上下连续滚动、自动阅读、目录、书签、内容搜索、内容过滤 |
+| 阅读设置 | 字号、字重、描边、行段距、页边距、缩进、排版预设、自定义排版、主题、九宫格翻页区域 |
+| 阅读辅助 | 屏幕常亮、自动隐藏状态栏/小横条、底部手势防误触、阅读小部件、进度保存 |
+| 管理 | 阅读足迹、随机抽书与统计、存储管理、全局阅读设置、App 外观 |
 
-## 纯本地说明
+## 使用方式
 
-Yomink 当前没有业务网络请求入口，也没有集成广告、统计、追踪或崩溃上报 SDK。
+1. 从书架导入本地 TXT 或文件夹，也可以在其他 App 的分享面板中选择 Yomink。
+2. 在导入表单中确认书名、作者、简介和标签，点击“导入”。
+3. 从书架打开书籍；阅读菜单提供目录、书签、搜索、过滤、自动阅读和阅读设置。
+4. 在“设置 → 阅读设置”中调整全局阅读偏好，无需先打开一本书。
+5. 导出 TXT 时通过系统分享面板选择保存位置或目标 App。
 
-书籍文件通过系统文件选择器导入。导入后，App 会把正文转换为 UTF-8 文本并复制到 App 私有目录；阅读进度、书签、过滤规则、标签、分组和设置保存在本地 SQLite 数据库中。导出时，Yomink 会通过系统分享面板把本地 TXT 副本交给用户选择的目标 App。
+## 数据与隐私
 
-## 技术栈
+Yomink 没有业务网络请求入口，也未集成广告、统计、追踪或崩溃上报 SDK。
 
-- iOS 15.5+
-- Swift 5
-- SwiftUI
-- UIKit
-- CoreText
-- GRDB / SQLite
-- XCTest
-- GitHub Actions unsigned IPA 构建流程
-
-## 项目结构
+导入后，正文转换为 UTF-8 并保存在 App 私有目录。SQLite 数据库存储书籍信息、目录位置、阅读进度、书签、足迹、过滤规则、分组、标签、搜索历史和设置。
 
 ```text
-Yomink/
-  App/              App 入口、环境装配、资源和 Info.plist
-  Data/             SQLite、文件存储、TXT 解码、章节索引
-  Domain/           业务模型、仓储协议、导入服务
-  Presentation/
-    Library/        书架、导入、标签、分组、足迹、存储管理
-    ReaderV2/       阅读器、分页、翻页、目录、书签、搜索、过滤、自动阅读
-    Sidebars/       侧边栏入口
-YominkTests/        单元测试
-.github/workflows/  unsigned IPA 构建与测试工作流
+Application Support/Yomink/
+  yomink.sqlite                  本地数据库
+  Books/<书籍 ID>/content.txt     每本书的正文副本
 ```
 
-## 构建
+- 不上传书籍、阅读记录或设置。
+- 删除书籍会同步清理数据库记录和 App 内的正文副本，不删除用户外部原文件。
+- 外部分享的 Inbox 副本在本次导入完成或退出后清理，编辑期间保留。
+- 导出 TXT 只包含文本，不能替代阅读记录、标签、分组和设置的完整备份。
 
-1. 使用 Xcode 16 或更新版本打开 `Yomink.xcodeproj`。
-2. 选择 `Yomink` scheme。
-3. 选择 iOS 15.5+ 模拟器或真机。
-4. 运行测试或构建 App。
+## 开发与构建
 
-本地命令行构建示例：
+技术栈：**Swift 5 · SwiftUI · UIKit · CoreText · GRDB / SQLite · XCTest**。
+
+使用 Xcode 16 或更新版本打开 `Yomink.xcodeproj`，选择 `Yomink` scheme 和 iOS 15.5+ 模拟器或真机。真机安装需配置自己的签名。
 
 ```bash
 xcodebuild build \
@@ -72,11 +68,7 @@ xcodebuild build \
   -scheme Yomink \
   -configuration Debug \
   -destination 'platform=iOS Simulator,name=iPhone 16'
-```
 
-运行单元测试示例：
-
-```bash
 xcodebuild test \
   -project Yomink.xcodeproj \
   -scheme Yomink \
@@ -84,34 +76,35 @@ xcodebuild test \
   -destination 'platform=iOS Simulator,name=iPhone 16'
 ```
 
-## CI
+```text
+Yomink/
+  App/              App 入口、环境装配、资源与 Info.plist
+  Data/             SQLite、文件存储、TXT 解码、章节索引
+  Domain/           业务模型、仓储协议、导入服务
+  Presentation/
+    Library/        书架、导入、设置、标签、分组、足迹、存储管理
+    ReaderV2/       正文渲染、分页、翻页、阅读辅助页面与自动阅读
+    Sidebars/       侧边栏
+YominkTests/        单元测试与界面回归
+scripts/           构建标识与 IPA 体积报告
+.github/workflows/ IPA 归档与 Debug/Release 测试
+```
 
-仓库提供 GitHub Actions 工作流 `.github/workflows/build-unsigned-ipa.yml`：
+## 版本与构建产物
 
-- push 到 `main` 或 `codex/**` 时自动运行。
-- 在 macOS runner 上解析 Swift Package、构建 unsigned IPA。
-- 运行单元测试。
-- 上传 `Yomink-unsigned.ipa` artifact，artifact 默认保留 14 天。
+版本采用 `x.y.z`：大型跨版本更新递增 `x`，功能更新递增 `y`，问题修复递增 `z`；递增高位后，低位归零。
 
-## 使用方式
+[GitHub Actions](.github/workflows/build-unsigned-ipa.yml) 在相关代码推送到 `main` 或 `codex/**` 后自动运行，也可手动触发。工作流构建未签名 IPA，执行 Debug/Release 测试，并核对主程序与 dSYM 的 UUID。
 
-1. 在书架侧边栏选择“从文件导入”或“从文件夹批量导入”。
-2. 确认书名、作者、简介、分组和标签。
-3. 导入完成后从书架打开书籍。
-4. 阅读器内可打开目录、书签、搜索、过滤规则和阅读设置。
-5. 需要备份或转移文本时，可从书架或存储管理中导出 TXT。
+| 位置 | 命名规则 |
+| --- | --- |
+| App 关于页 | `v2.0.0` |
+| Actions 构建标识 | `v2.0.0(构建号)`，构建号取实际工作流运行编号 |
+| Actions IPA 文件 | `Yomink-v2.0.0(构建号)-unsigned.ipa` |
+| Actions 产物 | `Yomink-unsigned-ipa-v2.0.0(构建号)`；符号包与测试截图同样带版本和构建号 |
+| 正式 Release 标题与标签 | `v2.0.0` |
+| 正式 Release 附件 | `Yomink-v2.0.0.ipa`，不加构建号 |
 
-## 数据与隐私
+Actions 的 IPA 与测试截图保留 14 天，符号包和体积报告保留 90 天。正式 Release 附件从通过构建及测试的同一提交产物直接重命名发布；App 内部仍保留实际构建号供开发核对。
 
-- 书籍正文、数据库和导出临时文件都存放在本机。
-- 不上传书籍、阅读记录、书签、搜索历史或设置。
-- 删除书籍时会同步清理本地数据库记录和正文副本。
-- 导出文件由系统分享面板交给用户选择的目标 App。
-
-## 开源协议
-
-本项目基于 [MIT License](LICENSE) 开源。该协议仅适用于本仓库中由项目作者拥有版权的代码与资源，不包含第三方商标、产品名称或其他权利方内容。
-
-## TODO
-
-- 分享功能：从其他 App 分享 TXT 到 Yomink，并进入导入流程。
+本项目采用 [MIT 协议](LICENSE)，仅涵盖项目作者拥有版权的代码与资源。

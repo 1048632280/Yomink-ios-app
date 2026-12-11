@@ -12,6 +12,7 @@ on:
       - "Yomink.xcodeproj/**"
       - ".github/workflows/build-unsigned-ipa.yml"
       - "scripts/report_ipa_size.py"
+      - "scripts/build_metadata.py"
 
 env:
   PROJECT: Yomink.xcodeproj
@@ -25,11 +26,13 @@ jobs:
     env:
       CONFIGURATION: Release
       ARCHIVE_PATH: build/Yomink.xcarchive
-      IPA_PATH: artifacts/Yomink-unsigned.ipa
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Resolve version and build number
+        run: python3 scripts/build_metadata.py --build-number "$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
 
       - name: Show Xcode version
         run: xcodebuild -version
@@ -60,7 +63,7 @@ jobs:
             -configuration "$CONFIGURATION" \
             -destination "generic/platform=iOS" \
             -archivePath "$ARCHIVE_PATH" \
-            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -69,7 +72,10 @@ jobs:
       - name: Package unsigned IPA
         run: |
           APP_PATH="$ARCHIVE_PATH/Products/Applications/Yomink.app"
+          set -euo pipefail
           test -d "$APP_PATH"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist")" = "$APP_VERSION"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_PATH/Info.plist")" = "$BUILD_NUMBER"
           rm -rf build/Payload artifacts
           mkdir -p build/Payload
           mkdir -p artifacts
@@ -87,12 +93,13 @@ jobs:
           xcrun dwarfdump --uuid "$APP_BINARY" > artifacts/binary-uuid.txt
           xcrun dwarfdump --uuid "$DSYM_PATH" > artifacts/dsym-uuid.txt
           diff <(awk '{print $2, $3}' artifacts/binary-uuid.txt) <(awk '{print $2, $3}' artifacts/dsym-uuid.txt)
-          ditto -c -k --keepParent "$DSYM_PATH" artifacts/Yomink.app.dSYM.zip
+          ditto -c -k --keepParent "$DSYM_PATH" "$SYMBOLS_PATH"
           xcodebuild -version > artifacts/build-info.txt
-          printf 'Commit: %s\nRun: %s\n' "$GITHUB_SHA" "$GITHUB_RUN_NUMBER" >> artifacts/build-info.txt
+          printf 'Version: %s\nBuild: %s\nCommit: %s\nRun: %s\n' "$APP_VERSION" "$BUILD_NUMBER" "$GITHUB_SHA" "$GITHUB_RUN_ID" >> artifacts/build-info.txt
           python3 scripts/report_ipa_size.py "$IPA_PATH" --output artifacts/size.json
           {
             echo '### Release size (bytes)'
+            echo "Version: $BUILD_LABEL"
             echo "Commit: $GITHUB_SHA"
             echo '```json'
             cat artifacts/size.json
@@ -103,9 +110,9 @@ jobs:
       - name: Upload symbols and size report
         uses: actions/upload-artifact@v4
         with:
-          name: Yomink-symbols-${{ github.run_number }}
+          name: Yomink-symbols-${{ env.BUILD_LABEL }}
           path: |
-            artifacts/Yomink.app.dSYM.zip
+            ${{ env.SYMBOLS_PATH }}
             artifacts/size.json
             artifacts/binary-uuid.txt
             artifacts/dsym-uuid.txt
@@ -116,8 +123,8 @@ jobs:
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Yomink-unsigned-ipa-${{ github.run_number }}
-          path: artifacts/Yomink-unsigned.ipa
+          name: Yomink-unsigned-ipa-${{ env.BUILD_LABEL }}
+          path: ${{ env.IPA_PATH }}
           if-no-files-found: error
           retention-days: 14
 
@@ -135,6 +142,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Resolve version and build number
+        run: python3 scripts/build_metadata.py --build-number "$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
 
       - name: Show Xcode version
         run: xcodebuild -version
@@ -196,6 +206,7 @@ jobs:
             -configuration "$CONFIGURATION" \
             -destination "$SIMULATOR_TEST_DESTINATION" \
             -parallel-testing-enabled NO \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             "${TEST_BUILD_FLAGS[@]}"
 
       - name: Run unit tests
@@ -215,6 +226,7 @@ jobs:
             -destination "$SIMULATOR_TEST_DESTINATION" \
             -parallel-testing-enabled NO \
             -maximum-concurrent-test-simulator-destinations 1 \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             "${TEST_BUILD_FLAGS[@]}"
 
       - name: Export UI regression screenshots
@@ -228,7 +240,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Yomink-ui-previews-${{ matrix.configuration }}-${{ github.run_number }}
+          name: Yomink-ui-previews-${{ env.BUILD_LABEL }}-${{ matrix.configuration }}
           path: artifacts/ui-previews
           if-no-files-found: warn
           retention-days: 14
