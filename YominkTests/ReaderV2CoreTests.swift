@@ -299,7 +299,7 @@ final class ReaderV2CoreTests: XCTestCase {
             ("搜索", AnyView(GlobalBookSearchView(repository: repository, sortOrder: .lastReadAt, onOpenBook: { _ in }))),
             ("导入编辑", AnyView(ImportBookEditPage(preview: ImportBookPreview(sourceURL: fixture.fileStore.contentURL(for: fixture.book.id),
                                                                              fileName: "测试.txt", title: "测试", author: nil, intro: nil),
-                                                 importService: service, repository: repository, onImported: {}, onOpenExistingBook: { _ in }, onCancel: {})))
+                                                 importService: service, repository: repository, onImported: {}, onOpenExistingBook: { _ in })))
         ]
         func descendants(_ controller: UIViewController) -> [UIViewController] {
             [controller] + controller.children.flatMap { descendants($0) }
@@ -954,47 +954,93 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testConfirmationWaitsForAlertAndPreservesUnderlyingModal() async throws {
-        for hasModal in [false, true] {
-            let (delegate, source) = try makeLocalImportDelegate()
-            let window = try XCTUnwrap(delegate.window)
-            let root = try XCTUnwrap(window.rootViewController)
-            defer { root.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
-            let presenter: UIViewController
-            if hasModal {
-                let modal = UIViewController()
-                modal.modalPresentationStyle = .fullScreen
-                root.present(modal, animated: false)
-                presenter = modal
-            } else { presenter = root }
-            delegate.application(UIApplication.shared, open: source)
-            try await waitForImportUI { presenter.presentedViewController is UIAlertController }
-            let alert = try XCTUnwrap(presenter.presentedViewController as? UIAlertController)
-            // 直接执行按钮共用的动作入口，再控制 UIKit 离场时机；覆盖 handler 早于离场的顺序。
-            delegate.confirmLocalTextImport()
-            try await Task.sleep(nanoseconds: 150_000_000)
-            XCTAssertTrue(presenter.presentedViewController === alert)
-            alert.dismiss(animated: true)
-            try await waitForImportUI {
-                presenter.presentedViewController != nil && !(presenter.presentedViewController is UIAlertController)
-                    && presenter.presentedViewController?.isBeingPresented == false
-            }
-            let page = try XCTUnwrap(presenter.presentedViewController)
-            delegate.requestDiscardLocalTextImport()
-            try await waitForImportUI { page.presentedViewController is UIAlertController }
-            let discard = try XCTUnwrap(page.presentedViewController as? UIAlertController)
-            XCTAssertTrue(presenter.presentedViewController === page, "询问放弃不能先关闭导入页")
-            delegate.continueLocalTextImport()
-            discard.dismiss(animated: false)
-            XCTAssertTrue(presenter.presentedViewController === page, "继续导入必须保留原页")
-            delegate.requestDiscardLocalTextImport()
-            try await waitForImportUI { page.presentedViewController is UIAlertController }
-            let secondDiscard = try XCTUnwrap(page.presentedViewController)
-            delegate.closeLocalTextImport()
-            secondDiscard.dismiss(animated: false)
-            try await waitForImportUI { presenter.presentedViewController == nil }
-            if hasModal { XCTAssertTrue(root.presentedViewController === presenter, "不能误关原有模态页面") }
+    func testSharedImportMatchesInternalFormAndShelfHasNoRefreshControl() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        let source = fixture.fileStore.contentURL(for: fixture.book.id)
+        _ = try await service.importBook(from: source)
+        let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository, importService: service)
+        let environment = AppEnvironment(bootstrapState: .ready(services), makeServices: { services })
+        func views(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { views($0) } }
+        let root = UIHostingController(rootView: LibraryView().environmentObject(environment))
+        let window = makeTestWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        try await waitForImportUI {
+            self.importNavigation(in: root) != nil
+                && views(root.view).contains { $0 is UITableView || $0 is UICollectionView }
         }
+        let scrollViews = views(root.view).compactMap { $0 as? UIScrollView }
+        XCTAssertFalse(scrollViews.isEmpty)
+        XCTAssertTrue(scrollViews.allSatisfy { $0.refreshControl == nil }, "本地书架不能挂接下拉刷新控件")
+        environment.receivedDocument()
+        environment.localTextImport = LocalTextImportRoute(sourceURL: source, onImported: {}, onOpenExistingBook: { _ in }, onClose: {}, onRemoved: {})
+        try await waitForImportUI {
+            guard let navigation = self.importNavigation(in: root), navigation.viewControllers.count == 2,
+                  navigation.transitionCoordinator == nil, let top = navigation.topViewController else { return false }
+            return top.navigationItem.rightBarButtonItems?.contains { $0.title == NSLocalizedString("import.action", comment: "") } == true
+        }
+        let navigation = try XCTUnwrap(importNavigation(in: root))
+        let shared = try XCTUnwrap(navigation.topViewController)
+        let sharedTitle = shared.navigationItem.title
+        XCTAssertTrue(shared.navigationItem.leftBarButtonItems?.isEmpty != false)
+        XCTAssertFalse(shared.navigationItem.hidesBackButton)
+        XCTAssertNotNil(navigation.navigationBar.backItem)
+        XCTAssertFalse(navigation.isNavigationBarHidden)
+        let state = LibraryDrawerNavigationTestState()
+        let preview = ImportBookPreview(sourceURL: source, fileName: source.lastPathComponent, title: "测试", author: nil, intro: nil)
+        let internalRoot = UIHostingController(rootView: NativeLibraryReturnTestPage(state: state, screen: AnyView(
+            ImportBookEditPage(preview: preview, importService: service, repository: repository,
+                               onImported: {}, onOpenExistingBook: { _ in })
+        )))
+        let internalWindow = makeTestWindow(frame: UIScreen.main.bounds)
+        internalWindow.rootViewController = internalRoot
+        internalWindow.makeKeyAndVisible()
+        defer { internalWindow.isHidden = true; internalWindow.rootViewController = nil }
+        try await waitForImportUI { self.importNavigation(in: internalRoot)?.view.window != nil }
+        state.isActive = true
+        try await waitForImportUI {
+            self.importNavigation(in: internalRoot)?.viewControllers.count == 2
+                && self.importNavigation(in: internalRoot)?.transitionCoordinator == nil
+        }
+        let internalNavigation = try XCTUnwrap(importNavigation(in: internalRoot))
+        let internalPage = try XCTUnwrap(internalNavigation.topViewController)
+        XCTAssertEqual(internalPage.navigationItem.title, sharedTitle)
+        XCTAssertEqual(internalPage.navigationItem.rightBarButtonItems?.map(\.title), shared.navigationItem.rightBarButtonItems?.map(\.title))
+        XCTAssertTrue(internalPage.navigationItem.leftBarButtonItems?.isEmpty != false)
+        environment.localTextImport = nil
+    }
+
+    @MainActor
+    func testConfirmationWaitsForAlertThenUsesNativeImportNavigation() async throws {
+        let (delegate, source) = try makeLocalImportDelegate()
+        let window = try XCTUnwrap(delegate.window)
+        let root = try XCTUnwrap(window.rootViewController)
+        defer { root.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
+        delegate.application(UIApplication.shared, open: source)
+        try await waitForImportUI { root.presentedViewController is UIAlertController }
+        let alert = try XCTUnwrap(root.presentedViewController as? UIAlertController)
+        delegate.confirmLocalTextImport()
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertTrue(root.presentedViewController === alert)
+        XCTAssertNil(delegate.environment.localTextImport, "确认窗尚未离场不能交付路由")
+        alert.dismiss(animated: true)
+        try await waitForImportUI {
+            guard let navigation = self.importNavigation(in: root), navigation.viewControllers.count == 2,
+                  navigation.transitionCoordinator == nil else { return false }
+            return navigation.topViewController?.navigationItem.rightBarButtonItems?
+                .contains { $0.title == NSLocalizedString("import.action", comment: "") } == true
+        }
+        let navigation = try XCTUnwrap(importNavigation(in: root))
+        let page = try XCTUnwrap(navigation.topViewController)
+        XCTAssertNil(root.presentedViewController, "导入不能另起一套模态导航")
+        XCTAssertFalse(page.navigationItem.hidesBackButton)
+        XCTAssertTrue(page.navigationItem.leftBarButtonItems?.isEmpty != false, "外部导入不能额外增加取消按钮")
+        XCTAssertNotNil(navigation.navigationBar.backItem)
+        delegate.closeLocalTextImport()
+        try await waitForImportUI { navigation.viewControllers.count == 1 && navigation.transitionCoordinator == nil }
     }
 
     @MainActor
@@ -1014,10 +1060,10 @@ final class ReaderV2CoreTests: XCTestCase {
         // 另一种系统顺序：确认窗已经离场，动作入口仍必须打开导入页。
         delegate.confirmLocalTextImport()
         try await waitForImportUI {
-            root.presentedViewController != nil && !(root.presentedViewController is UIAlertController)
-                && root.presentedViewController?.isBeingPresented == false
+            self.importNavigation(in: root)?.viewControllers.count == 2
+                && self.importNavigation(in: root)?.transitionCoordinator == nil
         }
-        let page = try XCTUnwrap(root.presentedViewController)
+        let page = try XCTUnwrap(importNavigation(in: root)?.topViewController)
         XCTAssertNil(page.presentedViewController, "第二本不能覆盖正在编辑的第一本")
         XCTAssertTrue(FileManager.default.fileExists(atPath: second.path))
         delegate.closeLocalTextImport()
@@ -1035,8 +1081,7 @@ final class ReaderV2CoreTests: XCTestCase {
         let second = source.deletingLastPathComponent().appendingPathComponent("下一本.txt")
         try Data("下一本正文".utf8).write(to: second)
         let window = try XCTUnwrap(delegate.window)
-        let root = UIViewController()
-        window.rootViewController = root
+        let root = try XCTUnwrap(window.rootViewController)
         defer { root.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
         var selection: LocalTextBookSelection?
         let observer = NotificationCenter.default.addObserver(forName: .localTextBookSelected, object: nil, queue: .main) {
@@ -1050,8 +1095,8 @@ final class ReaderV2CoreTests: XCTestCase {
         alert.dismiss(animated: false)
         delegate.confirmLocalTextImport()
         try await waitForImportUI {
-            root.presentedViewController != nil && !(root.presentedViewController is UIAlertController)
-                && root.presentedViewController?.isBeingPresented == false
+            self.importNavigation(in: root)?.viewControllers.count == 2
+                && self.importNavigation(in: root)?.transitionCoordinator == nil
         }
         let book = makeBookFixture().book
         delegate.closeLocalTextImport(opening: book)
@@ -1070,23 +1115,30 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testLocalImportClosePopsToWeakTargetWithoutRestoringStackSnapshot() async throws {
+    func testExternalImportKeepsFieldNavigationAndReleasesDeliveryOnBack() async throws {
         let (delegate, source) = try makeLocalImportDelegate()
         let window = try XCTUnwrap(delegate.window)
-        let target = UIViewController()
-        let navigation = UINavigationController(rootViewController: target)
-        window.rootViewController = navigation
-        defer { navigation.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
+        let root = try XCTUnwrap(window.rootViewController)
+        defer { root.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
         delegate.application(UIApplication.shared, open: source)
-        try await waitForImportUI { navigation.presentedViewController is UIAlertController }
-        let alert = try XCTUnwrap(navigation.presentedViewController)
-        alert.dismiss(animated: false)
+        try await waitForImportUI { root.presentedViewController is UIAlertController }
+        root.presentedViewController?.dismiss(animated: false)
         delegate.confirmLocalTextImport()
+        try await waitForImportUI {
+            self.importNavigation(in: root)?.viewControllers.count == 2
+                && self.importNavigation(in: root)?.transitionCoordinator == nil
+        }
+        let navigation = try XCTUnwrap(importNavigation(in: root))
+        let route = try XCTUnwrap(delegate.environment.localTextImport)
+        // 进入元信息子页不能释放交付，只有导入目的页真正退出导航栈才结束本次交付。
+        navigation.pushViewController(UIViewController(), animated: true)
+        try await waitForImportUI { navigation.viewControllers.count == 3 && navigation.transitionCoordinator == nil }
+        XCTAssertEqual(delegate.environment.localTextImport?.id, route.id)
+        navigation.popViewController(animated: true)
         try await waitForImportUI { navigation.viewControllers.count == 2 && navigation.transitionCoordinator == nil }
-        navigation.pushViewController(UIViewController(), animated: false)
-        delegate.closeLocalTextImport()
-        try await waitForImportUI { navigation.viewControllers.count == 1 }
-        XCTAssertTrue(navigation.topViewController === target)
+        XCTAssertEqual(delegate.environment.localTextImport?.id, route.id)
+        navigation.popViewController(animated: true)
+        try await waitForImportUI { navigation.viewControllers.count == 1 && delegate.environment.localTextImport == nil }
     }
 
     @MainActor
@@ -1099,7 +1151,7 @@ final class ReaderV2CoreTests: XCTestCase {
             let source = try makeDeliveredInboxFile(name: "等待启动.txt", contents: Data("第一章\n正文".utf8))
             let environment = AppEnvironment(bootstrapState: state, makeServices: { services })
             let root = UIHostingController(rootView: NavigationView {
-                LocalTextImportPage(sourceURL: source, onImported: {}, onOpenExistingBook: { _ in }, onCancel: {}, onClose: {})
+                LocalTextImportPage(sourceURL: source, onImported: {}, onOpenExistingBook: { _ in }, onClose: {})
                     .environmentObject(environment)
             }.navigationViewStyle(.stack))
             let window = makeTestWindow(frame: UIScreen.main.bounds)
@@ -1127,12 +1179,12 @@ final class ReaderV2CoreTests: XCTestCase {
         alert.dismiss(animated: false)
         delegate.confirmLocalTextImport()
         try await waitForImportUI {
-            root.presentedViewController != nil && !(root.presentedViewController is UIAlertController)
-                && root.presentedViewController?.isBeingPresented == false
+            self.importNavigation(in: root)?.viewControllers.count == 2
+                && self.importNavigation(in: root)?.transitionCoordinator == nil
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
         delegate.closeLocalTextImport()
-        try await waitForImportUI { root.presentedViewController == nil && !FileManager.default.fileExists(atPath: source.path) }
+        try await waitForImportUI { self.importNavigation(in: root)?.viewControllers.count == 1 && !FileManager.default.fileExists(atPath: source.path) }
         XCTAssertTrue(FileManager.default.fileExists(atPath: neighbor.path))
     }
 
@@ -1151,6 +1203,12 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    private func importNavigation(in root: UIViewController) -> UINavigationController? {
+        if let navigation = root as? UINavigationController { return navigation }
+        return root.children.compactMap { importNavigation(in: $0) }.first
+    }
+
+    @MainActor
     private func makeLocalImportDelegate() throws -> (AppDelegate, URL) {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
@@ -1159,6 +1217,7 @@ final class ReaderV2CoreTests: XCTestCase {
         let environment = AppEnvironment(bootstrapState: .ready(services), makeServices: { services })
         let delegate = AppDelegate(environment: environment)
         XCTAssertTrue(delegate.application(UIApplication.shared, didFinishLaunchingWithOptions: nil))
+        delegate.window?.rootViewController = UIHostingController(rootView: LocalTextImportRouteTestPage().environmentObject(environment))
         return (delegate, fixture.fileStore.contentURL(for: fixture.book.id))
     }
 
@@ -1294,7 +1353,7 @@ final class ReaderV2CoreTests: XCTestCase {
         let source = fixture.fileStore.contentURL(for: fixture.book.id)
         func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { descendants($0) } }
         let root = UIHostingController(rootView: NavigationView {
-            LocalTextImportPage(sourceURL: source, onImported: {}, onOpenExistingBook: { _ in }, onCancel: {}, onClose: {})
+            LocalTextImportPage(sourceURL: source, onImported: {}, onOpenExistingBook: { _ in }, onClose: {})
                 .environmentObject(AppEnvironment(bootstrapState: .ready(services), makeServices: { services }))
         }.navigationViewStyle(.stack))
         let window = makeTestWindow(frame: UIScreen.main.bounds)
@@ -1364,7 +1423,7 @@ final class ReaderV2CoreTests: XCTestCase {
             ("import", AnyView(ImportBookEditPage(
                 preview: ImportBookPreview(sourceURL: fixture.fileStore.contentURL(for: fixture.book.id),
                                            fileName: "测试书籍.txt", title: "测试书籍", author: "作者", intro: "简介"),
-                importService: service, repository: repository, onImported: {}, onOpenExistingBook: { _ in }, onCancel: {}
+                importService: service, repository: repository, onImported: {}, onOpenExistingBook: { _ in }
             ))),
             ("sort_options", AnyView(LibraryGroupedList {
                 Section {
@@ -5269,4 +5328,34 @@ private struct LibraryDrawerFrameMarker: UIViewRepresentable {
         return view
     }
     func updateUIView(_ uiView: UIView, context: Context) {}
+}
+
+
+/// 使用与书架相同的环境交付和原生 NavigationLink，隔离阅读通知等业务副作用。
+private struct LocalTextImportRouteTestPage: View {
+    @EnvironmentObject private var environment: AppEnvironment
+    @State private var route: LocalTextImportRoute?
+    @State private var isActive = false
+
+    var body: some View {
+        NavigationView {
+            Text("书架").navigationTitle("返回")
+                .background {
+                    NavigationLink(isActive: $isActive) {
+                        if let route {
+                            LocalTextImportPage(sourceURL: route.sourceURL, onImported: route.onImported,
+                                                onOpenExistingBook: route.onOpenExistingBook, onClose: route.onClose)
+                                .background(ImportNavigationLifetimeObserver(onRemoved: route.onRemoved).frame(width: 0, height: 0))
+                                .id(route.id)
+                        }
+                    } label: { EmptyView() }
+                    .hidden().frame(width: 0, height: 0)
+                }
+        }
+        .navigationViewStyle(.stack)
+        .onChange(of: environment.localTextImport?.id) { _ in
+            if let request = environment.localTextImport { route = request; isActive = true }
+            else { isActive = false }
+        }
+    }
 }

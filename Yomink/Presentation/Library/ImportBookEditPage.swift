@@ -8,7 +8,6 @@ struct LocalTextImportPage: View {
     let sourceURL: URL
     let onImported: () -> Void
     let onOpenExistingBook: (Book) -> Void
-    let onCancel: () -> Void
     let onClose: () -> Void
     @State private var document: LocalTextDocument?
     @State private var errorMessage: String?
@@ -18,7 +17,7 @@ struct LocalTextImportPage: View {
             if let document, case let .ready(services) = environment.bootstrapState {
                 ImportBookEditPage(preview: document.preview, importService: services.importService,
                                    repository: services.libraryRepository, localDocument: document,
-                                   onImported: onImported, onOpenExistingBook: onOpenExistingBook, onCancel: onCancel)
+                                   onImported: onImported, onOpenExistingBook: onOpenExistingBook)
             } else {
                 ZStack {
                     LibraryPageStyle.background.ignoresSafeArea()
@@ -75,7 +74,6 @@ struct ImportBookEditPage: View {
     let targetGroupID: UUID?
     let onImported: () -> Void
     let onOpenExistingBook: (Book) -> Void
-    let onCancel: () -> Void
 
     @State private var title: String
     @State private var author: String
@@ -93,8 +91,7 @@ struct ImportBookEditPage: View {
         targetGroupID: UUID? = nil,
         localDocument: LocalTextDocument? = nil,
         onImported: @escaping () -> Void,
-        onOpenExistingBook: @escaping (Book) -> Void,
-        onCancel: @escaping () -> Void
+        onOpenExistingBook: @escaping (Book) -> Void
     ) {
         self.preview = preview
         self.localDocument = localDocument
@@ -103,7 +100,6 @@ struct ImportBookEditPage: View {
         self.targetGroupID = targetGroupID
         self.onImported = onImported
         self.onOpenExistingBook = onOpenExistingBook
-        self.onCancel = onCancel
         _title = State(initialValue: preview.title)
         _author = State(initialValue: preview.author ?? "")
         _intro = State(initialValue: preview.intro ?? "")
@@ -123,12 +119,6 @@ struct ImportBookEditPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle(navigationTitle)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                if localDocument != nil {
-                    Button("common.cancel") { cancel() }
-                }
-            }
-
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button("import.action") {
                     startImport()
@@ -302,11 +292,6 @@ struct ImportBookEditPage: View {
         }
     }
 
-    private func cancel() {
-        cancelImportTask()
-        onCancel()
-    }
-
     private func cancelImportTask() {
         importTask?.cancel()
         importTask = nil
@@ -370,3 +355,46 @@ private struct ImportMetadataFieldEditor: View {
     }
 }
 
+/// 观察真实导航移除，字段子页与取消侧滑都不提前结束共享交付。
+struct ImportNavigationLifetimeObserver: UIViewControllerRepresentable {
+    let onRemoved: () -> Void
+
+    func makeUIViewController(context: Context) -> Controller { Controller(onRemoved: onRemoved) }
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+
+    final class Controller: UIViewController {
+        private let onRemoved: () -> Void
+        private weak var page: UIViewController?
+        private weak var navigation: UINavigationController?
+        private var didNotify = false
+
+        init(onRemoved: @escaping () -> Void) {
+            self.onRemoved = onRemoved
+            super.init(nibName: nil, bundle: nil)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func loadView() {
+            view = UIView()
+            view.isUserInteractionEnabled = false
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            navigation = navigationController
+            var ancestor = parent
+            while let current = ancestor, !(current.parent is UINavigationController) { ancestor = current.parent }
+            page = ancestor
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            guard !didNotify, let navigation, let page,
+                  !navigation.viewControllers.contains(where: { $0 === page }) else { return }
+            didNotify = true
+            onRemoved()
+        }
+    }
+}

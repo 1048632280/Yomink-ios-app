@@ -12,6 +12,8 @@ struct LibraryView: View {
     @State private var isDrawerOpen = false
     @State private var selectedScope: LibraryScope = .ungrouped
     @State private var activeRoute: LibraryRoute?
+    @State private var localTextImportRoute: LocalTextImportRoute?
+    @State private var isLocalTextImportActive = false
     @State private var exportPayload: ExportPayload?
     @State private var pendingBookDeletion: PendingBookDeletion?
     @State private var isReaderStatusBarHidden = false
@@ -79,6 +81,29 @@ struct LibraryView: View {
             routeLinks
         }
         .statusBar(hidden: activeReaderBook != nil && isReaderStatusBarHidden)
+        .task(id: environment.localTextImport?.id) {
+            guard let route = environment.localTextImport else {
+                isLocalTextImportActive = false
+                return
+            }
+            // 如正停留在其他页面，先由现有路由退出，再从书架推入同一套导入表单。
+            let needsReturn = activeRoute != nil || activeReaderBook != nil || isDrawerOpen
+                || exportPayload != nil || favoriteDetailBook != nil || isImportPickerPresented || isBatchImportPickerPresented
+            exportPayload = nil
+            favoriteDetailBook = nil
+            isImportPickerPresented = false
+            isBatchImportPickerPresented = false
+            activeRoute = nil
+            if activeReaderBook != nil { closeReaderToShelf() }
+            closeDrawer()
+            if needsReturn {
+                do { try await Task.sleep(nanoseconds: UInt64(Self.routeReaderOpenDelay * 1_000_000_000)) }
+                catch { return }
+            }
+            guard environment.localTextImport?.id == route.id else { return }
+            localTextImportRoute = route
+            isLocalTextImportActive = true
+        }
         .alert(
             viewModel.importErrorTitle,
             isPresented: Binding(
@@ -274,14 +299,6 @@ struct LibraryView: View {
                 secondaryButton: .cancel(Text("common.cancel"))
             )
         }
-        .refreshable {
-            if case let .ready(services) = environment.bootstrapState {
-                await viewModel.loadBooks(
-                    repository: services.libraryRepository,
-                    scope: selectedScope
-                )
-            }
-        }
         .task(id: bootstrapTaskID) {
             if case let .ready(services) = environment.bootstrapState {
                 await viewModel.loadBooks(repository: services.libraryRepository, scope: selectedScope)
@@ -289,7 +306,7 @@ struct LibraryView: View {
                 // 留出正式 openURL 回调的交付窗口；不能在分享启动时抢先打开阅读页。
                 do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
                 guard let book = environment.consumeStartupReading(settings: viewModel.settings, books: viewModel.allBooks),
-                      activeRoute == nil, activeReaderBook == nil, activeDrawer == nil,
+                      activeRoute == nil, activeReaderBook == nil, activeDrawer == nil, environment.localTextImport == nil,
                       !isImportPickerPresented, !isBatchImportPickerPresented,
                       !environment.receivedExternalDocument,
                       let file = try? services.fileStore.url(forRelativePath: book.sourcePath),
@@ -455,6 +472,18 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var routeLinks: some View {
+        NavigationLink(isActive: $isLocalTextImportActive) {
+            if let route = localTextImportRoute {
+                LocalTextImportPage(sourceURL: route.sourceURL, onImported: route.onImported,
+                                    onOpenExistingBook: route.onOpenExistingBook, onClose: route.onClose)
+                    .navigationBarHidden(false)
+                    .background(ImportNavigationLifetimeObserver(onRemoved: route.onRemoved).frame(width: 0, height: 0))
+                    .id(route.id)
+            }
+        } label: { EmptyView() }
+        .hidden()
+        .frame(width: 0, height: 0)
+
         if case let .ready(services) = environment.bootstrapState {
             NavigationLink(
                 tag: LibraryRoute.groups,
@@ -593,9 +622,6 @@ struct LibraryView: View {
                         onOpenExistingBook: { book in
                             closeImportRoute()
                             openBookAfterRouteDismissal(book)
-                        },
-                        onCancel: {
-                            closeImportRoute()
                         }
                     )
                     .navigationBarHidden(false)
@@ -1176,7 +1202,7 @@ struct LibraryView: View {
     }
 
     private var isDrawerInputEnabled: Bool {
-        activeRoute == nil && activeReaderBook == nil
+        activeRoute == nil && activeReaderBook == nil && environment.localTextImport == nil
             && !isImportPickerPresented && !isBatchImportPickerPresented
     }
 

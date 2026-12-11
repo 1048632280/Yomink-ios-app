@@ -17,6 +17,7 @@ final class AppEnvironment: ObservableObject {
 
     @Published private(set) var bootstrapState: BootstrapState
     @Published private(set) var appearance: LibrarySettings.Appearance = .system
+    @Published var localTextImport: LocalTextImportRoute?
     private(set) var receivedExternalDocument = false
     private var consideredStartupReading = false
 

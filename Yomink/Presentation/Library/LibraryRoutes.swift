@@ -35,3 +35,14 @@ struct PendingBookDeletion: Identifiable {
         )
     }
 }
+
+
+/// 外部文件仅交付给书架现有导航栈，元信息表单与内部导入共用。
+struct LocalTextImportRoute: Identifiable {
+    let id = UUID()
+    let sourceURL: URL
+    let onImported: () -> Void
+    let onOpenExistingBook: (Book) -> Void
+    let onClose: () -> Void
+    let onRemoved: () -> Void
+}

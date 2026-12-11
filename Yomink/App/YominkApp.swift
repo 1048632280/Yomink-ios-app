@@ -10,7 +10,6 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     private var pendingDocuments: [URL] = []
     private var activeDocument: URL?
     private var isAwaitingConfirmation = false
-    private var isAwaitingDiscard = false
     private var closeImportPage: ((@escaping () -> Void) -> Void)?
 
     override init() {
@@ -95,8 +94,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         guard isAwaitingConfirmation, let url = activeDocument else { return }
         isAwaitingConfirmation = false
         // UIAlertAction 由系统收回确认窗；等它离场后重新取得当前宿主，不能 dismiss 底层页面。
-        whenPresentationIsReady { [weak self] presenter in
-            self?.openLocalTextImport(url, from: presenter)
+        whenPresentationIsReady { [weak self] _ in
+            self?.openLocalTextImport(url)
         }
     }
 
@@ -110,82 +109,35 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         closeImportPage = nil
         activeDocument = nil
         isAwaitingConfirmation = false
-        isAwaitingDiscard = false
         presentNextDocument()
     }
 
-    private func openLocalTextImport(_ url: URL, from presenter: UIViewController) {
-        let navigation = (presenter as? UINavigationController) ?? presenter.navigationController
-        let page = LocalTextImportPage(
+    private func openLocalTextImport(_ url: URL) {
+        closeImportPage = { [weak self] completion in
+            guard let self else { return }
+            self.environment.localTextImport = nil
+            self.whenPresentationIsReady { _ in completion() }
+        }
+        environment.localTextImport = LocalTextImportRoute(
             sourceURL: url,
             onImported: { [weak self] in
                 NotificationCenter.default.post(name: .localTextBookImported, object: nil)
                 self?.closeLocalTextImport()
             },
-            onOpenExistingBook: { [weak self] book in
-                // 等导入页离场再打开已有书，下一次分享也等待当前界面转场完成。
-                self?.closeLocalTextImport(opening: book)
-            },
-            onCancel: { [weak self] in self?.requestDiscardLocalTextImport() },
-            onClose: { [weak self] in self?.closeLocalTextImport() }
-        ).environmentObject(environment)
-        let controller: UIViewController
-        if navigation != nil {
-            let hosting = LocalTextImportHostingController(rootView: page)
-            hosting.onRemoval = { [weak self] in
+            onOpenExistingBook: { [weak self] book in self?.closeLocalTextImport(opening: book) },
+            onClose: { [weak self] in self?.closeLocalTextImport() },
+            onRemoved: { [weak self] in
                 guard let self, self.activeDocument == url, self.closeImportPage != nil else { return }
+                self.environment.localTextImport = nil
                 self.finishDocument()
             }
-            controller = hosting
-        } else {
-            controller = UIHostingController(rootView: NavigationView { page }.navigationViewStyle(.stack))
-            controller.modalPresentationStyle = .fullScreen
-        }
-        // 只弱引用本次页面和返回目标；不持有旧栈快照，也不关闭宿主后来呈现的其他页面。
-        closeImportPage = { [weak self, weak presenter, weak navigation, weak controller] completion in
-            guard let self else { return }
-            if let navigation, let presenter, let controller,
-               navigation.viewControllers.contains(where: { $0 === controller }),
-               navigation.viewControllers.contains(where: { $0 === presenter }) {
-                navigation.popToViewController(presenter, animated: true)
-            } else if let controller, controller.presentingViewController != nil {
-                controller.dismiss(animated: true, completion: completion)
-                return
-            }
-            self.whenPresentationIsReady { _ in completion() }
-        }
-        if let navigation {
-            navigation.pushViewController(controller, animated: true)
-        } else {
-            presenter.present(controller, animated: true)
-        }
-    }
-
-    func requestDiscardLocalTextImport() {
-        guard closeImportPage != nil, !isAwaitingDiscard else { return }
-        isAwaitingDiscard = true
-        whenPresentationIsReady { [weak self] presenter in
-            guard let self, self.closeImportPage != nil, self.isAwaitingDiscard else { return }
-            let alert = UIAlertController(title: NSLocalizedString("import.local.confirm.title", comment: ""),
-                                          message: NSLocalizedString("import.local.discard.message", comment: ""), preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: NSLocalizedString("import.local.discard.continue", comment: ""), style: .cancel) { [weak self] _ in
-                self?.continueLocalTextImport()
-            })
-            alert.addAction(UIAlertAction(title: NSLocalizedString("import.local.discard.confirm", comment: ""), style: .destructive) { [weak self] _ in
-                self?.closeLocalTextImport()
-            })
-            presenter.present(alert, animated: true)
-        }
-    }
-
-    func continueLocalTextImport() {
-        isAwaitingDiscard = false
+        )
     }
 
     func closeLocalTextImport(opening book: Book? = nil) {
         guard let close = closeImportPage else { return }
         closeImportPage = nil
-        // 放弃确认窗与重复书提示也由系统先关闭，随后只关闭本次导入页面。
+        // 重复书提示由系统先关闭，随后只关闭本次导入页面。
         whenPresentationIsReady { [weak self] _ in
             close { [weak self] in
                 guard let self else { return }
@@ -223,16 +175,6 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         if let navigation = controller as? UINavigationController, let visible = navigation.visibleViewController { return topController(visible) }
         if let tabs = controller as? UITabBarController, let selected = tabs.selectedViewController { return topController(selected) }
         return controller
-    }
-}
-
-/// 导航手势或宿主移除导入页时也释放当前交付，避免后续分享一直等待已不存在的页面。
-private final class LocalTextImportHostingController<Content: View>: UIHostingController<Content> {
-    var onRemoval: (() -> Void)?
-
-    override func didMove(toParent parent: UIViewController?) {
-        super.didMove(toParent: parent)
-        if parent == nil { onRemoval?() }
     }
 }
 
