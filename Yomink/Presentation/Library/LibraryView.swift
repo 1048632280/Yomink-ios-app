@@ -473,11 +473,15 @@ struct LibraryView: View {
     @ViewBuilder
     private var routeLinks: some View {
         NavigationLink(isActive: $isLocalTextImportActive) {
-            if let route = localTextImportRoute {
-                LocalTextImportPage(sourceURL: route.sourceURL, onImported: route.onImported,
-                                    onOpenExistingBook: route.onOpenExistingBook, onClose: route.onClose)
+            if let route = localTextImportRoute, case let .ready(services) = environment.bootstrapState {
+                ImportBookEditPage(preview: route.document.preview, importService: services.importService,
+                                   repository: services.libraryRepository, localDocument: route.document,
+                                   onImported: route.onImported, onOpenExistingBook: route.onOpenExistingBook)
                     .navigationBarHidden(false)
-                    .background(ImportNavigationLifetimeObserver(onRemoved: route.onRemoved).frame(width: 0, height: 0))
+                    .background(ImportNavigationLifetimeObserver(onRemoved: {
+                        localTextImportRoute = nil
+                        route.onRemoved()
+                    }).frame(width: 0, height: 0))
                     .id(route.id)
             }
         } label: { EmptyView() }

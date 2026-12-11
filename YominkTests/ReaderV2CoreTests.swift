@@ -71,7 +71,7 @@ final class ReaderV2CoreTests: XCTestCase {
             for _ in 0..<frames { controller.advance(elapsedTime: 1.0 / Double(frames)) }
             return scroll.contentOffset.y
         }
-        for speed in [15.0, 30, 60, ReaderSettings.maximumAutoReadSpeed] {
+        for speed in [20.0, 30, 60, ReaderSettings.maximumAutoReadSpeed] {
             for frames in [30, 60, 120] {
                 XCTAssertEqual(distance(frames: frames, speed: speed), CGFloat(speed), accuracy: 0.001)
             }
@@ -591,14 +591,20 @@ final class ReaderV2CoreTests: XCTestCase {
         try await repository.saveReaderSettings(reading)
         let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository,
                                    importService: ImportService(fileStore: fixture.fileStore, libraryRepository: repository))
+        _ = try await services.importService.importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let environment = AppEnvironment(bootstrapState: .bootstrapping, makeServices: { services })
         let delegate = AppDelegate(environment: environment)
         XCTAssertTrue(delegate.application(UIApplication.shared, didFinishLaunchingWithOptions: nil))
         let window = try XCTUnwrap(delegate.window)
         defer { window.isHidden = true; window.rootViewController = nil }
         environment.retryBootstrap()
+        func views(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { views($0) } }
+        // 服务 ready 后书架仍会读取自身设置，等可操作书架显示再模拟用户切换外观。
         try await waitForImportUI {
-            if case .ready = environment.bootstrapState { return window.overrideUserInterfaceStyle == .dark }
+            if case .ready = environment.bootstrapState {
+                return window.overrideUserInterfaceStyle == .dark
+                    && views(window.rootViewController!.view).contains { $0 is UITableView || $0 is UICollectionView }
+            }
             return false
         }
         XCTAssertEqual(environment.appearance, .dark)
@@ -979,7 +985,7 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertFalse(scrollViews.isEmpty)
         XCTAssertTrue(scrollViews.allSatisfy { $0.refreshControl == nil }, "本地书架不能挂接下拉刷新控件")
         environment.receivedDocument()
-        environment.localTextImport = LocalTextImportRoute(sourceURL: source, onImported: {}, onOpenExistingBook: { _ in }, onClose: {}, onRemoved: {})
+        environment.localTextImport = LocalTextImportRoute(document: try LocalTextDocument.read(from: source), onImported: {}, onOpenExistingBook: { _ in }, onRemoved: {})
         try await waitForImportUI {
             guard let navigation = self.importNavigation(in: root), navigation.viewControllers.count == 2,
                   navigation.transitionCoordinator == nil, let top = navigation.topViewController else { return false }
@@ -1159,26 +1165,35 @@ final class ReaderV2CoreTests: XCTestCase {
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository,
                                    importService: ImportService(fileStore: fixture.fileStore, libraryRepository: repository))
-        for state in [AppEnvironment.BootstrapState.bootstrapping, .failed("启动失败")] {
-            let source = try makeDeliveredInboxFile(name: "等待启动.txt", contents: Data("第一章\n正文".utf8))
-            let environment = AppEnvironment(bootstrapState: state, makeServices: { services })
-            let root = UIHostingController(rootView: NavigationView {
-                LocalTextImportPage(sourceURL: source, onImported: {}, onOpenExistingBook: { _ in }, onClose: {})
-                    .environmentObject(environment)
-            }.navigationViewStyle(.stack))
-            let window = makeTestWindow(frame: UIScreen.main.bounds)
-            window.rootViewController = root
-            window.makeKeyAndVisible()
-            defer { window.isHidden = true; window.rootViewController = nil }
-            try await Task.sleep(nanoseconds: 200_000_000)
-            XCTAssertTrue(FileManager.default.fileExists(atPath: source.path), "启动尚未就绪不能读取并删除来源")
-            environment.retryBootstrap()
-            try await waitForImportUI { !FileManager.default.fileExists(atPath: source.path) }
+        let source = try makeDeliveredInboxFile(name: "等待启动.txt", contents: Data("第一章\n正文".utf8))
+        let environment = AppEnvironment(bootstrapState: .bootstrapping, makeServices: { services })
+        let delegate = AppDelegate(environment: environment)
+        XCTAssertTrue(delegate.application(UIApplication.shared, didFinishLaunchingWithOptions: nil))
+        let window = try XCTUnwrap(delegate.window)
+        let root = UIHostingController(rootView: LocalTextImportRouteTestPage().environmentObject(environment))
+        window.rootViewController = root
+        defer { window.isHidden = true; window.rootViewController = nil }
+        delegate.application(UIApplication.shared, open: source)
+        try await waitForImportUI { root.presentedViewController is UIAlertController }
+        root.presentedViewController?.dismiss(animated: false)
+        delegate.confirmLocalTextImport()
+        try await Task.sleep(nanoseconds: 250_000_000)
+        XCTAssertNil(environment.localTextImport, "读取完成前不能交付导入页面")
+        XCTAssertEqual(importNavigation(in: root)?.viewControllers.count, 1, "等待启动时停留在当前页面")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path), "启动尚未就绪不能读取并删除来源")
+        environment.retryBootstrap()
+        try await waitForImportUI {
+            guard let navigation = self.importNavigation(in: root) else { return false }
+            return navigation.viewControllers.count == 2 && self.importAction(in: navigation) != nil
         }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+        XCTAssertEqual(environment.localTextImport?.document.decodedText.text, "第一章\n正文")
+        delegate.closeLocalTextImport()
+        try await waitForImportUI { self.importNavigation(in: root)?.viewControllers.count == 1 }
     }
 
     @MainActor
-    func testFailedImportExitCleansOnlyDeliveredInboxFile() async throws {
+    func testFailedImportShowsErrorWithoutPushingIntermediatePage() async throws {
         let (delegate, _) = try makeLocalImportDelegate()
         let source = try makeDeliveredInboxFile(name: "空白.txt", contents: Data(" \n".utf8))
         let neighbor = try makeDeliveredInboxFile(name: "保留.txt", contents: Data("另一份交付".utf8))
@@ -1187,16 +1202,14 @@ final class ReaderV2CoreTests: XCTestCase {
         defer { root.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
         delegate.application(UIApplication.shared, open: source)
         try await waitForImportUI { root.presentedViewController is UIAlertController }
-        let alert = try XCTUnwrap(root.presentedViewController)
-        alert.dismiss(animated: false)
+        root.presentedViewController?.dismiss(animated: false)
         delegate.confirmLocalTextImport()
         try await waitForImportUI {
-            self.importNavigation(in: root)?.viewControllers.count == 2
-                && self.importNavigation(in: root)?.transitionCoordinator == nil
+            (root.presentedViewController as? UIAlertController)?.title == NSLocalizedString("import.error.title", comment: "")
         }
-        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
-        delegate.closeLocalTextImport()
-        try await waitForImportUI { self.importNavigation(in: root)?.viewControllers.count == 1 && !FileManager.default.fileExists(atPath: source.path) }
+        XCTAssertNil(delegate.environment.localTextImport)
+        XCTAssertEqual(importNavigation(in: root)?.viewControllers.count, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path), "错误确认前保留交付副本")
         XCTAssertTrue(FileManager.default.fileExists(atPath: neighbor.path))
     }
 
@@ -1395,29 +1408,28 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testLocalTextImportPageDisplaysLoadedMetadata() async throws {
-        let fixture = try makeFileBackedBookFixture()
-        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
-        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-        let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository, importService: service)
-        let source = fixture.fileStore.contentURL(for: fixture.book.id)
-        func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { descendants($0) } }
-        let root = UIHostingController(rootView: NavigationView {
-            LocalTextImportPage(sourceURL: source, onImported: {}, onOpenExistingBook: { _ in }, onClose: {})
-                .environmentObject(AppEnvironment(bootstrapState: .ready(services), makeServices: { services }))
-        }.navigationViewStyle(.stack))
-        let window = makeTestWindow(frame: UIScreen.main.bounds)
-        window.rootViewController = root
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true; window.rootViewController = nil }
-        var ready = false
-        for _ in 0..<500 {
-            root.view.layoutIfNeeded()
-            ready = descendants(root.view).compactMap { $0 as? UIScrollView }.contains { $0.contentSize.height > 0 }
-            if ready { break }
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
-        XCTAssertTrue(ready, "读取后必须显示元信息表单，不能一直停留在加载状态")
+    func testSharedImportPushesPreparedMetadataWithoutCloseButton() async throws {
+        let (delegate, source) = try makeLocalImportDelegate()
+        let window = try XCTUnwrap(delegate.window)
+        let root = try XCTUnwrap(window.rootViewController)
+        defer { root.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
+        delegate.application(UIApplication.shared, open: source)
+        try await waitForImportUI { root.presentedViewController is UIAlertController }
+        root.presentedViewController?.dismiss(animated: false)
+        delegate.confirmLocalTextImport()
+        try await waitForImportUI { delegate.environment.localTextImport != nil }
+        let route = try XCTUnwrap(delegate.environment.localTextImport)
+        XCTAssertEqual(route.document.sourceURL, source)
+        XCTAssertFalse(route.document.decodedText.text.isEmpty)
+        XCTAssertFalse(route.document.chapters.isEmpty)
+        let navigation = try XCTUnwrap(importNavigation(in: root))
+        try await waitForImportUI { navigation.viewControllers.count == 2 && navigation.transitionCoordinator == nil }
+        let page = try XCTUnwrap(navigation.topViewController)
+        XCTAssertTrue(page.navigationItem.leftBarButtonItems?.isEmpty != false)
+        XCTAssertFalse(page.navigationItem.hidesBackButton)
+        XCTAssertNotNil(importAction(in: navigation))
+        delegate.closeLocalTextImport()
+        try await waitForImportUI { navigation.viewControllers.count == 1 }
     }
 
     @MainActor
@@ -2163,6 +2175,62 @@ final class ReaderV2CoreTests: XCTestCase {
         NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         try await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertFalse(controller.isAutoReading)
+    }
+
+    @MainActor
+    func testAutoReadPanelSurvivesAppSwitcherWhileScrollingPauses() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let controller = ReaderV2ViewController(
+            book: book, fileStore: fixture.fileStore, repository: repository,
+            onClose: {}, onStatusBarHiddenChange: { _ in }
+        )
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        let originalIdleTimer = UIApplication.shared.isIdleTimerDisabled
+        defer {
+            NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+            window.isHidden = true
+            window.rootViewController = nil
+            UIApplication.shared.isIdleTimerDisabled = originalIdleTimer
+        }
+        controller.beginAppearanceTransition(true, animated: false)
+        controller.endAppearanceTransition()
+        try await waitForImportUI {
+            controller.view.frame = window.bounds
+            controller.view.layoutIfNeeded()
+            return controller.children.contains {
+                ($0 as? any ReaderContainerProtocol)?.currentPageModel?.isNormal == true
+            }
+        }
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        controller.requestStartAutoReading()
+        try await waitForImportUI { controller.isAutoReading }
+        let panel = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? ReaderV2AutoReadPanelView }.first)
+        let scroll = try XCTUnwrap(controller.children.compactMap { $0 as? ReaderScrollContainer }.first?.tableView)
+        // 直接操作可见性，测试覆盖真实生命周期回调，不依赖合成屏幕触摸。
+        for visible in [true, false] {
+            panel.setPanelVisible(visible, animated: false)
+            NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+            let offset = scroll.contentOffset
+            XCTAssertEqual(panel.isPanelVisible, visible)
+            XCTAssertEqual(panel.isHidden, !visible)
+            try await Task.sleep(nanoseconds: 100_000_000)
+            XCTAssertEqual(scroll.contentOffset, offset, "进入后台缩放期间正文必须暂停")
+            NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+            XCTAssertEqual(panel.isPanelVisible, visible)
+            XCTAssertEqual(panel.isHidden, !visible)
+            XCTAssertTrue(controller.isAutoReading, "后台只暂停，不能退出自动阅读")
+            NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+            XCTAssertEqual(panel.isPanelVisible, visible)
+            XCTAssertEqual(panel.isHidden, !visible)
+        }
+        panel.exitButton.sendActions(for: .touchUpInside)
+        XCTAssertFalse(controller.isAutoReading)
+        XCTAssertFalse(panel.isPanelVisible)
     }
 
     func testPaginationMapPreservesOriginalOffsetsThroughFilteringAndTitleFormatting() throws {
@@ -4590,15 +4658,15 @@ final class ReaderV2CoreTests: XCTestCase {
 
     @MainActor
     func testReaderAutoReadSpeedRangeUsesDeviceIndependentPointsPerSecond() {
-        XCTAssertEqual(ReaderSettings.minimumAutoReadSpeed, 15)
-        XCTAssertEqual(ReaderSettings.defaultAutoReadSpeed, 30)
-        XCTAssertEqual(ReaderSettings.maximumAutoReadSpeed, 200)
-        for invalid in [Double.nan, .infinity, 5, 201] {
-            XCTAssertEqual(ReaderAutoReadController.normalizedSpeed(invalid), 30)
+        XCTAssertEqual(ReaderSettings.minimumAutoReadSpeed, 20)
+        XCTAssertEqual(ReaderSettings.defaultAutoReadSpeed, 50)
+        XCTAssertEqual(ReaderSettings.maximumAutoReadSpeed, 250)
+        for invalid in [Double.nan, .infinity, 5, 19, 251] {
+            XCTAssertEqual(ReaderAutoReadController.normalizedSpeed(invalid), 50)
         }
         XCTAssertEqual(ReaderAutoReadController.normalizedSpeed(30.75), 31)
-        XCTAssertEqual(ReaderAutoReadController.normalizedSpeed(15), 15)
-        XCTAssertEqual(ReaderAutoReadController.normalizedSpeed(200), 200)
+        XCTAssertEqual(ReaderAutoReadController.normalizedSpeed(20), 20)
+        XCTAssertEqual(ReaderAutoReadController.normalizedSpeed(250), 250)
     }
 
     @MainActor
@@ -4626,13 +4694,13 @@ final class ReaderV2CoreTests: XCTestCase {
 
     @MainActor
     func testAutoReadSliderRoundTripsEverySpeedAndExpandsLowSpeedRange() {
-        for speed in stride(from: 15.0, through: 200.0, by: 1.0) {
+        for speed in stride(from: 20.0, through: 250.0, by: 1.0) {
             let value = ReaderV2AutoReadPanelView.sliderValue(forSpeed: speed)
             XCTAssertEqual(ReaderV2AutoReadPanelView.speed(forSliderValue: value), speed)
         }
-        XCTAssertEqual(ReaderV2AutoReadPanelView.speed(forSliderValue: 0), 15)
-        XCTAssertEqual(ReaderV2AutoReadPanelView.speed(forSliderValue: 1), 200)
-        XCTAssertLessThan(ReaderV2AutoReadPanelView.speed(forSliderValue: 0.5), 60)
+        XCTAssertEqual(ReaderV2AutoReadPanelView.speed(forSliderValue: 0), 20)
+        XCTAssertEqual(ReaderV2AutoReadPanelView.speed(forSliderValue: 1), 250)
+        XCTAssertLessThan(ReaderV2AutoReadPanelView.sliderValue(forSpeed: 60), 0.5)
         let panel = ReaderV2AutoReadPanelView()
         panel.setSpeed(30.75)
         XCTAssertEqual(panel.speedSlider.value, ReaderV2AutoReadPanelView.sliderValue(forSpeed: 31))
@@ -5463,9 +5531,10 @@ private struct LocalTextImportRouteTestPage: View {
             Text("书架").navigationTitle("返回")
                 .background {
                     NavigationLink(isActive: $isActive) {
-                        if let route {
-                            LocalTextImportPage(sourceURL: route.sourceURL, onImported: route.onImported,
-                                                onOpenExistingBook: route.onOpenExistingBook, onClose: route.onClose)
+                        if let route, case let .ready(services) = environment.bootstrapState {
+                            ImportBookEditPage(preview: route.document.preview, importService: services.importService,
+                                               repository: services.libraryRepository, localDocument: route.document,
+                                               onImported: route.onImported, onOpenExistingBook: route.onOpenExistingBook)
                                 .background(ImportNavigationLifetimeObserver(onRemoved: route.onRemoved).frame(width: 0, height: 0))
                                 .id(route.id)
                         }

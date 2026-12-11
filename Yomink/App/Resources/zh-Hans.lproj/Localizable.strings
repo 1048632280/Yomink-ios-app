@@ -348,7 +348,6 @@
 
 "import.local.confirm.title" = "提示";
 "import.local.confirm.message" = "是否导入文件：%@";
-"import.local.loading" = "正在读取图书…";
 "import.local.readError" = "无法读取图书：%@";
 
 "settings.section.library" = "书架与外观";

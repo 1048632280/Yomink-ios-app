@@ -37,7 +37,7 @@ struct LocalTextDocument: Sendable {
         guard decoded.text.unicodeScalars.contains(where: { !CharacterSet.whitespacesAndNewlines.contains($0) }) else {
             throw ImportService.ImportError.emptyContent
         }
-        // 参考实现先在导入页完成解码和分章，确认入库时直接使用已准备好的正文与目录。
+        // 进入导入表单前完成解码和分章，确认入库时直接使用已准备好的正文与目录。
         try Task.checkCancellation()
         let chapters = ChapterIndexer().indexChapters(for: decoded.text)
         let document = LocalTextDocument(sourceURL: url, decodedText: decoded, chapters: chapters)

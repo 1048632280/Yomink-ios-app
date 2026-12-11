@@ -2451,8 +2451,8 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         guard autoReadController.isReading else {
             return
         }
+        // 失去活动状态只暂停正文，保留面板，系统后台缩放和快照仍显示当前界面。
         autoReadController.pauseForBackground()
-        setAutoReadPanelVisible(false, animated: false)
         updateMenuState()
         updateSystemAppearance()
     }

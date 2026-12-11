@@ -7,6 +7,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
     let environment: AppEnvironment
     private var appearanceSubscription: AnyCancellable?
+    private var importBootstrapSubscription: AnyCancellable?
+    private var importPreparationTask: Task<Void, Never>?
     private var pendingDocuments: [URL] = []
     private var activeDocument: URL?
     private var isAwaitingConfirmation = false
@@ -22,6 +24,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         _ = HostingControllerHomeIndicatorBridge.install
         self.environment = environment
         super.init()
+    }
+
+    deinit {
+        importPreparationTask?.cancel()
     }
 
     func application(
@@ -95,7 +101,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         isAwaitingConfirmation = false
         // UIAlertAction 由系统收回确认窗；等它离场后重新取得当前宿主，不能 dismiss 底层页面。
         whenPresentationIsReady { [weak self] _ in
-            self?.openLocalTextImport(url)
+            self?.prepareLocalTextImport(url)
         }
     }
 
@@ -105,6 +111,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     private func finishDocument() {
+        importBootstrapSubscription?.cancel()
+        importBootstrapSubscription = nil
+        importPreparationTask?.cancel()
+        importPreparationTask = nil
         if let url = activeDocument { LocalTextDocument.removeInboxCopy(url) }
         closeImportPage = nil
         activeDocument = nil
@@ -112,26 +122,82 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         presentNextDocument()
     }
 
-    private func openLocalTextImport(_ url: URL) {
+    private func prepareLocalTextImport(_ url: URL) {
+        // 文件就绪后才交付导航，不能先推入加载页再替换成表单。
+        importBootstrapSubscription = environment.$bootstrapState
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] state in
+                guard let self, self.activeDocument == url else { return }
+                switch state {
+                case .bootstrapping:
+                    break
+                case .ready:
+                    self.importBootstrapSubscription?.cancel()
+                    self.importBootstrapSubscription = nil
+                    self.importPreparationTask = Task { @MainActor [weak self] in
+                        do {
+                            let reading = Task.detached(priority: .userInitiated) {
+                                try LocalTextDocument.read(from: url)
+                            }
+                            let document = try await withTaskCancellationHandler(operation: {
+                                try await reading.value
+                            }, onCancel: { reading.cancel() })
+                            try Task.checkCancellation()
+                            guard let self, self.activeDocument == url else { return }
+                            self.whenPresentationIsReady { [weak self] _ in
+                                guard let self, self.activeDocument == url else { return }
+                                self.openLocalTextImport(document, sourceURL: url)
+                            }
+                        } catch is CancellationError {
+                        } catch {
+                            guard !Task.isCancelled, let self, self.activeDocument == url else { return }
+                            self.showLocalTextImportError(
+                                String(format: NSLocalizedString("import.local.readError", comment: ""), error.localizedDescription),
+                                sourceURL: url
+                            )
+                        }
+                    }
+                case let .failed(message):
+                    self.importBootstrapSubscription?.cancel()
+                    self.importBootstrapSubscription = nil
+                    self.showLocalTextImportError(message, sourceURL: url)
+                }
+            }
+    }
+
+    private func showLocalTextImportError(_ message: String, sourceURL: URL) {
+        whenPresentationIsReady { [weak self] presenter in
+            guard let self, self.activeDocument == sourceURL else { return }
+            let alert = UIAlertController(title: NSLocalizedString("import.error.title", comment: ""),
+                                          message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: NSLocalizedString("common.ok", comment: ""), style: .default) { [weak self] _ in
+                self?.finishDocument()
+            })
+            presenter.present(alert, animated: true)
+        }
+    }
+
+    private func openLocalTextImport(_ document: LocalTextDocument, sourceURL url: URL) {
         closeImportPage = { [weak self] completion in
             guard let self else { return }
             self.environment.localTextImport = nil
             self.whenPresentationIsReady { _ in completion() }
         }
         environment.localTextImport = LocalTextImportRoute(
-            sourceURL: url,
+            document: document,
             onImported: { [weak self] in
                 NotificationCenter.default.post(name: .localTextBookImported, object: nil)
                 self?.closeLocalTextImport()
             },
             onOpenExistingBook: { [weak self] book in self?.closeLocalTextImport(opening: book) },
-            onClose: { [weak self] in self?.closeLocalTextImport() },
             onRemoved: { [weak self] in
                 guard let self, self.activeDocument == url, self.closeImportPage != nil else { return }
                 self.environment.localTextImport = nil
                 self.finishDocument()
             }
         )
+        // 已读取的正文随路由交付，只有此时才清理系统投递副本。
+        LocalTextDocument.removeInboxCopy(url)
     }
 
     func closeLocalTextImport(opening book: Book? = nil) {
