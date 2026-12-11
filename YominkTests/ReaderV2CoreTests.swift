@@ -193,11 +193,11 @@ final class ReaderV2CoreTests: XCTestCase {
         window.makeKeyAndVisible()
         defer { navigation.delegate = nil; window.isHidden = true; window.rootViewController = nil }
         let first = UIViewController()
-        XCTAssertTrue(transitions.navigationController(navigation, animationControllerFor: .push, from: root, to: first) is LibraryDrawerPagePushAnimator)
+        let animator = try XCTUnwrap(transitions.navigationController(navigation, animationControllerFor: .push, from: root, to: first) as? LibraryDrawerPagePushAnimator)
+        XCTAssertTrue(animator.opensFromLeft)
+        // 方向由转场对象核对；等待可靠的落地状态，不能把短暂的呈现层帧当作导航完成条件。
+        // 同文件的双侧 push 中间帧用例单独验证导航栏与正文的运动一致性。
         navigation.pushViewController(first, animated: true)
-        if !UIAccessibility.isReduceMotionEnabled {
-            try await waitForImportUI { (first.view.layer.presentation()?.frame.minX ?? 0) < -1 }
-        }
         try await waitForImportUI { navigation.topViewController === first && navigation.transitionCoordinator == nil }
         transitions.rootDrawerOffset = 0
         let systemPopGesture = try XCTUnwrap(navigation.interactivePopGestureRecognizer)
