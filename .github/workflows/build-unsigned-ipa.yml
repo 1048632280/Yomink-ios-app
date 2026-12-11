@@ -185,10 +185,10 @@ jobs:
       - name: Build for testing
         run: |
           set -euo pipefail
-          TEST_BUILD_FLAGS=()
+          TEST_BUILD_FLAGS=(CODE_SIGNING_ALLOWED=NO)
           if [ "$CONFIGURATION" = Release ]; then
             # 保留 Release 优化，仅为 @testable 测试宿主保留可链接符号；正式归档不受影响。
-            TEST_BUILD_FLAGS=(ENABLE_TESTABILITY=YES DEPLOYMENT_POSTPROCESSING=NO STRIP_INSTALLED_PRODUCT=NO)
+            TEST_BUILD_FLAGS+=(ENABLE_TESTABILITY=YES DEPLOYMENT_POSTPROCESSING=NO STRIP_INSTALLED_PRODUCT=NO)
           fi
           xcodebuild build-for-testing \
             -project "$PROJECT" \
@@ -196,15 +196,14 @@ jobs:
             -configuration "$CONFIGURATION" \
             -destination "$SIMULATOR_TEST_DESTINATION" \
             -parallel-testing-enabled NO \
-            CODE_SIGNING_ALLOWED=NO \
             "${TEST_BUILD_FLAGS[@]}"
 
       - name: Run unit tests
         run: |
           set -euo pipefail
-          TEST_BUILD_FLAGS=()
+          TEST_BUILD_FLAGS=(CODE_SIGNING_ALLOWED=NO)
           if [ "$CONFIGURATION" = Release ]; then
-            TEST_BUILD_FLAGS=(ENABLE_TESTABILITY=YES DEPLOYMENT_POSTPROCESSING=NO STRIP_INSTALLED_PRODUCT=NO)
+            TEST_BUILD_FLAGS+=(ENABLE_TESTABILITY=YES DEPLOYMENT_POSTPROCESSING=NO STRIP_INSTALLED_PRODUCT=NO)
           fi
           xcodebuild test-without-building \
             -resultBundlePath build/TestResults.xcresult \
@@ -216,7 +215,6 @@ jobs:
             -destination "$SIMULATOR_TEST_DESTINATION" \
             -parallel-testing-enabled NO \
             -maximum-concurrent-test-simulator-destinations 1 \
-            CODE_SIGNING_ALLOWED=NO \
             "${TEST_BUILD_FLAGS[@]}"
 
       - name: Export UI regression screenshots
