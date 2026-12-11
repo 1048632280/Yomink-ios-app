@@ -1529,6 +1529,7 @@ final class ReaderV2CoreTests: XCTestCase {
             ("reader_layout_custom", AnyView(GlobalReaderLayoutPage(model: customReaderModel))),
             ("view_mode_list", AnyView(SettingsViewModePage(selection: .constant(.list)))),
             ("view_mode_grid", AnyView(SettingsViewModePage(selection: .constant(.grid)))),
+            ("about", AnyView(SettingsAboutPage())),
             ("random_picker_stats", AnyView(RandomPickerStatsPage(
                 books: rankedBooks, pickerState: rankedState, onOpenBook: { _ in }
             ))),
