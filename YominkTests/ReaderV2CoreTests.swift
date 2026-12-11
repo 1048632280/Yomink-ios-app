@@ -1236,11 +1236,20 @@ final class ReaderV2CoreTests: XCTestCase {
     @MainActor
     private func importAction(in navigation: UINavigationController) -> NSObject? {
         // SwiftUI 工具栏可能使用 customView，不能用 UIBarButtonItem.title 判断按钮是否存在。
+        let title = NSLocalizedString("import.action", comment: "")
         var visited = Set<ObjectIdentifier>()
         func find(_ object: NSObject) -> NSObject? {
             guard visited.insert(ObjectIdentifier(object)).inserted else { return nil }
             if let identified = object as? UIAccessibilityIdentification,
                identified.accessibilityIdentifier == "import.confirm" {
+                return object
+            }
+            // 单元测试宿主未必实例化 SwiftUI 的辅助功能标识，也核对实际按钮文字。
+            if let item = object as? UIBarButtonItem, item.title == title { return item }
+            if let button = object as? UIButton,
+               button.currentTitle == title || button.titleLabel?.text == title
+                || button.configuration?.title == title { return button }
+            if object.accessibilityLabel == title, object.accessibilityTraits.contains(.button) {
                 return object
             }
             var children: [NSObject] = []
@@ -1299,6 +1308,20 @@ final class ReaderV2CoreTests: XCTestCase {
         for _ in 0..<500 {
             if condition() { return }
             try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        func describe(_ view: UIView, depth: Int = 0) {
+            let title = (view as? UILabel)?.text ?? (view as? UIButton)?.currentTitle ?? ""
+            print("UI等待超时 depth=\(depth) type=\(type(of: view)) title=\(title) id=\(view.accessibilityIdentifier ?? "") label=\(view.accessibilityLabel ?? "") hidden=\(view.isHidden) alpha=\(view.alpha)")
+            for child in view.subviews { describe(child, depth: depth + 1) }
+        }
+        for window in UIApplication.shared.windows where !window.isHidden {
+            describe(window)
+            if let root = window.rootViewController, let navigation = importNavigation(in: root) {
+                print("导航等待超时 stack=\(navigation.viewControllers.count) top=\(String(describing: navigation.topViewController))")
+                for item in navigation.topViewController?.navigationItem.rightBarButtonItems ?? [] {
+                    print("导航右项 title=\(item.title ?? "") label=\(item.accessibilityLabel ?? "") custom=\(String(describing: item.customView))")
+                }
+            }
         }
         XCTFail("界面未在预期时间内达到等待条件", file: file, line: line)
         throw NSError(domain: "ImportUITest", code: 1)
