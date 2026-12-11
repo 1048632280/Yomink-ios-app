@@ -9,6 +9,7 @@ final class ReaderAutoReadController {
     private var pendingStartTask: Task<Void, Never>?
     private var pointsPerSecond: CGFloat = 0
     private var lastFrameTimestamp: CFTimeInterval?
+    private var offsetRemainder: CGFloat = 0
     private(set) var isReading = false
     private(set) var isPausedForBackground = false
     private(set) var isPausedForUserInteraction = false
@@ -32,6 +33,7 @@ final class ReaderAutoReadController {
         speed: Double
     ) {
         self.scrollView = scrollView
+        offsetRemainder = 0
         self.speed = Self.normalizedSpeed(speed)
         isReading = true
         isPausedForBackground = false
@@ -67,6 +69,7 @@ final class ReaderAutoReadController {
             return
         }
         self.scrollView = scrollView
+        offsetRemainder = 0
         isPausedForBackground = false
         if !isPausedForUserInteraction {
             startDisplayLinkIfNeeded()
@@ -78,6 +81,7 @@ final class ReaderAutoReadController {
             return
         }
         isPausedForUserInteraction = true
+        offsetRemainder = 0
     }
 
     func resumeAfterUserInteractionIfNeeded(scrollView: UIScrollView) {
@@ -86,6 +90,7 @@ final class ReaderAutoReadController {
             return
         }
         self.scrollView = scrollView
+        offsetRemainder = 0
         isPausedForUserInteraction = false
         if !isPausedForBackground {
             startDisplayLinkIfNeeded()
@@ -106,6 +111,7 @@ final class ReaderAutoReadController {
               !scrollView.isDragging,
               !scrollView.isTracking,
               !scrollView.isDecelerating else {
+            offsetRemainder = 0
             return
         }
 
@@ -118,12 +124,14 @@ final class ReaderAutoReadController {
 
         let minOffsetY = Self.minOffsetY(for: scrollView)
         let maxOffsetY = Self.maxOffsetY(for: scrollView)
-        let proposedY = scrollView.contentOffset.y + distance
+        let proposedY = scrollView.contentOffset.y + distance + offsetRemainder
         let nextOffsetY = min(maxOffsetY, max(minOffsetY, proposedY))
         scrollView.setContentOffset(
             CGPoint(x: scrollView.contentOffset.x, y: nextOffsetY),
             animated: false
         )
+        // UIScrollView 会按物理像素取整，保留未消耗的小数位移，低速时也不随帧率改变速度。
+        offsetRemainder = nextOffsetY - scrollView.contentOffset.y
         onScrollTick?()
 
         if needsProgressSave() {

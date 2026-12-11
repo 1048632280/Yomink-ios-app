@@ -691,10 +691,11 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
 
     static func highlightedSnippet(
         _ snippet: String,
-        keyword: String
+        keyword: String,
+        compatibleWith traits: UITraitCollection
     ) -> NSAttributedString {
         let baseFont = UIFontMetrics(forTextStyle: .headline).scaledFont(
-            for: .systemFont(ofSize: 17, weight: .regular)
+            for: .systemFont(ofSize: 17, weight: .regular), compatibleWith: traits
         )
         let attributed = NSMutableAttributedString(
             string: snippet,
@@ -766,7 +767,8 @@ private final class ReaderSearchResultCell: UITableViewCell {
     ) {
         snippetLabel.attributedText = ReaderContentSearchViewController.highlightedSnippet(
             snippet,
-            keyword: keyword
+            keyword: keyword,
+            compatibleWith: traitCollection
         )
     }
 

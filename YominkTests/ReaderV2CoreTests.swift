@@ -105,11 +105,7 @@ final class ReaderV2CoreTests: XCTestCase {
     func testSearchSnippetFontScalesOnlyOnceAtAccessibilitySize() throws {
         for category in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
             let traits = UITraitCollection(preferredContentSizeCategory: category)
-            var result: NSAttributedString?
-            traits.performAsCurrent {
-                result = ReaderContentSearchViewController.highlightedSnippet("中文正文匹配测试", keyword: "匹配")
-            }
-            let snippet = try XCTUnwrap(result)
+            let snippet = ReaderContentSearchViewController.highlightedSnippet("中文正文匹配测试", keyword: "匹配", compatibleWith: traits)
             let font = try XCTUnwrap(snippet.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
             let expected = UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 17), compatibleWith: traits)
             XCTAssertEqual(font.pointSize, expected.pointSize, accuracy: 0.01)
@@ -411,6 +407,16 @@ final class ReaderV2CoreTests: XCTestCase {
             driver.interaction?.update(0.3)
             try await Task.sleep(nanoseconds: 50_000_000)
             let during = try darkPixelCount(in: page.view)
+            let diagnostics = XCTAttachment(string: SettingsNavigationDiagnostics.report())
+            diagnostics.name = "settings_navigation_\(cancel ? "cancel" : "finish")"
+            diagnostics.lifetime = .keepAlways
+            add(diagnostics)
+            let screenshot = XCTAttachment(image: UIGraphicsImageRenderer(bounds: page.view.bounds).image { context in
+                page.view.layer.render(in: context.cgContext)
+            })
+            screenshot.name = "settings_native_rows_\(cancel ? "cancel" : "finish")"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
             XCTAssertEqual(Double(during), Double(before), accuracy: Double(before) * 0.08,
                            "交互式返回期间可见设置行不能变灰")
             if cancel { driver.interaction?.cancel() }
