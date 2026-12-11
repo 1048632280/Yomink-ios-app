@@ -3,6 +3,25 @@ import XCTest
 @testable import Yomink
 
 final class AppDatabaseConstraintsTests: XCTestCase {
+    func testReaderWidgetDefaultsAndSavedChoicesRemainIndependent() async throws {
+        let defaults = ReaderSettings.WidgetVisibility.default
+        XCTAssertTrue(defaults.chapterTitle)
+        XCTAssertTrue(defaults.batteryPercentage)
+        XCTAssertTrue(defaults.batteryIcon)
+        XCTAssertTrue(defaults.time)
+        XCTAssertTrue(defaults.chapterPageProgress)
+        XCTAssertFalse(defaults.globalProgress)
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        var saved = ReaderSettings.default
+        saved.widgetVisibility = .hidden
+        try await repository.saveReaderSettings(saved)
+        let fetched = try await repository.fetchReaderSettings()
+        XCTAssertEqual(fetched.widgetVisibility, .hidden, "新的默认值不改写用户已保存的选择")
+        try await repository.saveReaderSettings(.default)
+        let reset = try await repository.fetchReaderSettings()
+        XCTAssertEqual(reset.widgetVisibility, defaults)
+    }
+
     func testLibraryPreferencesRoundTripAndExistingSettingsUseNewDefaults() async throws {
         let original = try JSONDecoder().decode(LibrarySettings.self, from: Data(#"{"viewMode":"grid","sortOrder":"importedAt"}"#.utf8))
         XCTAssertEqual(original.viewMode, .grid)

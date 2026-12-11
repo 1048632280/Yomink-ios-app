@@ -43,19 +43,19 @@ struct LibrarySettingsPage: View {
                     NavigationLink {
                         GlobalReaderSettingsPage(repository: repository)
                     } label: { Text("settings.reader.title") }
+                    .buttonStyle(SettingsNavigationButtonStyle())
                     .libraryGroupedRow()
+                    Toggle("settings.resumeReading", isOn: $settings.resumesLastBookOnLaunch)
+                        .libraryGroupedRow()
                 }
                 Section("settings.section.storage") { storageSection }
                 Section("settings.section.about") {
-                    HStack(spacing: 16) {
-                        Image("AboutAppIcon")
-                            .resizable().frame(width: 56, height: 56)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .accessibilityHidden(true)
-                        Text("v" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"))
-                            .font(.body.monospacedDigit())
+                    NavigationLink {
+                        SettingsAboutPage()
+                    } label: {
+                        Text("settings.section.about")
                     }
-                    .padding(.vertical, 6)
+                    .buttonStyle(SettingsNavigationButtonStyle())
                     .libraryGroupedRow()
                 }
             }
@@ -99,7 +99,7 @@ struct LibrarySettingsPage: View {
                     value: settings.sortOrder.localizedTitle
                 )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SettingsNavigationButtonStyle())
             .libraryGroupedRow()
 
             NavigationLink {
@@ -110,11 +110,12 @@ struct LibrarySettingsPage: View {
                     value: settings.viewMode.localizedTitle
                 )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SettingsNavigationButtonStyle())
             .libraryGroupedRow()
 
-            VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 16) {
                 Text("settings.appearance")
+                Spacer(minLength: 0)
                 Picker("settings.appearance", selection: $settings.appearance) {
                     ForEach(LibrarySettings.Appearance.allCases, id: \.self) { appearance in
                         Image(systemName: appearance.symbolName)
@@ -123,12 +124,10 @@ struct LibrarySettingsPage: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                .frame(width: 156)
                 .accessibilityIdentifier("settings.appearance")
             }
-            .padding(.vertical, 5)
             .libraryGroupedRow()
-            Toggle("settings.resumeReading", isOn: $settings.resumesLastBookOnLaunch)
-                .libraryGroupedRow()
         }
     }
 
@@ -144,9 +143,38 @@ struct LibrarySettingsPage: View {
                     .foregroundColor(.secondary)
             }
         }
+        .buttonStyle(SettingsNavigationButtonStyle())
         .libraryGroupedRow()
     }
 
+}
+
+/// 导航转场仍由系统禁用点击，只让纯文字标签保留正常颜色。
+struct SettingsNavigationButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .environment(\.isEnabled, true)
+            .foregroundColor(.primary)
+            .opacity(configuration.isPressed ? 0.65 : 1)
+    }
+}
+
+struct SettingsAboutPage: View {
+    var body: some View {
+        VStack(spacing: 18) {
+            Image("AboutAppIcon")
+                .resizable()
+                .frame(width: 88, height: 88)
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .accessibilityLabel(Text("app.title"))
+            Text("v" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"))
+                .font(.body.monospacedDigit())
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(LibraryPageStyle.background.ignoresSafeArea())
+        .navigationTitle("settings.section.about")
+        .navigationBarTitleDisplayMode(.inline)
+    }
 }
 
 
@@ -423,37 +451,33 @@ struct GlobalReaderSettingsPage: View {
         LibraryGroupedList {
             if model.isLoaded {
                 Section("settings.reader.page") {
-                    Picker("reader.settings.pageTurn", selection: binding(\.pageMode)) {
-                        ForEach(ReaderSettings.PageMode.allCases, id: \.self) { Text($0.readerV2Title).tag($0) }
-                    }.libraryGroupedRow()
-                    Picker("reader.settings.theme", selection: binding(\.theme)) {
-                        ForEach(ReaderSettings.Theme.allCases, id: \.self) { Text($0.readerV2Title).tag($0) }
-                    }.libraryGroupedRow()
+                    NavigationLink {
+                        ReaderSettingsChoicePage(title: "reader.settings.pageTurn", selection: binding(\.pageMode), titleForValue: { $0.readerV2Title })
+                    } label: {
+                        SettingsListRow(title: "reader.settings.pageTurn", value: LocalizedStringKey(model.settings.pageMode.readerV2Title))
+                    }.buttonStyle(SettingsNavigationButtonStyle()).libraryGroupedRow()
+                    NavigationLink {
+                        ReaderSettingsChoicePage(title: "reader.settings.theme", selection: binding(\.theme), titleForValue: { $0.readerV2Title })
+                    } label: {
+                        SettingsListRow(title: "reader.settings.theme", value: LocalizedStringKey(model.settings.theme.readerV2Title))
+                    }.buttonStyle(SettingsNavigationButtonStyle()).libraryGroupedRow()
                     Stepper(value: binding(\.fontSize), in: ReaderSettings.minimumFontSize...ReaderSettings.maximumFontSize, step: 1) {
                         Text(String(format: NSLocalizedString("settings.reader.fontSize", comment: ""), Int(model.settings.fontSize)))
                     }.libraryGroupedRow()
                     Stepper(value: binding(\.autoReadSpeed), in: ReaderSettings.minimumAutoReadSpeed...ReaderSettings.maximumAutoReadSpeed, step: 0.5) {
                         Text(String(format: NSLocalizedString("settings.reader.autoReadSpeed", comment: ""), model.settings.autoReadSpeed))
                     }.libraryGroupedRow()
-                    Picker("reader.settings.layoutPreset", selection: binding(\.layoutPreset)) {
-                        ForEach(ReaderSettings.LayoutPreset.allCases, id: \.self) { Text($0.readerV2Title).tag($0) }
-                    }.libraryGroupedRow()
-                    NavigationLink("settings.reader.layout") { GlobalReaderLayoutPage(model: model) }.libraryGroupedRow()
+                    NavigationLink {
+                        GlobalReaderLayoutPage(model: model)
+                    } label: {
+                        SettingsListRow(title: "reader.settings.layoutPreset", value: LocalizedStringKey(model.settings.layoutPreset.readerV2Title))
+                    }.buttonStyle(SettingsNavigationButtonStyle()).libraryGroupedRow()
                 }
                 Section("settings.reader.screen") {
                     Toggle("reader.settings.keepScreenAwake", isOn: binding(\.keepScreenAwake)).libraryGroupedRow()
                     Toggle("reader.settings.autoHideStatusBar", isOn: binding(\.autoHideStatusBar)).libraryGroupedRow()
                     Toggle("reader.settings.autoHideHomeIndicator", isOn: binding(\.autoHideHomeIndicator)).libraryGroupedRow()
                     Toggle("reader.settings.edgeSwipeBack", isOn: binding(\.edgeSwipeBackEnabled)).libraryGroupedRow()
-                }
-                Section("settings.reader.touchAreas") {
-                    ForEach(0..<ReaderSettings.touchAreaCount, id: \.self) { index in
-                        Picker(touchAreaTitle(index), selection: touchBinding(index)) {
-                            ForEach(ReaderSettings.TouchAreaAction.allCases, id: \.self) { action in
-                                Text(LocalizedStringKey("reader.touchAreas." + action.rawValue)).tag(action)
-                            }
-                        }.libraryGroupedRow()
-                    }
                 }
                 Section("reader.settings.widgets.group") {
                     widgetToggle("reader.settings.widgets.chapterTitle", \.chapterTitle)
@@ -462,6 +486,13 @@ struct GlobalReaderSettingsPage: View {
                     widgetToggle("reader.settings.widgets.time", \.time)
                     widgetToggle("reader.settings.widgets.chapterPageProgress", \.chapterPageProgress)
                     widgetToggle("reader.settings.widgets.globalProgress", \.globalProgress)
+                }
+                Section {
+                    NavigationLink {
+                        GlobalReaderTouchAreasPage(model: model)
+                    } label: {
+                        Text("settings.reader.touchAreas")
+                    }.buttonStyle(SettingsNavigationButtonStyle()).libraryGroupedRow()
                 }
                 Section {
                     Button("settings.reader.reset", role: .destructive) { confirmsReset = true }.libraryGroupedRow()
@@ -475,6 +506,7 @@ struct GlobalReaderSettingsPage: View {
         }
         .navigationTitle("settings.reader.title")
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarHidden(false)
         .task { await model.load() }
         .alert("settings.reader.reset", isPresented: $confirmsReset) {
             Button("common.cancel", role: .cancel) {}
@@ -483,20 +515,6 @@ struct GlobalReaderSettingsPage: View {
         .alert("settings.save.error", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
             Button("common.ok", role: .cancel) { model.errorMessage = nil }
         } message: { Text(model.errorMessage ?? "") }
-    }
-
-    private func touchAreaTitle(_ index: Int) -> String {
-        NSLocalizedString("settings.reader.touch.\(index)", comment: "")
-    }
-
-    private func touchBinding(_ index: Int) -> Binding<ReaderSettings.TouchAreaAction> {
-        Binding(get: { model.settings.touchAreaMap[index] }, set: { action in
-            var next = model.settings
-            // 与阅读页的触区编辑器一致，不允许移除唯一一个菜单入口。
-            if next.touchAreaMap[index] == .menu && action != .menu && next.touchAreaMap.filter({ $0 == .menu }).count == 1 { return }
-            next.touchAreaMap[index] = action
-            model.change(next)
-        })
     }
 
     private func widgetToggle(_ title: LocalizedStringKey, _ keyPath: WritableKeyPath<ReaderSettings.WidgetVisibility, Bool>) -> some View {
@@ -508,17 +526,85 @@ struct GlobalReaderSettingsPage: View {
     }
 }
 
-private struct GlobalReaderLayoutPage: View {
+struct ReaderSettingsChoicePage<Value: CaseIterable & Hashable>: View where Value.AllCases: RandomAccessCollection {
+    let title: LocalizedStringKey
+    @Binding var selection: Value
+    let titleForValue: (Value) -> String
+
+    var body: some View {
+        SettingsOptionListPage(title: title) {
+            ForEach(Value.allCases, id: \.self) { value in
+                Button { selection = value } label: {
+                    SettingsOptionRow(title: LocalizedStringKey(titleForValue(value)), isSelected: selection == value)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selection == value ? .isSelected : [])
+                .libraryGroupedRow()
+            }
+        }
+    }
+}
+
+struct GlobalReaderTouchAreasPage: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var model: GlobalReaderSettingsModel
+
+    var body: some View {
+        ReaderTouchAreasEditor(settings: model.settings, onSave: { edited in
+            // 复用编辑页仅交付触区，避免退出时覆盖其他阅读偏好。
+            var next = model.settings
+            next.touchAreaMap = edited.touchAreaMap
+            model.change(next)
+        }, onClose: { dismiss() })
+        .ignoresSafeArea()
+        .navigationBarHidden(true)
+    }
+}
+
+struct ReaderTouchAreasEditor: UIViewControllerRepresentable {
+    let settings: ReaderSettings
+    let onSave: (ReaderSettings) -> Void
+    let onClose: () -> Void
+
+    func makeUIViewController(context: Context) -> ReaderPageTouchAreasViewController {
+        ReaderPageTouchAreasViewController(settings: settings, onClose: onClose, onSave: onSave)
+    }
+
+    func updateUIViewController(_ controller: ReaderPageTouchAreasViewController, context: Context) {}
+
+    static func dismantleUIViewController(_ controller: ReaderPageTouchAreasViewController, coordinator: ()) {
+        // SwiftUI 的宿主完成退出才拆卸子控制器，取消侧滑不会提前保存。
+        DispatchQueue.main.async { controller.saveSettingsIfNeeded() }
+    }
+}
+
+struct GlobalReaderLayoutPage: View {
     @ObservedObject var model: GlobalReaderSettingsModel
     private typealias Adjustment = ReaderV2SettingsPanelView.LayoutAdjustment
 
     var body: some View {
         LibraryGroupedList {
-            Section("reader.settings.layout.bodyGroup") { adjustments(Array(Adjustment.allCases.prefix(9))) }
-            Section("reader.settings.layout.titleGroup") { adjustments(Array(Adjustment.allCases.dropFirst(9).prefix(5))) }
-            Section("reader.settings.layout.widgetGroup") { adjustments(Array(Adjustment.allCases.suffix(4))) }
+            Section {
+                ForEach(ReaderSettings.LayoutPreset.allCases, id: \.self) { preset in
+                    Button {
+                        var next = model.settings
+                        next.layoutPreset = preset
+                        model.change(next)
+                    } label: {
+                        SettingsOptionRow(title: LocalizedStringKey(preset.readerV2Title), isSelected: model.settings.layoutPreset == preset)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(model.settings.layoutPreset == preset ? .isSelected : [])
+                    .libraryGroupedRow()
+                }
+            }
+            if model.settings.layoutPreset == .custom {
+                Section("reader.settings.layout.bodyGroup") { adjustments(Array(Adjustment.allCases.prefix(9))) }
+                Section("reader.settings.layout.titleGroup") { adjustments(Array(Adjustment.allCases.dropFirst(9).prefix(5))) }
+                Section("reader.settings.layout.widgetGroup") { adjustments(Array(Adjustment.allCases.suffix(4))) }
+            }
         }
-        .navigationTitle("settings.reader.layout")
+        .navigationTitle("reader.settings.layoutPreset")
         .navigationBarTitleDisplayMode(.inline)
     }
 

@@ -5,15 +5,18 @@ import UIKit
 final class ReaderPageTouchAreasViewController: UIViewController {
     private var settings: ReaderSettings
     private let onSave: (ReaderSettings) -> Void
+    private let onClose: (() -> Void)?
     private var buttons: [UIButton] = []
     private var didSaveSettings = false
 
     init(
         settings: ReaderSettings,
+        onClose: (() -> Void)? = nil,
         onSave: @escaping (ReaderSettings) -> Void
     ) {
         self.settings = settings.normalized
         self.onSave = onSave
+        self.onClose = onClose
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -185,10 +188,11 @@ final class ReaderPageTouchAreasViewController: UIViewController {
 
     private func saveAndExit() {
         saveSettingsIfNeeded()
-        readerPopOrDismiss(animated: true)
+        if let onClose { onClose() }
+        else { readerPopOrDismiss(animated: true) }
     }
 
-    private func saveSettingsIfNeeded() {
+    func saveSettingsIfNeeded() {
         guard !didSaveSettings else {
             return
         }

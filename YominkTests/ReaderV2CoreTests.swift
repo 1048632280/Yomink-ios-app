@@ -7,6 +7,81 @@ import UniformTypeIdentifiers
 
 final class ReaderV2CoreTests: XCTestCase {
     @MainActor
+    func testSettingsNavigationLabelKeepsContrastWhileLinkIsDisabled() async throws {
+        func darkPixelCount(disabled: Bool) async throws -> Int {
+            let root = UIHostingController(rootView: NavigationView {
+                List {
+                    NavigationLink { Text("目标页面") } label: {
+                        Text("阅读设置字体对比测试").font(.system(size: 24)).foregroundColor(.primary)
+                    }
+                    .buttonStyle(SettingsNavigationButtonStyle())
+                    .disabled(disabled)
+                }
+                .listStyle(.plain)
+                .navigationBarHidden(true)
+            }.navigationViewStyle(.stack))
+            root.overrideUserInterfaceStyle = .light
+            let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 375, height: 200))
+            window.rootViewController = root
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil }
+            root.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 150_000_000)
+            let image = UIGraphicsImageRenderer(bounds: root.view.bounds).image { context in
+                root.view.layer.render(in: context.cgContext)
+            }
+            let cgImage = try XCTUnwrap(image.cgImage)
+            let width = cgImage.width
+            let height = cgImage.height
+            var rgba = [UInt8](repeating: 0, count: width * height * 4)
+            try rgba.withUnsafeMutableBytes { bytes in
+                let context = try XCTUnwrap(CGContext(data: bytes.baseAddress, width: width, height: height,
+                                                     bitsPerComponent: 8, bytesPerRow: width * 4,
+                                                     space: CGColorSpaceCreateDeviceRGB(),
+                                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                context.draw(cgImage, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
+            }
+            return stride(from: 0, to: rgba.count, by: 4).filter {
+                rgba[$0] < 60 && rgba[$0 + 1] < 60 && rgba[$0 + 2] < 60 && rgba[$0 + 3] > 240
+            }.count
+        }
+        let enabled = try await darkPixelCount(disabled: false)
+        let disabled = try await darkPixelCount(disabled: true)
+        XCTAssertGreaterThan(enabled, 100, "截图必须实际包含深色文字")
+        XCTAssertEqual(Double(disabled), Double(enabled), accuracy: Double(enabled) * 0.08,
+                       "系统临时禁用导航行时，标签不能变淡；不覆盖 NavigationLink 的禁用状态")
+    }
+
+    @MainActor
+    func testSharedTouchAreaEditorSavesOnlyWhenRemovedAndOnlyOnce() async throws {
+        var saves: [ReaderSettings] = []
+        let state = LibraryDrawerNavigationTestState()
+        state.isActive = true
+        let expected = ReaderSettings(touchAreaMap: [.nextPage, .none, .previousPage, .menu, .nextPage, .none, .previousPage, .menu, .nextPage])
+        let root = UIHostingController(rootView: TouchAreaEditorLifetimeTestPage(state: state, settings: expected, onSave: { saves.append($0) }))
+        let window = makeTestWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        func descendants(_ controller: UIViewController) -> [UIViewController] {
+            [controller] + controller.children.flatMap { descendants($0) }
+        }
+        try await waitForImportUI { descendants(root).contains { $0 is ReaderPageTouchAreasViewController } }
+        let editor = try XCTUnwrap(descendants(root).compactMap { $0 as? ReaderPageTouchAreasViewController }.first)
+        // 子控制器会经历可取消的离场，只有真正移出 SwiftUI 视图树才提交。
+        editor.beginAppearanceTransition(false, animated: false)
+        editor.endAppearanceTransition()
+        editor.beginAppearanceTransition(true, animated: false)
+        editor.endAppearanceTransition()
+        XCTAssertTrue(saves.isEmpty)
+        state.isActive = false
+        try await waitForImportUI { saves.count == 1 }
+        XCTAssertEqual(saves.first?.touchAreaMap, expected.touchAreaMap)
+        editor.saveSettingsIfNeeded()
+        XCTAssertEqual(saves.count, 1, "显式退出与拆卸不能重复提交")
+    }
+
+    @MainActor
     func testStartupReadingIsOnceOnlyAndExternalShareTakesPriority() {
         let environment = AppEnvironment(bootstrapState: .bootstrapping)
         var earlier = makeBookFixture().book
@@ -791,8 +866,20 @@ final class ReaderV2CoreTests: XCTestCase {
         let rankedState = RandomPickerState(drawCounts: Dictionary(uniqueKeysWithValues:
             zip(rankedBooks, [28, 21, 16, 12]).map { ($0.0.id, $0.1) }
         ))
+        let readerModel = GlobalReaderSettingsModel(repository: repository)
+        await readerModel.load()
+        let customReaderModel = GlobalReaderSettingsModel(repository: repository)
+        await customReaderModel.load()
+        var customSettings = customReaderModel.settings
+        customSettings.layoutPreset = .custom
+        customReaderModel.change(customSettings)
+        await customReaderModel.waitForPendingSaves()
         let screens: [(String, AnyView)] = [
             ("global_reader_settings", AnyView(GlobalReaderSettingsPage(repository: repository))),
+            ("reader_page_mode", AnyView(ReaderSettingsChoicePage(title: "reader.settings.pageTurn", selection: .constant(ReaderSettings.PageMode.paged), titleForValue: { $0.readerV2Title }))),
+            ("reader_theme", AnyView(ReaderSettingsChoicePage(title: "reader.settings.theme", selection: .constant(ReaderSettings.Theme.paper), titleForValue: { $0.readerV2Title }))),
+            ("reader_layout_presets", AnyView(GlobalReaderLayoutPage(model: readerModel))),
+            ("reader_layout_custom", AnyView(GlobalReaderLayoutPage(model: customReaderModel))),
             ("view_mode_list", AnyView(SettingsViewModePage(selection: .constant(.list)))),
             ("view_mode_grid", AnyView(SettingsViewModePage(selection: .constant(.grid)))),
             ("random_picker_stats", AnyView(RandomPickerStatsPage(
@@ -4530,6 +4617,20 @@ private struct StatusBarReaderTestHost: UIViewControllerRepresentable {
     let controller: UIViewController
     func makeUIViewController(context: Context) -> UIViewController { controller }
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
+}
+
+private struct TouchAreaEditorLifetimeTestPage: View {
+    @ObservedObject var state: LibraryDrawerNavigationTestState
+    let settings: ReaderSettings
+    let onSave: (ReaderSettings) -> Void
+
+    var body: some View {
+        if state.isActive {
+            ReaderTouchAreasEditor(settings: settings, onSave: onSave, onClose: { state.isActive = false })
+        } else {
+            Text("阅读设置")
+        }
+    }
 }
 
 private final class LibraryDrawerNavigationTestState: ObservableObject {

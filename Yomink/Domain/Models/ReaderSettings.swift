@@ -224,9 +224,9 @@ struct ReaderSettings: Codable, Equatable, Sendable {
         static var `default`: WidgetVisibility {
             WidgetVisibility(
                 chapterTitle: true,
-                batteryPercentage: false,
-                batteryIcon: false,
-                time: false,
+                batteryPercentage: true,
+                batteryIcon: true,
+                time: true,
                 chapterPageProgress: true,
                 globalProgress: false
             )

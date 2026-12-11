@@ -145,7 +145,7 @@ struct LibraryView: View {
 
     private func drawerPanel(for side: LibraryDrawerSide, width: CGFloat, safeAreaInsets: EdgeInsets) -> some View {
         VStack(spacing: 0) {
-            // 独立的黑色区域不参与按钮、滚动列表或选中背景的绘制。
+            // 独立的深色留白不参与按钮、滚动列表或选中背景的绘制。
             SidebarStyle.edgeBackground
                 .frame(height: max(safeAreaInsets.top, navigationBarHeight))
             drawerView(for: side)

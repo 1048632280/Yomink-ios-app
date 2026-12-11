@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum SidebarStyle {
-    static let edgeBackground = Color.black
+    static let edgeBackground = background
     static let background = Color(
         red: 28.0 / 255.0,
         green: 28.0 / 255.0,
