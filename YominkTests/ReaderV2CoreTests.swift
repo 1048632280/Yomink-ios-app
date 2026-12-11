@@ -7,6 +7,112 @@ import UniformTypeIdentifiers
 
 final class ReaderV2CoreTests: XCTestCase {
     @MainActor
+    func testStartupReadingIsOnceOnlyAndExternalShareTakesPriority() {
+        let environment = AppEnvironment(bootstrapState: .bootstrapping)
+        var earlier = makeBookFixture().book
+        earlier.lastReadAt = Date(timeIntervalSince1970: 10)
+        var latest = makeBookFixture().book
+        latest.lastReadAt = Date(timeIntervalSince1970: 20)
+        let settings = LibrarySettings(resumesLastBookOnLaunch: true)
+        XCTAssertEqual(environment.consumeStartupReading(settings: settings, books: [latest, earlier])?.id, latest.id)
+        XCTAssertNil(environment.consumeStartupReading(settings: settings, books: [latest]))
+        let shareLaunch = AppEnvironment(bootstrapState: .bootstrapping)
+        shareLaunch.receivedDocument()
+        XCTAssertNil(shareLaunch.consumeStartupReading(settings: settings, books: [latest]))
+        let disabled = AppEnvironment(bootstrapState: .bootstrapping)
+        XCTAssertNil(disabled.consumeStartupReading(settings: .default, books: [latest]))
+        XCTAssertNil(disabled.consumeStartupReading(settings: settings, books: [latest]), "稍后打开开关不应冒充新的冷启动")
+        let empty = AppEnvironment(bootstrapState: .bootstrapping)
+        XCTAssertNil(empty.consumeStartupReading(settings: settings, books: []))
+    }
+
+    @MainActor
+    func testGlobalReaderSettingsSaveInOrderAndResetWithoutTouchingBooks() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let preferences = LibrarySettings(viewMode: .grid, appearance: .dark, resumesLastBookOnLaunch: true)
+        try await repository.saveLibrarySettings(preferences)
+        let model = GlobalReaderSettingsModel(repository: repository)
+        await model.load()
+        XCTAssertTrue(model.isLoaded)
+        for size in [20.0, 22, 24] {
+            var next = model.settings
+            next.fontSize = size
+            next.keepScreenAwake = true
+            next.theme = .paper
+            model.change(next)
+        }
+        await model.waitForPendingSaves()
+        let saved = try await repository.fetchReaderSettings()
+        XCTAssertEqual(saved.fontSize, 24)
+        XCTAssertTrue(saved.keepScreenAwake)
+        XCTAssertEqual(saved.theme, .paper)
+        model.change(.default)
+        await model.waitForPendingSaves()
+        let reset = try await repository.fetchReaderSettings()
+        let shelf = try await repository.fetchLibrarySettings()
+        let books = try await repository.fetchBooks(scope: .all, sortOrder: .lastReadAt)
+        XCTAssertEqual(reset, .default)
+        XCTAssertEqual(shelf, preferences, "恢复阅读默认不应改变 App 外观、启动或书架偏好")
+        XCTAssertEqual(books.map(\.id), [book.id])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.fileStore.contentURL(for: book.id).path))
+    }
+
+    @MainActor
+    func testGlobalReaderSettingsFailedWriteRestoresPersistedValues() async throws {
+        let database = try AppDatabase.inMemory()
+        let repository = GRDBLibraryRepository(database: database)
+        let model = GlobalReaderSettingsModel(repository: repository)
+        await model.load()
+        var initial = model.settings
+        initial.fontSize = 20
+        model.change(initial)
+        await model.waitForPendingSaves()
+        try await database.writer.write { db in
+            try db.execute(sql: "CREATE TRIGGER reject_reader_setting BEFORE UPDATE ON app_settings WHEN NEW.key = 'reader.settings' BEGIN SELECT RAISE(ABORT, '测试设置保存失败'); END")
+        }
+        var next = model.settings
+        next.fontSize = 26
+        model.change(next)
+        await model.waitForPendingSaves()
+        XCTAssertEqual(model.settings.fontSize, 20)
+        XCTAssertNotNil(model.errorMessage)
+        let persisted = try await repository.fetchReaderSettings()
+        XCTAssertEqual(persisted.fontSize, 20)
+    }
+
+    @MainActor
+    func testAppAppearanceUsesWindowOverrideAndPreservesReadingTheme() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        try await repository.saveLibrarySettings(LibrarySettings(appearance: .dark))
+        var reading = ReaderSettings.default
+        reading.theme = .paper
+        try await repository.saveReaderSettings(reading)
+        let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository,
+                                   importService: ImportService(fileStore: fixture.fileStore, libraryRepository: repository))
+        let environment = AppEnvironment(bootstrapState: .bootstrapping, makeServices: { services })
+        let delegate = AppDelegate(environment: environment)
+        XCTAssertTrue(delegate.application(UIApplication.shared, didFinishLaunchingWithOptions: nil))
+        let window = try XCTUnwrap(delegate.window)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        environment.retryBootstrap()
+        try await waitForImportUI {
+            if case .ready = environment.bootstrapState { return window.overrideUserInterfaceStyle == .dark }
+            return false
+        }
+        XCTAssertEqual(environment.appearance, .dark)
+        for (appearance, style) in [(LibrarySettings.Appearance.light, UIUserInterfaceStyle.light), (.system, .unspecified)] {
+            environment.setAppearance(appearance)
+            try await waitForImportUI { window.overrideUserInterfaceStyle == style }
+        }
+        let readerSettings = try await repository.fetchReaderSettings()
+        XCTAssertEqual(readerSettings.theme, .paper)
+    }
+
+    @MainActor
     func testDrawerPagePushUsesSingleNavigationAndPreservesBarOnReturn() async throws {
         let widths: [CGFloat] = [375, 812]
         let sides: [CGFloat] = [-1, 1]
@@ -686,6 +792,7 @@ final class ReaderV2CoreTests: XCTestCase {
             zip(rankedBooks, [28, 21, 16, 12]).map { ($0.0.id, $0.1) }
         ))
         let screens: [(String, AnyView)] = [
+            ("global_reader_settings", AnyView(GlobalReaderSettingsPage(repository: repository))),
             ("view_mode_list", AnyView(SettingsViewModePage(selection: .constant(.list)))),
             ("view_mode_grid", AnyView(SettingsViewModePage(selection: .constant(.grid)))),
             ("random_picker_stats", AnyView(RandomPickerStatsPage(

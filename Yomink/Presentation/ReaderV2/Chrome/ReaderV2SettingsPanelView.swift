@@ -726,7 +726,7 @@ final class ReaderV2SettingsPanelView: UIView, UIGestureRecognizerDelegate {
     }
 }
 
-private extension ReaderV2SettingsPanelView {
+extension ReaderV2SettingsPanelView {
     enum SettingsQuickMode: Int {
         case page
         case layout
@@ -922,7 +922,7 @@ private extension ReaderV2SettingsPanelView {
     }
 }
 
-private extension ReaderSettings.PageMode {
+extension ReaderSettings.PageMode {
     var readerV2Title: String {
         switch self {
         case .paged:
@@ -935,7 +935,7 @@ private extension ReaderSettings.PageMode {
     }
 }
 
-private extension ReaderSettings.Theme {
+extension ReaderSettings.Theme {
     var readerV2Title: String {
         switch self {
         case .white:
@@ -950,7 +950,7 @@ private extension ReaderSettings.Theme {
     }
 }
 
-private extension ReaderSettings.LayoutPreset {
+extension ReaderSettings.LayoutPreset {
     var readerV2Title: String {
         switch self {
         case .compact:

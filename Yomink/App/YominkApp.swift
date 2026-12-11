@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 
@@ -5,6 +6,7 @@ import UIKit
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
     let environment: AppEnvironment
+    private var appearanceSubscription: AnyCancellable?
     private var pendingDocuments: [URL] = []
     private var activeDocument: URL?
     private var isAwaitingConfirmation = false
@@ -30,6 +32,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         let window = UIWindow(frame: UIScreen.main.bounds)
         window.rootViewController = YominkHostingController(rootView: LibraryView().environmentObject(environment))
         self.window = window
+        if launchOptions?[.url] != nil { environment.receivedDocument() }
+        // 窗口统一覆盖 UIKit 和 SwiftUI 的界面外观，不更改阅读正文主题。
+        appearanceSubscription = environment.$appearance.receive(on: DispatchQueue.main).sink { [weak window] value in
+            window?.overrideUserInterfaceStyle = value.interfaceStyle
+        }
         window.makeKeyAndVisible()
         return true
     }
@@ -39,6 +46,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         open url: URL,
         options: [UIApplication.OpenURLOptionsKey: Any] = [:]
     ) -> Bool {
+        environment.receivedDocument()
         // 保留系统交付入口；连续分享逐本确认，不在上一个弹窗或导入页上叠加。
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             self?.applicationOpenURL(url)
@@ -256,5 +264,15 @@ final class YominkHostingController<Content: View>: UIHostingController<Content>
         guard readerStatusBarStyle != style else { return }
         readerStatusBarStyle = style
         setNeedsStatusBarAppearanceUpdate()
+    }
+}
+
+extension LibrarySettings.Appearance {
+    var interfaceStyle: UIUserInterfaceStyle {
+        switch self {
+        case .system: return .unspecified
+        case .light: return .light
+        case .dark: return .dark
+        }
     }
 }

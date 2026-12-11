@@ -16,6 +16,25 @@ final class AppEnvironment: ObservableObject {
     )
 
     @Published private(set) var bootstrapState: BootstrapState
+    @Published private(set) var appearance: LibrarySettings.Appearance = .system
+    private(set) var receivedExternalDocument = false
+    private var consideredStartupReading = false
+
+    func setAppearance(_ value: LibrarySettings.Appearance) { appearance = value }
+
+    func receivedDocument() {
+        receivedExternalDocument = true
+        consideredStartupReading = true
+    }
+
+    /// 启动自动阅读只考虑一次，书籍与文件有效性由调用方按当前数据库快照判断。
+    func consumeStartupReading(settings: LibrarySettings, books: [Book]) -> Book? {
+        guard !consideredStartupReading else { return nil }
+        consideredStartupReading = true
+        guard settings.resumesLastBookOnLaunch, !receivedExternalDocument else { return nil }
+        return books.filter { $0.lastReadAt != nil }.max { ($0.lastReadAt ?? .distantPast) < ($1.lastReadAt ?? .distantPast) }
+    }
+
     private let makeServices: () throws -> AppServices
     private var bootstrapGeneration = 0
 
@@ -94,7 +113,17 @@ final class AppEnvironment: ObservableObject {
                 switch result {
                 case let .success(services):
                     Self.logger.info("Bootstrap completed in \(elapsed, privacy: .public) seconds")
-                    self.bootstrapState = .ready(services)
+                    Task { @MainActor in
+                        do {
+                            let preferences = try await services.libraryRepository.fetchLibrarySettings()
+                            guard self.bootstrapGeneration == generation else { return }
+                            self.appearance = preferences.appearance
+                            self.bootstrapState = .ready(services)
+                        } catch {
+                            guard self.bootstrapGeneration == generation else { return }
+                            self.bootstrapState = .failed(error.localizedDescription)
+                        }
+                    }
                 case let .failure(error):
                     Self.logger.error(
                         "Bootstrap failed in \(elapsed, privacy: .public) seconds: \(error.localizedDescription, privacy: .public)"

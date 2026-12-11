@@ -3,6 +3,20 @@ import XCTest
 @testable import Yomink
 
 final class AppDatabaseConstraintsTests: XCTestCase {
+    func testLibraryPreferencesRoundTripAndExistingSettingsUseNewDefaults() async throws {
+        let original = try JSONDecoder().decode(LibrarySettings.self, from: Data(#"{"viewMode":"grid","sortOrder":"importedAt"}"#.utf8))
+        XCTAssertEqual(original.viewMode, .grid)
+        XCTAssertEqual(original.sortOrder, .importedAt)
+        XCTAssertEqual(original.appearance, .system)
+        XCTAssertFalse(original.resumesLastBookOnLaunch)
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let preferences = LibrarySettings(viewMode: .grid, sortOrder: .lastReadAt, appearance: .light, resumesLastBookOnLaunch: true)
+        try await repository.saveLibrarySettings(preferences)
+        let saved = try await repository.fetchLibrarySettings()
+        XCTAssertEqual(saved, preferences)
+        XCTAssertEqual(try JSONDecoder().decode(LibrarySettings.self, from: JSONEncoder().encode(preferences)), preferences)
+    }
+
     func testAppSettingsRoundTripUpdatesAndMalformedValuesStayIsolated() async throws {
         let database = try AppDatabase.inMemory()
         let repository = GRDBLibraryRepository(database: database)

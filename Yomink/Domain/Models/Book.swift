@@ -132,12 +132,20 @@ struct LibrarySettings: Codable, Equatable, Sendable {
         case lastReadAt
     }
 
+    enum Appearance: String, Codable, CaseIterable, Sendable {
+        case system, light, dark
+    }
+
+    var appearance: Appearance
+    var resumesLastBookOnLaunch: Bool
     var viewMode: ViewMode
     var sortOrder: SortOrder
 
     static let storageKey = "library.settings"
 
     private enum CodingKeys: String, CodingKey {
+        case appearance
+        case resumesLastBookOnLaunch
         case viewMode
         case sortOrder
     }
@@ -151,14 +159,20 @@ struct LibrarySettings: Codable, Equatable, Sendable {
 
     init(
         viewMode: ViewMode = .list,
-        sortOrder: SortOrder = .lastReadAt
+        sortOrder: SortOrder = .lastReadAt,
+        appearance: Appearance = .system,
+        resumesLastBookOnLaunch: Bool = false
     ) {
+        self.appearance = appearance
+        self.resumesLastBookOnLaunch = resumesLastBookOnLaunch
         self.viewMode = viewMode
         self.sortOrder = sortOrder
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        appearance = try container.decodeIfPresent(Appearance.self, forKey: .appearance) ?? .system
+        resumesLastBookOnLaunch = try container.decodeIfPresent(Bool.self, forKey: .resumesLastBookOnLaunch) ?? false
         viewMode = (try? container.decodeIfPresent(ViewMode.self, forKey: .viewMode)) ?? .list
         sortOrder = (try? container.decodeIfPresent(SortOrder.self, forKey: .sortOrder)) ?? .lastReadAt
     }

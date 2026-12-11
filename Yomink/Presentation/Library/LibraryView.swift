@@ -96,6 +96,7 @@ struct LibraryView: View {
         } message: {
             Text(viewModel.importErrorMessage ?? "")
         }
+        .onChange(of: viewModel.settings.appearance) { environment.setAppearance($0) }
         .onReceive(NotificationCenter.default.publisher(for: .localTextBookImported)) { _ in
             if selectedScope == .ungrouped {
                 reloadBooksIfReady()
@@ -283,10 +284,18 @@ struct LibraryView: View {
         }
         .task(id: bootstrapTaskID) {
             if case let .ready(services) = environment.bootstrapState {
-                await viewModel.loadBooks(
-                    repository: services.libraryRepository,
-                    scope: selectedScope
-                )
+                await viewModel.loadBooks(repository: services.libraryRepository, scope: selectedScope)
+                guard viewModel.hasLoadedInitialData else { return }
+                // 留出正式 openURL 回调的交付窗口；不能在分享启动时抢先打开阅读页。
+                do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
+                guard let book = environment.consumeStartupReading(settings: viewModel.settings, books: viewModel.allBooks),
+                      activeRoute == nil, activeReaderBook == nil, activeDrawer == nil,
+                      !isImportPickerPresented, !isBatchImportPickerPresented,
+                      !environment.receivedExternalDocument,
+                      let file = try? services.fileStore.url(forRelativePath: book.sourcePath),
+                      (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+                else { return }
+                activeReaderBook = book
             }
         }
         .onChange(of: viewModel.importPreview?.sourceURL.absoluteString) { previewID in
@@ -553,6 +562,7 @@ struct LibraryView: View {
                         reloadBooksIfReady()
                     },
                     onChange: { settings in
+                        environment.setAppearance(settings.appearance)
                         viewModel.updateLibrarySettings(
                             settings,
                             repository: services.libraryRepository
