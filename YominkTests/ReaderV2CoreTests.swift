@@ -7,6 +7,245 @@ import UniformTypeIdentifiers
 
 final class ReaderV2CoreTests: XCTestCase {
     @MainActor
+    func testProgressWriterFinishesOpenRegistrationAfterOwnerAndWaiterExit() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let chapters = try await repository.fetchChapters(bookID: book.id)
+        let chapter = try XCTUnwrap(chapters.first)
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: repository, progressSaveGate: gate)
+        var writer: ReaderProgressWriter? = ReaderProgressWriter(repository: delayed, openedAt: Date(timeIntervalSince1970: 1234))
+        let first = try XCTUnwrap(writer).save(ReadingProgress(bookID: book.id, chapterID: chapter.id, chapterOffset: 0, globalProgress: 0))
+        try await waitForReviewGate(gate)
+        let final = try XCTUnwrap(writer).save(ReadingProgress(bookID: book.id, chapterID: chapter.id, chapterOffset: 9, globalProgress: 0.5))
+        let waiter = Task { try await first.value }
+        waiter.cancel()
+        writer = nil
+        await gate.release()
+        try await final.value
+        _ = await waiter.result
+        let progress = try await repository.fetchReadingProgress(bookID: book.id)
+        let history = try await repository.fetchReadingHistory(limit: 30)
+        XCTAssertEqual(progress?.chapterOffset, 9, "退出保存必须排在旧快照后面")
+        XCTAssertEqual(history.first?.book.id, book.id)
+        XCTAssertEqual(history.first?.readAt, Date(timeIntervalSince1970: 1234))
+    }
+
+    @MainActor
+    func testProgressWriterRetriesFailedOpenRegistrationWithoutDuplicateHistory() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let database = try AppDatabase.inMemory()
+        let repository = GRDBLibraryRepository(database: database)
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let progress = ReadingProgress(bookID: book.id, chapterID: nil, chapterOffset: 0, globalProgress: 0)
+        let writer = ReaderProgressWriter(repository: repository, openedAt: Date())
+        try await database.writer.write { db in
+            try db.execute(sql: "CREATE TRIGGER reject_open BEFORE INSERT ON reading_history BEGIN SELECT RAISE(ABORT, '测试登记失败'); END")
+        }
+        do {
+            try await writer.save(progress).value
+            XCTFail("首次登记必须失败")
+        } catch {}
+        try await database.writer.write { db in try db.execute(sql: "DROP TRIGGER reject_open") }
+        try await writer.save(progress).value
+        try await database.writer.write { db in
+            try db.execute(sql: "CREATE TRIGGER reject_duplicate_open BEFORE INSERT ON reading_history BEGIN SELECT RAISE(ABORT, '不能重复登记'); END")
+        }
+        try await writer.save(progress).value
+        let history = try await repository.fetchReadingHistory(limit: 30)
+        XCTAssertEqual(history.first?.book.id, book.id)
+    }
+
+    @MainActor
+    func testAutoReadMovesSameDistanceAtThirtyAndSixtyFramesPerSecond() {
+        func distance(frames: Int, speed: Double) -> CGFloat {
+            let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+            scroll.contentSize = CGSize(width: 100, height: 10000)
+            let controller = ReaderAutoReadController()
+            controller.start(scrollView: scroll, speed: speed)
+            defer { controller.stop() }
+            for _ in 0..<frames { controller.advance(elapsedTime: 1.0 / Double(frames)) }
+            return scroll.contentOffset.y
+        }
+        for speed in [1.0, 4, 5, 7, ReaderSettings.maximumAutoReadSpeed] {
+            XCTAssertEqual(distance(frames: 30, speed: speed), distance(frames: 60, speed: speed), accuracy: 0.001)
+        }
+        XCTAssertEqual(distance(frames: 60, speed: 5), 60 / UIScreen.main.scale, accuracy: 0.001)
+        XCTAssertGreaterThan(distance(frames: 60, speed: 6), distance(frames: 60, speed: 5))
+    }
+
+    @MainActor
+    func testAutoReadCapsLongFrameGapAndHonorsBackgroundPause() {
+        let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        scroll.contentSize = CGSize(width: 100, height: 10000)
+        let controller = ReaderAutoReadController()
+        controller.start(scrollView: scroll, speed: 5)
+        defer { controller.stop() }
+        controller.advance(elapsedTime: 10)
+        XCTAssertEqual(scroll.contentOffset.y, 6 / UIScreen.main.scale, accuracy: 0.001)
+        let before = scroll.contentOffset.y
+        controller.advance(elapsedTime: .nan)
+        controller.pauseForBackground()
+        controller.advance(elapsedTime: 1.0 / 30)
+        XCTAssertEqual(scroll.contentOffset.y, before)
+        controller.resumeAfterBackgroundIfNeeded(scrollView: scroll)
+        controller.advance(elapsedTime: 1.0 / 60)
+        XCTAssertEqual(scroll.contentOffset.y - before, 1 / UIScreen.main.scale, accuracy: 0.001)
+        let panel = ReaderV2AutoReadPanelView()
+        panel.setSpeed(5.5)
+        XCTAssertEqual(panel.speedSlider.value, 6)
+        XCTAssertEqual(panel.speedSlider.accessibilityValue, "6")
+    }
+
+    @MainActor
+    func testSearchSnippetFontScalesOnlyOnceAtAccessibilitySize() throws {
+        for category in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
+            let traits = UITraitCollection(preferredContentSizeCategory: category)
+            var result: NSAttributedString?
+            traits.performAsCurrent {
+                result = ReaderContentSearchViewController.highlightedSnippet("中文正文匹配测试", keyword: "匹配")
+            }
+            let snippet = try XCTUnwrap(result)
+            let font = try XCTUnwrap(snippet.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
+            let expected = UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 17), compatibleWith: traits)
+            XCTAssertEqual(font.pointSize, expected.pointSize, accuracy: 0.01)
+            XCTAssertEqual(snippet.attribute(.foregroundColor, at: 4, effectiveRange: nil) as? UIColor, .systemRed)
+        }
+    }
+
+    @MainActor
+    func testReaderMenuSaveFailureRollsBackFontAndPresentsError() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let database = try AppDatabase.inMemory()
+        let repository = GRDBLibraryRepository(database: database)
+        try await repository.saveReaderSettings(.default)
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let reader = ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: repository, onClose: {}, onStatusBarHiddenChange: { _ in })
+        let window = makeTestWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = reader
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let panel = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? ReaderV2SettingsPanelView }.first)
+        try await waitForImportUI { reader.view.subviews.contains { $0 is ReaderV2SettingsPanelView } && panel.fontValueButton.currentTitle == String(Int(ReaderSettings.default.fontSize)) }
+        // 等待初次正文落地，保证正在测试的是实际读取后的阅读设置。
+        for _ in 0..<500 {
+            if try await repository.fetchReadingHistory(limit: 1).isEmpty == false { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        try await database.writer.write { db in
+            try db.execute(sql: "CREATE TRIGGER reject_menu_setting BEFORE UPDATE ON app_settings WHEN NEW.key = 'reader.settings' BEGIN SELECT RAISE(ABORT, '测试菜单保存失败'); END")
+        }
+        panel.fontIncreaseButton.sendActions(for: .touchUpInside)
+        try await waitForImportUI { reader.presentedViewController is UIAlertController }
+        XCTAssertEqual(panel.fontValueButton.currentTitle, String(Int(ReaderSettings.default.fontSize)))
+        let alert = try XCTUnwrap(reader.presentedViewController as? UIAlertController)
+        XCTAssertEqual(alert.title, NSLocalizedString("settings.save.error", comment: ""))
+        let persisted = try await repository.fetchReaderSettings()
+        XCTAssertEqual(persisted, .default)
+        alert.dismiss(animated: false)
+    }
+
+    @MainActor
+    func testSettingsWritesStayOrderedAfterOwnerReleasesModel() async throws {
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: repository, readerSettingsSaveGate: gate)
+        var model: GlobalReaderSettingsModel? = GlobalReaderSettingsModel(repository: delayed, initialSettings: .default)
+        var next = ReaderSettings.default
+        next.fontSize = 20
+        model?.change(next)
+        try await waitForReviewGate(gate)
+        next.fontSize = 24
+        model?.change(next)
+        model = nil
+        await gate.release()
+        // 最后一次已交付的编辑即使没有页面持有，也必须最终写入。
+        for _ in 0..<500 {
+            if try await repository.fetchReaderSettings().fontSize == 24 { return }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTFail("最后一次阅读设置没有保存")
+    }
+
+    @MainActor
+    func testEarlierSettingsFailureDoesNotRollbackLaterEdit() async throws {
+        let database = try AppDatabase.inMemory()
+        let repository = GRDBLibraryRepository(database: database)
+        try await repository.saveReaderSettings(.default)
+        try await database.writer.write { db in
+            try db.execute(sql: #"CREATE TRIGGER reject_font_twenty BEFORE UPDATE ON app_settings WHEN NEW.key = 'reader.settings' AND instr(NEW.value, '"fontSize":20') > 0 BEGIN SELECT RAISE(ABORT, '测试旧设置失败'); END"#)
+        }
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: repository, readerSettingsSaveGate: gate)
+        let model = GlobalReaderSettingsModel(repository: delayed, initialSettings: .default)
+        var restoredValues: [ReaderSettings] = []
+        model.onSaveFailure = { restored, _ in
+            if let restored { restoredValues.append(restored) }
+        }
+        var next = ReaderSettings.default
+        next.fontSize = 20
+        model.change(next)
+        try await waitForReviewGate(gate)
+        next.fontSize = 24
+        model.change(next)
+        await gate.release()
+        await model.waitForPendingSaves()
+        let persisted = try await repository.fetchReaderSettings()
+        XCTAssertEqual(persisted.fontSize, 24)
+        XCTAssertEqual(model.settings.fontSize, 24)
+        XCTAssertTrue(restoredValues.isEmpty, "旧失败不能把较新的编辑回退")
+        XCTAssertNotNil(model.errorMessage)
+    }
+
+    @MainActor
+    func testHistoryDeleteFailureCannotRestoreRowsAfterClear() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        try await repository.markBookOpened(id: book.id, at: Date())
+        let secondSource = fixture.fileStore.contentURL(for: fixture.book.id).deletingLastPathComponent().appendingPathComponent("另一本.txt")
+        try "第一章\n另一本书的正文。".write(to: secondSource, atomically: true, encoding: .utf8)
+        let secondBook = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository).importBook(from: secondSource)
+        try await repository.markBookOpened(id: secondBook.id, at: Date())
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: repository, historyDeleteGate: gate, failsHistoryDelete: true)
+        let model = ReadingHistoryModel(repository: delayed)
+        await model.reload()
+        XCTAssertEqual(model.items.count, 2)
+        let item = try XCTUnwrap(model.items.first)
+        model.items.removeFirst()
+        model.delete(item)
+        try await waitForReviewGate(gate)
+        model.clear()
+        await gate.release()
+        await model.waitForPendingMutations()
+        XCTAssertTrue(model.items.isEmpty)
+        XCTAssertNotNil(model.errorMessage)
+        let history = try await repository.fetchReadingHistory(limit: 30)
+        XCTAssertTrue(history.isEmpty)
+    }
+
+    @MainActor
+    private func waitForReviewGate(_ gate: ModuleReviewGate) async throws {
+        for _ in 0..<500 {
+            let entered = await gate.entered
+            if entered { return }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTFail("测试任务未进入预期检查点")
+        throw NSError(domain: "ReviewGate", code: 1)
+    }
+
+    @MainActor
     func testTouchAreaEditorRemainsFullscreenAndRestoresPopDelegateOnExit() async throws {
         final class AppearanceTrackingViewController: UIViewController {
             var appearanceCount = 0
@@ -141,7 +380,9 @@ final class ReaderV2CoreTests: XCTestCase {
             }.count
         }
         let state = LibraryDrawerNavigationTestState()
-        let root = UIHostingController(rootView: SettingsNavigationReturnTestPage(state: state))
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let root = UIHostingController(rootView: SettingsNavigationReturnTestPage(state: state, repository: repository, fileStore: fixture.fileStore))
         root.overrideUserInterfaceStyle = .light
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 375, height: 667))
         window.rootViewController = root
@@ -160,6 +401,7 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertGreaterThan(before, 100)
         let driver = ReaderAuxiliaryReturnTestDriver()
         let originalDelegate = navigation.delegate
+        driver.previousDelegate = originalDelegate
         navigation.delegate = driver
         defer { navigation.delegate = originalDelegate }
         for cancel in [true, false] {
@@ -4168,7 +4410,7 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(ReaderSettings.maximumAutoReadSpeed, expectedMaximum)
         XCTAssertEqual(ReaderAutoReadController.normalizedSpeed(0.5), CGFloat(5))
         XCTAssertEqual(ReaderAutoReadController.normalizedSpeed(expectedMaximum + 1), CGFloat(5))
-        XCTAssertEqual(ReaderAutoReadController.normalizedSpeed(6.75), CGFloat(6.75))
+        XCTAssertEqual(ReaderAutoReadController.normalizedSpeed(6.75), CGFloat(7))
     }
 
     @MainActor
@@ -4597,6 +4839,10 @@ private struct ModuleReviewRepository: LibraryRepository {
     var settingsReadGate: ModuleReviewGate? = nil
     var settingsSaveGate: ModuleReviewGate? = nil
     var settingsReads: StartupSettingsReads? = nil
+    var progressSaveGate: ModuleReviewGate? = nil
+    var historyDeleteGate: ModuleReviewGate? = nil
+    var failsHistoryDelete = false
+    var readerSettingsSaveGate: ModuleReviewGate? = nil
 
     func fetchBooks(scope: LibraryScope, sortOrder: LibrarySettings.SortOrder) async throws -> [Book] {
         return try await base.fetchBooks(scope: scope, sortOrder: sortOrder)
@@ -4718,6 +4964,7 @@ private struct ModuleReviewRepository: LibraryRepository {
     }
 
     func saveReadingProgress(_ progress: ReadingProgress) async throws {
+        if let progressSaveGate { await progressSaveGate.wait() }
         try await base.saveReadingProgress(progress)
     }
 
@@ -4726,6 +4973,8 @@ private struct ModuleReviewRepository: LibraryRepository {
     }
 
     func deleteReadingHistory(bookID: UUID) async throws {
+        if let historyDeleteGate { await historyDeleteGate.wait() }
+        if failsHistoryDelete { throw NSError(domain: "测试足迹删除失败", code: 1) }
         try await base.deleteReadingHistory(bookID: bookID)
     }
 
@@ -4759,6 +5008,7 @@ private struct ModuleReviewRepository: LibraryRepository {
     }
 
     func saveReaderSettings(_ settings: ReaderSettings) async throws {
+        if let readerSettingsSaveGate { await readerSettingsSaveGate.wait() }
         try await base.saveReaderSettings(settings)
     }
 
@@ -4816,21 +5066,19 @@ private struct NativeLibraryReturnTestPage: View {
 
 private struct SettingsNavigationReturnTestPage: View {
     @ObservedObject var state: LibraryDrawerNavigationTestState
+    let repository: any LibraryRepository
+    let fileStore: AppFileStore
 
     var body: some View {
         NavigationView {
-            Text("书架").background {
-                NavigationLink(isActive: $state.isActive) {
-                    LibraryGroupedList {
-                        SettingsNavigationRow { Text("目标页面") } label: {
-                            Text("阅读设置字体对比测试").font(.system(size: 24))
-                        }
-                    }
-                    .navigationBarHidden(true)
-                } label: { EmptyView() }
-                .hidden().frame(width: 0, height: 0)
-            }
-            .navigationBarHidden(true)
+            Text("书架").navigationTitle("Yomink")
+                .background {
+                    NavigationLink(isActive: $state.isActive) {
+                        LibrarySettingsPage(repository: repository, fileStore: fileStore, settings: .default,
+                                            onOpenBook: { _ in }, onLibraryChanged: {}, onChange: { _ in })
+                    } label: { EmptyView() }
+                    .hidden().frame(width: 0, height: 0)
+                }
         }.navigationViewStyle(.stack)
     }
 }
@@ -4900,6 +5148,15 @@ private final class DeferredDocumentPickerPresentationController: UIViewControll
 @MainActor
 private final class ReaderAuxiliaryReturnTestDriver: NSObject, UINavigationControllerDelegate, UIViewControllerAnimatedTransitioning {
     var interaction: UIPercentDrivenInteractiveTransition?
+    weak var previousDelegate: UINavigationControllerDelegate?
+
+    func navigationController(_ navigationController: UINavigationController, willShow viewController: UIViewController, animated: Bool) {
+        previousDelegate?.navigationController?(navigationController, willShow: viewController, animated: animated)
+    }
+
+    func navigationController(_ navigationController: UINavigationController, didShow viewController: UIViewController, animated: Bool) {
+        previousDelegate?.navigationController?(navigationController, didShow: viewController, animated: animated)
+    }
 
     func navigationController(_ navigationController: UINavigationController,
                               animationControllerFor operation: UINavigationController.Operation,

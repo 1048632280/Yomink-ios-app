@@ -385,6 +385,6 @@ struct ReaderSettings: Codable, Equatable, Sendable {
               speed <= maximumAutoReadSpeed else {
             return defaultAutoReadSpeed
         }
-        return speed
+        return speed.rounded()
     }
 }

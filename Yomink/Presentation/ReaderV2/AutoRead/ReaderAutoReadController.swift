@@ -7,7 +7,8 @@ final class ReaderAutoReadController {
     private var displayLink: CADisplayLink?
     private var lastProgressSaveTimestamp: CFTimeInterval = 0
     private var pendingStartTask: Task<Void, Never>?
-    private var updatePixels: CGFloat = 0
+    private var pointsPerSecond: CGFloat = 0
+    private var lastFrameTimestamp: CFTimeInterval?
     private(set) var isReading = false
     private(set) var isPausedForBackground = false
     private(set) var isPausedForUserInteraction = false
@@ -96,17 +97,20 @@ final class ReaderAutoReadController {
         rebuildAutoReadStep()
     }
 
-    func advance() {
+    func advance(elapsedTime: TimeInterval = 1.0 / 60) {
         guard isReading,
               let scrollView,
               !isPausedForUserInteraction,
+              !isPausedForBackground,
+              elapsedTime.isFinite, elapsedTime > 0,
               !scrollView.isDragging,
               !scrollView.isTracking,
               !scrollView.isDecelerating else {
             return
         }
 
-        let distance = updatePixels
+        // 丢帧按经过时间补偿；异常长间隔最多补一小段，避免恢复时突然跳页。
+        let distance = pointsPerSecond * CGFloat(min(elapsedTime, 0.1))
         guard distance > 0,
               scrollView.contentSize.height > 0 else {
             return
@@ -181,6 +185,7 @@ final class ReaderAutoReadController {
             return
         }
         lastProgressSaveTimestamp = 0
+        lastFrameTimestamp = nil
         rebuildAutoReadStep()
         let displayLink = CADisplayLink(target: self, selector: #selector(displayLinkDidTick(_:)))
         displayLink.preferredFrameRateRange = CAFrameRateRange(
@@ -195,24 +200,28 @@ final class ReaderAutoReadController {
     private func invalidateDisplayLink() {
         displayLink?.invalidate()
         displayLink = nil
+        lastFrameTimestamp = nil
     }
 
-    @objc private func displayLinkDidTick(_: CADisplayLink) {
+    @objc private func displayLinkDidTick(_ link: CADisplayLink) {
         guard isReading else {
             invalidateDisplayLink()
             return
         }
-        advance()
+        let elapsed = lastFrameTimestamp.map { link.timestamp - $0 }
+            ?? (link.targetTimestamp - link.timestamp)
+        lastFrameTimestamp = link.timestamp
+        advance(elapsedTime: elapsed)
     }
 
     private func rebuildAutoReadStep() {
-        let grade = Int(floor(Self.normalizedSpeed(Double(speed))))
+        let grade = Int(Self.normalizedSpeed(Double(speed)))
         let onePixel = 1.0 / max(UIScreen.main.scale, 1)
         if grade <= 4 {
             let interval = 5 - grade
-            updatePixels = onePixel / CGFloat(interval + 1)
+            pointsPerSecond = 60 * onePixel / CGFloat(interval + 1)
         } else {
-            updatePixels = CGFloat(grade - 4) * onePixel
+            pointsPerSecond = 60 * CGFloat(grade - 4) * onePixel
         }
     }
 

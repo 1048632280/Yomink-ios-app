@@ -217,7 +217,7 @@
 "reader.settings.layoutPreset.relaxed" = "宽松";
 "reader.settings.layoutPreset.custom" = "自定义";
 "reader.settings.keepScreenAwake" = "屏幕常亮";
-"reader.settings.autoHideHomeIndicator" = "自动隐藏小横条";
+"reader.settings.autoHideHomeIndicator" = "底部手势防误触";
 "reader.settings.autoHideStatusBar" = "自动隐藏状态栏";
 "reader.settings.edgeSwipeBack" = "侧滑返回";
 "reader.settings.pageTurn" = "翻页方式";
@@ -369,6 +369,6 @@
 "settings.reader.reset" = "恢复默认阅读设置";
 "settings.reader.reset.message" = "仅恢复全局阅读偏好，不影响书籍、进度、书签和过滤规则。";
 "settings.reader.fontSize" = "字号：%d";
-"settings.reader.autoReadSpeed" = "自动阅读速度：%.1f";
+"settings.reader.autoReadSpeed" = "自动阅读速度：%.0f";
 "settings.reader.loading" = "正在读取阅读设置…";
 "settings.save.error" = "设置保存失败";

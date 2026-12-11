@@ -3,30 +3,31 @@ import SwiftUI
 import UIKit
 
 struct ReadingHistoryPage: View {
-    let repository: any LibraryRepository
     let onOpenBook: (Book) -> Void
+    @StateObject private var model: ReadingHistoryModel
 
-    @State private var historyItems: [ReadingHistoryItem] = []
-    @State private var errorMessage: String?
-    @State private var hasLoadedData = false
+    init(repository: any LibraryRepository, onOpenBook: @escaping (Book) -> Void) {
+        self.onOpenBook = onOpenBook
+        _model = StateObject(wrappedValue: ReadingHistoryModel(repository: repository))
+    }
 
     var body: some View {
         ZStack {
             LibraryPageStyle.background
                 .ignoresSafeArea()
 
-            if !hasLoadedData {
+            if !model.hasLoadedData {
                 EmptyView()
-            } else if historyItems.isEmpty {
+            } else if model.items.isEmpty {
                 Text("history.empty.message")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ReadingHistoryTableView(
-                    items: $historyItems,
+                    items: $model.items,
                     onOpenBook: onOpenBook,
-                    onDelete: persistDeletedHistoryItem
+                    onDelete: model.delete
                 )
                 .background(LibraryPageStyle.background)
             }
@@ -36,71 +37,92 @@ struct ReadingHistoryPage: View {
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button("history.clear") {
-                    clearHistory()
+                    model.clear()
                 }
-                .disabled(historyItems.isEmpty)
+                .disabled(model.items.isEmpty)
             }
         }
         .task {
-            await reloadHistory()
+            await model.reload()
         }
         .alert(
             "history.error.title",
             isPresented: Binding(
-                get: { errorMessage != nil },
+                get: { model.errorMessage != nil },
                 set: { isPresented in
                     if !isPresented {
-                        errorMessage = nil
+                        model.errorMessage = nil
                     }
                 }
             )
         ) {
             Button("common.ok", role: .cancel) {
-                errorMessage = nil
+                model.errorMessage = nil
             }
         } message: {
-            Text(errorMessage ?? "")
+            Text(model.errorMessage ?? "")
         }
     }
 
-    @MainActor
-    private func reloadHistory() async {
+}
+
+/// 数据操作按提交顺序执行，只让最新一轮结果更新界面，不恢复过期的本地行快照。
+@MainActor
+final class ReadingHistoryModel: ObservableObject {
+    @Published var items: [ReadingHistoryItem] = []
+    @Published var errorMessage: String?
+    @Published private(set) var hasLoadedData = false
+    private let repository: any LibraryRepository
+    private var revision = 0
+    private var mutationTask: Task<Void, Never>?
+
+    init(repository: any LibraryRepository) { self.repository = repository }
+
+    func reload() async {
+        let expectedRevision = revision
         do {
-            historyItems = try await repository.fetchReadingHistory(limit: 30)
+            let loaded = try await repository.fetchReadingHistory(limit: 30)
+            guard revision == expectedRevision else { return }
+            items = loaded
             hasLoadedData = true
         } catch {
+            guard revision == expectedRevision else { return }
             errorMessage = error.localizedDescription
         }
     }
 
-    private func clearHistory() {
-        Task {
+    func clear() { mutate(deleting: nil) }
+
+    func delete(_ item: ReadingHistoryItem) {
+        mutate(deleting: item.book.id)
+    }
+
+    private func mutate(deleting bookID: UUID?) {
+        revision += 1
+        let expectedRevision = revision
+        let previous = mutationTask
+        mutationTask = Task {
+            await previous?.value
             do {
-                try await repository.clearReadingHistory()
-                historyItems = []
+                if let bookID { try await repository.deleteReadingHistory(bookID: bookID) }
+                else { try await repository.clearReadingHistory() }
             } catch {
                 errorMessage = error.localizedDescription
             }
+            // 后续操作已经提交时，由最后一次操作刷新，避免闪回已删除或已清空的行。
+            guard revision == expectedRevision else { return }
+            await reload()
         }
     }
 
-    private func persistDeletedHistoryItem(_ item: ReadingHistoryItem, originalIndex: Int) {
-        Task {
-            do {
-                try await repository.deleteReadingHistory(bookID: item.book.id)
-            } catch {
-                historyItems.insert(item, at: min(originalIndex, historyItems.count))
-                errorMessage = error.localizedDescription
-            }
-        }
-    }
+    func waitForPendingMutations() async { await mutationTask?.value }
 }
 
 
 private struct ReadingHistoryTableView: UIViewRepresentable {
     @Binding var items: [ReadingHistoryItem]
     let onOpenBook: (Book) -> Void
-    let onDelete: (ReadingHistoryItem, Int) -> Void
+    let onDelete: (ReadingHistoryItem) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
@@ -138,12 +160,12 @@ private struct ReadingHistoryTableView: UIViewRepresentable {
         var items: Binding<[ReadingHistoryItem]>
         var displayedItems: [ReadingHistoryItem]
         var onOpenBook: (Book) -> Void
-        var onDelete: (ReadingHistoryItem, Int) -> Void
+        var onDelete: (ReadingHistoryItem) -> Void
 
         init(
             items: Binding<[ReadingHistoryItem]>,
             onOpenBook: @escaping (Book) -> Void,
-            onDelete: @escaping (ReadingHistoryItem, Int) -> Void
+            onDelete: @escaping (ReadingHistoryItem) -> Void
         ) {
             self.items = items
             self.displayedItems = items.wrappedValue
@@ -196,7 +218,7 @@ private struct ReadingHistoryTableView: UIViewRepresentable {
                 self.items.wrappedValue.remove(at: indexPath.row)
                 self.displayedItems = self.items.wrappedValue
                 tableView.deleteRows(at: [indexPath], with: .automatic)
-                self.onDelete(item, indexPath.row)
+                self.onDelete(item)
                 completion(true)
             }
             return UISwipeActionsConfiguration(actions: [action])

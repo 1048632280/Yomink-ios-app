@@ -38,7 +38,7 @@ struct LibrarySettingsPage: View {
             LibraryGroupedList {
                 Section("settings.section.library") { librarySection }
                 Section("settings.section.reading") {
-                    SettingsNavigationRow {
+                    NavigationLink {
                         GlobalReaderSettingsPage(repository: repository)
                     } label: { Text("settings.reader.title") }
                     .libraryGroupedRow()
@@ -47,7 +47,7 @@ struct LibrarySettingsPage: View {
                 }
                 Section("settings.section.storage") { storageSection }
                 Section("settings.section.about") {
-                    SettingsNavigationRow {
+                    NavigationLink {
                         SettingsAboutPage()
                     } label: {
                         Text("settings.section.about")
@@ -78,7 +78,7 @@ struct LibrarySettingsPage: View {
 
     private var librarySection: some View {
         Group {
-            SettingsNavigationRow {
+            NavigationLink {
                 SettingsSortOrderPage(selection: $settings.sortOrder)
             } label: {
                 SettingsListRow(
@@ -88,7 +88,7 @@ struct LibrarySettingsPage: View {
             }
             .libraryGroupedRow()
 
-            SettingsNavigationRow {
+            NavigationLink {
                 SettingsViewModePage(selection: $settings.viewMode)
             } label: {
                 SettingsListRow(
@@ -117,7 +117,7 @@ struct LibrarySettingsPage: View {
     }
 
     private var storageSection: some View {
-        SettingsNavigationRow {
+        NavigationLink {
             StorageManagementPage(repository: repository, fileStore: fileStore,
                                   onOpenBook: onOpenBook, onLibraryChanged: onLibraryChanged)
         } label: {
@@ -133,43 +133,6 @@ struct LibrarySettingsPage: View {
 
 }
 
-/// 标签放在导航链接之外，交互式返回临时禁用链接时不会改变整行文字颜色。
-struct SettingsNavigationRow<Destination: View, Label: View>: View {
-    @State private var isActive = false
-    private let destination: () -> Destination
-    private let label: () -> Label
-
-    init(@ViewBuilder destination: @escaping () -> Destination, @ViewBuilder label: @escaping () -> Label) {
-        self.destination = destination
-        self.label = label
-    }
-
-    var body: some View {
-        Button {
-            guard !isActive else { return }
-            isActive = true
-        } label: {
-            HStack(spacing: 12) {
-                label()
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundColor(Color(uiColor: .tertiaryLabel))
-                    .accessibilityHidden(true)
-            }
-            .foregroundColor(.primary)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .background {
-            NavigationLink(isActive: $isActive, destination: destination) { EmptyView() }
-                .hidden()
-                .frame(width: 0, height: 0)
-                .accessibilityHidden(true)
-        }
-    }
-}
-
 struct SettingsAboutPage: View {
     var body: some View {
         VStack(spacing: 18) {
@@ -181,7 +144,8 @@ struct SettingsAboutPage: View {
             Text("v" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"))
                 .font(.body.monospacedDigit())
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.top, 48)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(LibraryPageStyle.background.ignoresSafeArea())
         .navigationTitle("settings.section.about")
         .navigationBarTitleDisplayMode(.inline)
@@ -440,8 +404,17 @@ final class GlobalReaderSettingsModel: ObservableObject {
     private let repository: any LibraryRepository
     private var persisted = ReaderSettings.default
     private var saveTask: Task<Void, Never>?
+    private var changeGeneration = 0
+    var onSaveFailure: ((ReaderSettings?, String) -> Void)?
 
-    init(repository: any LibraryRepository) { self.repository = repository }
+    init(repository: any LibraryRepository, initialSettings: ReaderSettings? = nil) {
+        self.repository = repository
+        if let initialSettings {
+            settings = initialSettings.normalized
+            persisted = settings
+            isLoaded = true
+        }
+    }
 
     func load() async {
         guard !isLoaded, !isLoading else { return }
@@ -462,6 +435,8 @@ final class GlobalReaderSettingsModel: ObservableObject {
         let snapshot = value.normalized
         guard snapshot != settings else { return }
         settings = snapshot
+        changeGeneration += 1
+        let generation = changeGeneration
         let previous = saveTask
         saveTask = Task {
             await previous?.value
@@ -469,8 +444,10 @@ final class GlobalReaderSettingsModel: ObservableObject {
                 try await repository.saveReaderSettings(snapshot)
                 persisted = snapshot
             } catch {
-                if settings == snapshot { settings = persisted }
+                let restored = changeGeneration == generation ? persisted : nil
+                if let restored { settings = restored }
                 errorMessage = error.localizedDescription
+                onSaveFailure?(restored, error.localizedDescription)
             }
         }
     }
@@ -498,12 +475,12 @@ struct GlobalReaderSettingsPage: View {
         LibraryGroupedList {
             if model.isLoaded {
                 Section("settings.reader.page") {
-                    SettingsNavigationRow {
+                    NavigationLink {
                         ReaderSettingsChoicePage(title: "reader.settings.pageTurn", selection: binding(\.pageMode), titleForValue: { $0.readerV2Title })
                     } label: {
                         SettingsListRow(title: "reader.settings.pageTurn", value: LocalizedStringKey(model.settings.pageMode.readerV2Title))
                     }.libraryGroupedRow()
-                    SettingsNavigationRow {
+                    NavigationLink {
                         ReaderSettingsChoicePage(title: "reader.settings.theme", selection: binding(\.theme), titleForValue: { $0.readerV2Title })
                     } label: {
                         SettingsListRow(title: "reader.settings.theme", value: LocalizedStringKey(model.settings.theme.readerV2Title))
@@ -511,10 +488,10 @@ struct GlobalReaderSettingsPage: View {
                     Stepper(value: binding(\.fontSize), in: ReaderSettings.minimumFontSize...ReaderSettings.maximumFontSize, step: 1) {
                         Text(String(format: NSLocalizedString("settings.reader.fontSize", comment: ""), Int(model.settings.fontSize)))
                     }.libraryGroupedRow()
-                    Stepper(value: binding(\.autoReadSpeed), in: ReaderSettings.minimumAutoReadSpeed...ReaderSettings.maximumAutoReadSpeed, step: 0.5) {
+                    Stepper(value: binding(\.autoReadSpeed), in: ReaderSettings.minimumAutoReadSpeed...ReaderSettings.maximumAutoReadSpeed, step: 1) {
                         Text(String(format: NSLocalizedString("settings.reader.autoReadSpeed", comment: ""), model.settings.autoReadSpeed))
                     }.libraryGroupedRow()
-                    SettingsNavigationRow {
+                    NavigationLink {
                         GlobalReaderLayoutPage(model: model)
                     } label: {
                         SettingsListRow(title: "reader.settings.layoutPreset", value: LocalizedStringKey(model.settings.layoutPreset.readerV2Title))
@@ -535,7 +512,7 @@ struct GlobalReaderSettingsPage: View {
                     widgetToggle("reader.settings.widgets.globalProgress", \.globalProgress)
                 }
                 Section("reader.more.pageTouchAreas") {
-                    SettingsNavigationRow {
+                    NavigationLink {
                         GlobalReaderTouchAreasPage(model: model)
                     } label: {
                         Text("settings.reader.touchAreas")

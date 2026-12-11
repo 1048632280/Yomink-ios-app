@@ -156,8 +156,7 @@ final class ReaderV2AutoReadPanelView: UIView {
     }
 
     @objc private func speedChanged() {
-        let speed = Double(speedSlider.value)
-        speedSlider.accessibilityValue = "\(Int(speed.rounded()))"
+        setSpeed(Double(speedSlider.value))
     }
 
     @objc private func exitTapped() {
@@ -165,6 +164,7 @@ final class ReaderV2AutoReadPanelView: UIView {
     }
 
     @objc private func speedChangeFinished() {
+        setSpeed(Double(speedSlider.value))
         onSpeedChangeFinished?(Double(speedSlider.value))
     }
 }

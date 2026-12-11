@@ -693,9 +693,8 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         _ snippet: String,
         keyword: String
     ) -> NSAttributedString {
-        let headlineSize = UIFont.preferredFont(forTextStyle: .headline).pointSize
         let baseFont = UIFontMetrics(forTextStyle: .headline).scaledFont(
-            for: .systemFont(ofSize: headlineSize, weight: .regular)
+            for: .systemFont(ofSize: 17, weight: .regular)
         )
         let attributed = NSMutableAttributedString(
             string: snippet,

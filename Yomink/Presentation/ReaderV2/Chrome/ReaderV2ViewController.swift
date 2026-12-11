@@ -67,7 +67,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     var isAutoReading: Bool { autoReadController.isReading }
     private var shouldStartAutoReadAfterOpen = false
     private var autoReadEntryPageMode: ReaderSettings.PageMode?
-    private var didRecordOpenHistory = false
+    private var progressWriter: ReaderProgressWriter?
     private var openedAt = Date()
     private weak var configuredInteractivePopGesture: UIGestureRecognizer?
     private weak var systemInteractivePopDelegate: UIGestureRecognizerDelegate?
@@ -79,7 +79,8 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     private var loadTask: Task<Void, Never>?
     private var openTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
-    private var settingsSaveTask: Task<Void, Never>?
+    private var settingsModel: GlobalReaderSettingsModel?
+    private var pendingSettingsSaveError: String?
     private var favoriteTask: Task<Void, Never>?
     private var bookmarkTask: Task<Void, Never>?
     private let chapterPreloader = ReaderChapterPreloader()
@@ -108,7 +109,6 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         loadTask?.cancel()
         openTask?.cancel()
         saveTask?.cancel()
-        settingsSaveTask?.cancel()
         favoriteTask?.cancel()
         bookmarkTask?.cancel()
         NotificationCenter.default.removeObserver(self)
@@ -196,6 +196,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        DispatchQueue.main.async { [weak self] in self?.presentSettingsSaveErrorIfNeeded() }
         // 返回真正完成后再收回底层菜单；取消侧滑不会进入这里，菜单保持原来的展开状态。
         if closesMenuAfterAuxiliaryReturn {
             closesMenuAfterAuxiliaryReturn = false
@@ -317,7 +318,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
                 direction: .forward,
                 animated: false,
                 savesProgress: false,
-                recordsOpenHistory: false
+                savesProgressImmediately: false
             )
         }
     }
@@ -475,7 +476,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         updateSystemAppearance()
     }
 
-    private func applyReaderSettings(_ nextSettings: ReaderSettings) {
+    private func applyReaderSettings(_ nextSettings: ReaderSettings, persists: Bool = true) {
         let previousSettings = readerSettings
         let normalizedSettings = nextSettings.normalized
         guard normalizedSettings != previousSettings else {
@@ -501,7 +502,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         configureContainer(for: targetTurnPageType)
         updateSystemAppearance()
         updateMenuState()
-        saveReaderSettings(normalizedSettings)
+        if persists { settingsModel?.change(normalizedSettings) }
 
         if needsRepagination {
             reopenCurrentPageAfterSettingsChange(record: currentRecord)
@@ -511,22 +512,18 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
                 direction: .forward,
                 animated: false,
                 savesProgress: false,
-                recordsOpenHistory: false
+                savesProgressImmediately: false
             )
         }
     }
 
-    private func saveReaderSettings(_ settings: ReaderSettings) {
-        settingsSaveTask?.cancel()
-        let repository = repository
-        settingsSaveTask = Task {
-            do {
-                try await repository.saveReaderSettings(settings.normalized)
-            } catch is CancellationError {
-            } catch {
-                readerV2Logger.error("ReaderV2 save settings failed: \(error.localizedDescription, privacy: .public)")
-            }
-        }
+    private func presentSettingsSaveErrorIfNeeded() {
+        guard let message = pendingSettingsSaveError,
+              isViewVisible, viewIfLoaded?.window != nil, presentedViewController == nil,
+              navigationController?.transitionCoordinator == nil else { return }
+        pendingSettingsSaveError = nil
+        showError(NSError(domain: "ReaderSettings", code: 1, userInfo: [NSLocalizedDescriptionKey: message]),
+                  titleKey: "settings.save.error")
     }
 
     private func reopenCurrentPageAfterSettingsChange(record: ReaderRecord?) {
@@ -717,8 +714,10 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         showLoading(true)
 
         loadTask?.cancel()
+        let settingsModel = settingsModel
         loadTask = Task { [weak self] in
             do {
+                await settingsModel?.waitForPendingSaves()
                 async let chapters = repository.fetchChapters(bookID: bookID)
                 async let progress = repository.fetchReadingProgress(bookID: bookID)
                 async let settings = repository.fetchReaderSettings()
@@ -772,6 +771,14 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         self.filterRules = filterRules
         currentBookmark = nil
         readerSettings = settings.normalized
+        let model = GlobalReaderSettingsModel(repository: repository, initialSettings: readerSettings)
+        model.onSaveFailure = { [weak self] restored, message in
+            guard let self else { return }
+            if let restored { self.applyReaderSettings(restored, persists: false) }
+            self.pendingSettingsSaveError = message
+            self.presentSettingsSaveErrorIfNeeded()
+        }
+        settingsModel = model
         refreshSettingsProjection()
         paginationCache.removeAll()
         loadedScrollChapterIndexes.removeAll()
@@ -814,7 +821,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         loadedScrollChapterIndexes.removeAll()
         currentPageModel = nil
         pendingInitialRecord = nil
-        didRecordOpenHistory = false
+        progressWriter = nil
         openedAt = Date()
         lastPaginationSize = .zero
     }
@@ -921,7 +928,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
                     direction: .forward,
                     animated: animated,
                     savesProgress: true,
-                    recordsOpenHistory: true
+                    savesProgressImmediately: true
                 )
                 if closesMenuOnSuccess {
                     self.closeReaderMenuOverlays(animated: false)
@@ -1048,7 +1055,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         direction: ReaderPageTurnDirection,
         animated: Bool,
         savesProgress: Bool,
-        recordsOpenHistory: Bool
+        savesProgressImmediately: Bool
     ) throws {
         clearTextSelection()
         guard let activeContainer,
@@ -1083,8 +1090,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         if savesProgress {
             saveProgress(
                 for: pageModel,
-                immediately: recordsOpenHistory,
-                recordsOpenHistory: recordsOpenHistory
+                immediately: savesProgressImmediately
             )
         }
     }
@@ -1438,43 +1444,42 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     private func saveProgress(
         for pageModel: ReaderPageModel,
-        immediately: Bool,
-        recordsOpenHistory: Bool
+        immediately: Bool
     ) {
         guard let progress = progressBridge?.readingProgress(from: pageModel) else {
             return
         }
         saveGeneration += 1
         let generation = saveGeneration
-        let repository = repository
-        let bookID = book.id
-        let openedAt = openedAt
-        let shouldRecordOpenHistory = recordsOpenHistory && !didRecordOpenHistory
-        if shouldRecordOpenHistory {
-            didRecordOpenHistory = true
-        }
         saveTask?.cancel()
+        if immediately {
+            persistProgress(progress)
+            return
+        }
         saveTask = Task { [weak self] in
             do {
-                if !immediately {
-                    try await Task.sleep(nanoseconds: 700_000_000)
-                }
+                try await Task.sleep(nanoseconds: 700_000_000)
                 try Task.checkCancellation()
-                guard self?.saveGeneration == generation else {
-                    return
-                }
-                try await repository.saveReadingProgress(progress)
-                if shouldRecordOpenHistory {
-                    try await repository.markBookOpened(id: bookID, at: openedAt)
-                }
+                guard let self, self.saveGeneration == generation else { return }
+                self.persistProgress(progress)
             } catch is CancellationError {
             } catch {
+                readerV2Logger.error("ReaderV2 progress debounce failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    private func persistProgress(_ progress: ReadingProgress, backgroundSave: ReaderBackgroundSaveTask? = nil) {
+        if progressWriter == nil {
+            progressWriter = ReaderProgressWriter(repository: repository, openedAt: openedAt)
+        }
+        let writing = progressWriter?.save(progress)
+        Task {
+            defer { backgroundSave?.end() }
+            do {
+                try await writing?.value
+            } catch {
                 readerV2Logger.error("ReaderV2 save progress failed: \(error.localizedDescription, privacy: .public)")
-                if shouldRecordOpenHistory {
-                    await MainActor.run {
-                        self?.didRecordOpenHistory = false
-                    }
-                }
             }
         }
     }
@@ -1487,16 +1492,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         }
         saveGeneration += 1
         saveTask?.cancel()
-        let repository = repository
-        let backgroundSave = protectingBackgroundSave ? ReaderBackgroundSaveTask() : nil
-        Task {
-            defer { backgroundSave?.end() }
-            do {
-                try await repository.saveReadingProgress(progress)
-            } catch {
-                readerV2Logger.error("ReaderV2 immediate save failed: \(error.localizedDescription, privacy: .public)")
-            }
-        }
+        persistProgress(progress, backgroundSave: protectingBackgroundSave ? ReaderBackgroundSaveTask() : nil)
     }
 
     private func showLoading(_ visible: Bool) {
@@ -1507,13 +1503,13 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         }
     }
 
-    private func showError(_ error: Error) {
+    private func showError(_ error: Error, titleKey: String = "reader.error.title") {
         guard presentedViewController == nil else {
             readerV2Logger.error("ReaderV2 error while another controller is presented: \(error.localizedDescription, privacy: .public)")
             return
         }
         let alert = UIAlertController(
-            title: NSLocalizedString("reader.error.title", comment: ""),
+            title: NSLocalizedString(titleKey, comment: ""),
             message: error.localizedDescription,
             preferredStyle: .alert
         )
@@ -2273,7 +2269,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
                     direction: .forward,
                     animated: false,
                     savesProgress: true,
-                    recordsOpenHistory: true
+                    savesProgressImmediately: true
                 )
                 self.startAutoReadingIfPossible(
                     showsPanel: false,
@@ -2495,7 +2491,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     private func autoReadSpeedChangeFinished(_ speed: Double) {
         autoReadSpeedChanged(speed)
-        saveReaderSettings(readerSettings)
+        settingsModel?.change(readerSettings)
     }
 
     private func autoReadDidScroll() {
@@ -2765,7 +2761,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
                     direction: direction,
                     animated: animated,
                     savesProgress: true,
-                    recordsOpenHistory: false
+                    savesProgressImmediately: false
                 )
                 self.closeReaderMenuOverlays(animated: true)
             } catch is CancellationError {
@@ -2801,8 +2797,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         }
         saveProgress(
             for: pageModel,
-            immediately: false,
-            recordsOpenHistory: false
+            immediately: false
         )
     }
 }

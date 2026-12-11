@@ -122,3 +122,34 @@ struct ReaderProgressBridge: Sendable {
         return min(max(Int((Double(byteLength) * clamped).rounded(.down)), 0), max(byteLength - 1, 0))
     }
 }
+
+
+/// 已交付的进度顺序写入；页面退出不取消，首次打开登记仅在成功后确认。
+@MainActor
+final class ReaderProgressWriter {
+    private let repository: any LibraryRepository
+    private let openedAt: Date
+    private var didRecordOpenHistory = false
+    private var pending: Task<Void, Error>?
+
+    init(repository: any LibraryRepository, openedAt: Date) {
+        self.repository = repository
+        self.openedAt = openedAt
+    }
+
+    @discardableResult
+    func save(_ progress: ReadingProgress) -> Task<Void, Error> {
+        let previous = pending
+        let writing = Task {
+            // 前一次失败不阻止下一次写入，也保留补记打开历史的机会。
+            _ = try? await previous?.value
+            try await repository.saveReadingProgress(progress)
+            if !didRecordOpenHistory {
+                try await repository.markBookOpened(id: progress.bookID, at: openedAt)
+                didRecordOpenHistory = true
+            }
+        }
+        pending = writing
+        return writing
+    }
+}
