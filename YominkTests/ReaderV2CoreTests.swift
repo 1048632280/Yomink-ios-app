@@ -1270,7 +1270,7 @@ final class ReaderV2CoreTests: XCTestCase {
             }
             return nil
         }
-        let navigationItem = navigation.topViewController?.navigationItem
+        let navigationItem = navigation.navigationBar.topItem ?? navigation.topViewController?.navigationItem
         var items = navigationItem?.rightBarButtonItems ?? []
         if #available(iOS 16.0, *) {
             // 新系统 SwiftUI 工具栏使用分组导航项，旧 rightBarButtonItems 可以为空。
@@ -1324,7 +1324,7 @@ final class ReaderV2CoreTests: XCTestCase {
             describe(window)
             if let root = window.rootViewController, let navigation = importNavigation(in: root) {
                 print("导航等待超时 stack=\(navigation.viewControllers.count) top=\(String(describing: navigation.topViewController))")
-                let item = navigation.topViewController?.navigationItem
+                let item = navigation.navigationBar.topItem ?? navigation.topViewController?.navigationItem
                 var buttons = item?.rightBarButtonItems ?? []
                 if #available(iOS 16.0, *) {
                     buttons += (item?.trailingItemGroups ?? []).flatMap(\.barButtonItems)
