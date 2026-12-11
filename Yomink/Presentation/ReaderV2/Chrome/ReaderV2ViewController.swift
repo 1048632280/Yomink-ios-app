@@ -1889,6 +1889,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
         transitionCoordinator.animate(alongsideTransition: nil) { [weak self] context in
             let shouldHideNavigationBar = !context.isCancelled
+                || context.viewController(forKey: .from) is ReaderPageTouchAreasViewController
             Task { @MainActor in
                 guard let self else {
                     return
@@ -1913,7 +1914,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
         guard let navigationController else {
             let presentedNavigationController = UINavigationController(rootViewController: viewController)
-            presentedNavigationController.setNavigationBarHidden(false, animated: false)
+            presentedNavigationController.setNavigationBarHidden(viewController is ReaderPageTouchAreasViewController, animated: false)
             present(presentedNavigationController, animated: true)
             return
         }

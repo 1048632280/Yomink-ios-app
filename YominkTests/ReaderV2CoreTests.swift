@@ -7,6 +7,29 @@ import UniformTypeIdentifiers
 
 final class ReaderV2CoreTests: XCTestCase {
     @MainActor
+    func testTouchAreaEditorRemainsFullscreenAndRestoresPopDelegateOnExit() async throws {
+        let root = UIViewController()
+        let navigation = UINavigationController(rootViewController: root)
+        let systemDelegate = navigation.interactivePopGestureRecognizer?.delegate
+        var saves = 0
+        let editor = ReaderPageTouchAreasViewController(settings: .default) { _ in saves += 1 }
+        let window = makeTestWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        navigation.pushViewController(editor, animated: false)
+        editor.view.layoutIfNeeded()
+        XCTAssertTrue(navigation.isNavigationBarHidden)
+        XCTAssertTrue(editor.prefersStatusBarHidden)
+        XCTAssertNil(editor.navigationItem.leftBarButtonItem)
+        XCTAssertEqual(editor.view.subviews.first?.frame, editor.view.bounds)
+        XCTAssertTrue(navigation.interactivePopGestureRecognizer?.delegate === editor)
+        navigation.popViewController(animated: false)
+        XCTAssertTrue(navigation.interactivePopGestureRecognizer?.delegate === systemDelegate)
+        XCTAssertEqual(saves, 1)
+    }
+
+    @MainActor
     func testIndependentLibraryPagesUseSystemBackAndKeepSystemGestureDelegate() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())

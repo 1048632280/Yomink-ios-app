@@ -603,9 +603,8 @@ struct GlobalReaderTouchAreasPage: View {
             next.touchAreaMap = edited.touchAreaMap
             model.change(next)
         }, onClose: { dismiss() })
-        .navigationTitle("reader.more.pageTouchAreas")
-        .navigationBarTitleDisplayMode(.inline)
-        .navigationBarHidden(false)
+        .ignoresSafeArea()
+        .navigationBarHidden(true)
     }
 }
 

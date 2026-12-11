@@ -2,12 +2,13 @@ import SwiftUI
 import UIKit
 
 @MainActor
-final class ReaderPageTouchAreasViewController: UIViewController {
+final class ReaderPageTouchAreasViewController: UIViewController, UIGestureRecognizerDelegate {
     private var settings: ReaderSettings
     private let onSave: (ReaderSettings) -> Void
     private let onClose: (() -> Void)?
     private var buttons: [UIButton] = []
     private var didSaveSettings = false
+    private weak var previousPopDelegate: UIGestureRecognizerDelegate?
 
     init(
         settings: ReaderSettings,
@@ -18,8 +19,6 @@ final class ReaderPageTouchAreasViewController: UIViewController {
         self.onSave = onSave
         self.onClose = onClose
         super.init(nibName: nil, bundle: nil)
-        title = NSLocalizedString("reader.more.pageTouchAreas", comment: "")
-        navigationItem.largeTitleDisplayMode = .never
     }
 
     @available(*, unavailable)
@@ -30,23 +29,31 @@ final class ReaderPageTouchAreasViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        if navigationController?.viewControllers.first === self {
-            navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(saveAndExit))
-        }
+        edgesForExtendedLayout = [.top, .bottom]
+        extendedLayoutIncludesOpaqueBars = true
         configureGrid()
     }
 
     override var prefersStatusBarHidden: Bool {
-        false
+        true
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        navigationController?.setNavigationBarHidden(false, animated: animated)
+        navigationController?.setNavigationBarHidden(true, animated: animated)
+        // 九宫格是全屏触区例外，隐藏导航栏后仍允许使用系统边缘返回手势。
+        if let gesture = navigationController?.interactivePopGestureRecognizer {
+            if gesture.delegate !== self { previousPopDelegate = gesture.delegate }
+            gesture.delegate = self
+            gesture.isEnabled = true
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        if let gesture = navigationController?.interactivePopGestureRecognizer, gesture.delegate === self {
+            gesture.delegate = previousPopDelegate
+        }
         // SwiftUI 桥接由宿主实际拆卸时保存，子控制器离场不代表宿主页已经退出。
         guard onClose == nil else { return }
         guard isMovingFromParent || navigationController?.isBeingDismissed == true else {
@@ -65,6 +72,11 @@ final class ReaderPageTouchAreasViewController: UIViewController {
         }
 
         saveSettingsIfNeeded()
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let navigationController else { return false }
+        return navigationController.viewControllers.count > 1 && navigationController.transitionCoordinator == nil
     }
 
     private func configureGrid() {
@@ -96,8 +108,8 @@ final class ReaderPageTouchAreasViewController: UIViewController {
         NSLayoutConstraint.activate([
             gridStack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             gridStack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            gridStack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            gridStack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor)
+            gridStack.topAnchor.constraint(equalTo: view.topAnchor),
+            gridStack.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
     }
 
@@ -190,7 +202,7 @@ final class ReaderPageTouchAreasViewController: UIViewController {
         present(alert, animated: true)
     }
 
-    @objc private func saveAndExit() {
+    private func saveAndExit() {
         saveSettingsIfNeeded()
         if let onClose { onClose() }
         else { readerPopOrDismiss(animated: true) }
