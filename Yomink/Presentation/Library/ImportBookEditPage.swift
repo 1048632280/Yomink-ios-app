@@ -124,6 +124,7 @@ struct ImportBookEditPage: View {
                     startImport()
                 }
                 .disabled(isImporting)
+                .accessibilityIdentifier("import.confirm")
             }
         }
         .alert(item: $duplicateBook) { book in

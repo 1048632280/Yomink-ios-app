@@ -983,7 +983,7 @@ final class ReaderV2CoreTests: XCTestCase {
         try await waitForImportUI {
             guard let navigation = self.importNavigation(in: root), navigation.viewControllers.count == 2,
                   navigation.transitionCoordinator == nil, let top = navigation.topViewController else { return false }
-            return top.navigationItem.rightBarButtonItems?.contains { $0.title == NSLocalizedString("import.action", comment: "") } == true
+            return self.importAction(in: navigation) != nil && top.viewIfLoaded?.window != nil
         }
         let navigation = try XCTUnwrap(importNavigation(in: root))
         let shared = try XCTUnwrap(navigation.topViewController)
@@ -1005,13 +1005,20 @@ final class ReaderV2CoreTests: XCTestCase {
         try await waitForImportUI { self.importNavigation(in: internalRoot)?.view.window != nil }
         state.isActive = true
         try await waitForImportUI {
-            self.importNavigation(in: internalRoot)?.viewControllers.count == 2
-                && self.importNavigation(in: internalRoot)?.transitionCoordinator == nil
+            guard let navigation = self.importNavigation(in: internalRoot),
+                  navigation.viewControllers.count == 2, navigation.transitionCoordinator == nil else { return false }
+            return self.importAction(in: navigation) != nil
         }
         let internalNavigation = try XCTUnwrap(importNavigation(in: internalRoot))
         let internalPage = try XCTUnwrap(internalNavigation.topViewController)
         XCTAssertEqual(internalPage.navigationItem.title, sharedTitle)
-        XCTAssertEqual(internalPage.navigationItem.rightBarButtonItems?.map(\.title), shared.navigationItem.rightBarButtonItems?.map(\.title))
+        let sharedAction = try XCTUnwrap(importAction(in: navigation))
+        let internalAction = try XCTUnwrap(importAction(in: internalNavigation))
+        let importTitle = NSLocalizedString("import.action", comment: "")
+        XCTAssertEqual(sharedAction.accessibilityLabel, importTitle)
+        XCTAssertEqual(internalAction.accessibilityLabel, importTitle)
+        XCTAssertFalse(sharedAction.accessibilityTraits.contains(.notEnabled))
+        XCTAssertFalse(internalAction.accessibilityTraits.contains(.notEnabled))
         XCTAssertTrue(internalPage.navigationItem.leftBarButtonItems?.isEmpty != false)
         environment.localTextImport = nil
     }
@@ -1033,8 +1040,7 @@ final class ReaderV2CoreTests: XCTestCase {
         try await waitForImportUI {
             guard let navigation = self.importNavigation(in: root), navigation.viewControllers.count == 2,
                   navigation.transitionCoordinator == nil else { return false }
-            return navigation.topViewController?.navigationItem.rightBarButtonItems?
-                .contains { $0.title == NSLocalizedString("import.action", comment: "") } == true
+            return self.importAction(in: navigation) != nil
         }
         let navigation = try XCTUnwrap(importNavigation(in: root))
         let page = try XCTUnwrap(navigation.topViewController)
@@ -1042,6 +1048,9 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertFalse(page.navigationItem.hidesBackButton)
         XCTAssertTrue(page.navigationItem.leftBarButtonItems?.isEmpty != false, "外部导入不能额外增加取消按钮")
         XCTAssertNotNil(navigation.navigationBar.backItem)
+        let action = try XCTUnwrap(importAction(in: navigation))
+        XCTAssertEqual(action.accessibilityLabel, NSLocalizedString("import.action", comment: ""))
+        XCTAssertFalse(action.accessibilityTraits.contains(.notEnabled))
         delegate.closeLocalTextImport()
         try await waitForImportUI { navigation.viewControllers.count == 1 && navigation.transitionCoordinator == nil }
     }
@@ -1212,6 +1221,40 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    private func importAction(in navigation: UINavigationController) -> NSObject? {
+        // SwiftUI 工具栏可能使用 customView，不能用 UIBarButtonItem.title 判断按钮是否存在。
+        var visited = Set<ObjectIdentifier>()
+        func find(_ object: NSObject) -> NSObject? {
+            guard visited.insert(ObjectIdentifier(object)).inserted else { return nil }
+            if let identified = object as? UIAccessibilityIdentification,
+               identified.accessibilityIdentifier == "import.confirm" {
+                return object
+            }
+            var children: [NSObject] = []
+            if let view = object as? UIView { children.append(contentsOf: view.subviews) }
+            if let item = object as? UIBarButtonItem, let custom = item.customView { children.append(custom) }
+            if let elements = object.accessibilityElements {
+                children.append(contentsOf: elements.compactMap { $0 as? NSObject })
+            } else {
+                let count = object.accessibilityElementCount()
+                if count > 0, count < 1_000 {
+                    children.append(contentsOf: (0..<count).compactMap {
+                        object.accessibilityElement(at: $0) as? NSObject
+                    })
+                }
+            }
+            for child in children {
+                if let found = find(child) { return found }
+            }
+            return nil
+        }
+        for item in navigation.topViewController?.navigationItem.rightBarButtonItems ?? [] {
+            if let found = find(item) { return found }
+        }
+        return find(navigation.navigationBar)
+    }
+
+    @MainActor
     private func makeLocalImportDelegate() throws -> (AppDelegate, URL) {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
@@ -1235,12 +1278,16 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    private func waitForImportUI(_ condition: () -> Bool) async throws {
+    private func waitForImportUI(
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ condition: () -> Bool
+    ) async throws {
         for _ in 0..<500 {
             if condition() { return }
             try await Task.sleep(nanoseconds: 10_000_000)
         }
-        XCTFail("导入界面未在预期时间内完成转场")
+        XCTFail("界面未在预期时间内达到等待条件", file: file, line: line)
         throw NSError(domain: "ImportUITest", code: 1)
     }
 
