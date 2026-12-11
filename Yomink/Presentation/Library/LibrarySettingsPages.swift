@@ -42,11 +42,9 @@ struct LibrarySettingsPage: View {
                         GlobalReaderSettingsPage(repository: repository)
                     } label: {
                         Text("settings.reader.title")
-                            .background(SettingsNavigationStateProbe(name: "reading-link"))
                     }
                     .libraryGroupedRow()
                     Toggle("settings.resumeReading", isOn: $settings.resumesLastBookOnLaunch)
-                        .background(SettingsNavigationStateProbe(name: "startup-toggle"))
                         .libraryGroupedRow()
                 }
                 Section("settings.section.storage") { storageSection }
@@ -55,7 +53,6 @@ struct LibrarySettingsPage: View {
                         SettingsAboutPage()
                     } label: {
                         Text("settings.section.about")
-                            .background(SettingsNavigationStateProbe(name: "about-link"))
                     }
                     .libraryGroupedRow()
                 }
@@ -64,7 +61,6 @@ struct LibrarySettingsPage: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("settings.title")
-        .background(SettingsNavigationControllerProbe().frame(width: 0, height: 0))
         .task {
             do {
                 async let books = repository.fetchBooks(scope: .all, sortOrder: .lastReadAt)
@@ -91,7 +87,6 @@ struct LibrarySettingsPage: View {
                     title: "settings.sortOrder",
                     value: settings.sortOrder.localizedTitle
                 )
-                .background(SettingsNavigationStateProbe(name: "sort-link"))
             }
             .libraryGroupedRow()
 
@@ -102,7 +97,6 @@ struct LibrarySettingsPage: View {
                     title: "settings.viewMode",
                     value: settings.viewMode.localizedTitle
                 )
-                .background(SettingsNavigationStateProbe(name: "view-mode-link"))
             }
             .libraryGroupedRow()
 
@@ -120,7 +114,6 @@ struct LibrarySettingsPage: View {
                 .frame(width: 156)
                 .accessibilityIdentifier("settings.appearance")
             }
-            .background(SettingsNavigationStateProbe(name: "appearance-picker"))
             .libraryGroupedRow()
         }
     }
@@ -137,7 +130,6 @@ struct LibrarySettingsPage: View {
                     .foregroundColor(.secondary)
             }
         }
-        .background(SettingsNavigationStateProbe(name: "storage-link"))
         .libraryGroupedRow()
     }
 
@@ -178,8 +170,6 @@ struct SettingsNavigationRow<Destination: View, Label: View>: View {
 }
 
 struct SettingsAboutPage: View {
-    @State private var showsNavigationDiagnostics = false
-
     var body: some View {
         VStack(spacing: 18) {
             Image("AboutAppIcon")
@@ -189,10 +179,6 @@ struct SettingsAboutPage: View {
                 .accessibilityLabel(Text("app.title"))
             Text("v" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"))
                 .font(.body.monospacedDigit())
-                .onLongPressGesture { showsNavigationDiagnostics = true }
-        }
-        .sheet(isPresented: $showsNavigationDiagnostics) {
-            ActivityPresenter(activityItems: [SettingsNavigationDiagnostics.report()])
         }
         .padding(.top, 48)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -703,94 +689,5 @@ struct GlobalReaderLayoutPage: View {
         next.layoutPreset = .custom
         next.customLayoutValues = values
         model.change(next)
-    }
-}
-
-
-/// 临时定位旧系统导航行灰显，只记录状态，不覆盖系统的启用、透明度或着色行为。
-@MainActor
-enum SettingsNavigationDiagnostics {
-    private static var events: [String] = []
-
-    static func record(_ message: String) {
-        let timestamp = String(format: "%.3f", ProcessInfo.processInfo.systemUptime)
-        events.append("\(timestamp) \(message)")
-        if events.count > 180 { events.removeFirst(events.count - 180) }
-    }
-
-    static func capture(_ stage: String, controller: UIViewController) {
-        let navigation = controller.navigationController
-        record("\(stage) stack=\(navigation?.viewControllers.count ?? 0) top=\(navigation?.topViewController === controller) interactive=\(controller.transitionCoordinator?.isInteractive == true)")
-        guard let view = controller.viewIfLoaded else { return }
-        var states: [String] = []
-        func visit(_ view: UIView, depth: Int, inheritedAlpha: CGFloat) {
-            guard depth < 18, states.count < 100, !view.isHidden else { return }
-            let alpha = inheritedAlpha * view.alpha
-            let control = view as? UIControl
-            let name = String(describing: type(of: view))
-            if depth == 0 || control != nil || view is UITableViewCell || view.alpha < 0.99 || view.tintAdjustmentMode == .dimmed {
-                states.append("\(name):alpha=\(String(format: "%.3f", Double(alpha))),tint=\(view.tintAdjustmentMode.rawValue),enabled=\(control.map { String($0.isEnabled) } ?? "n/a"),interaction=\(view.isUserInteractionEnabled)")
-            }
-            for child in view.subviews { visit(child, depth: depth + 1, inheritedAlpha: alpha) }
-        }
-        visit(view, depth: 0, inheritedAlpha: 1)
-        record(states.joined(separator: " | "))
-    }
-
-    static func report() -> String {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
-        return "设置导航诊断\niOS \(UIDevice.current.systemVersion) / v\(version)(\(build))\n" + events.joined(separator: "\n")
-    }
-}
-
-private struct SettingsNavigationStateProbe: View {
-    @Environment(\.isEnabled) private var isEnabled
-    let name: String
-
-    var body: some View {
-        Color.clear
-            .onAppear { SettingsNavigationDiagnostics.record("\(name) appear isEnabled=\(isEnabled)") }
-            .onChange(of: isEnabled) { SettingsNavigationDiagnostics.record("\(name) isEnabled=\($0)") }
-            .onDisappear { SettingsNavigationDiagnostics.record("\(name) disappear isEnabled=\(isEnabled)") }
-            .accessibilityHidden(true)
-    }
-}
-
-private struct SettingsNavigationControllerProbe: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> Controller { Controller() }
-    func updateUIViewController(_ controller: Controller, context: Context) {}
-
-    final class Controller: UIViewController {
-        override func loadView() {
-            view = UIView()
-            view.isUserInteractionEnabled = false
-        }
-
-        private var pageController: UIViewController {
-            var page: UIViewController = self
-            while let parent = page.parent, !(parent is UINavigationController) { page = parent }
-            return page
-        }
-
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            SettingsNavigationDiagnostics.capture("settings appeared", controller: pageController)
-        }
-
-        override func viewWillDisappear(_ animated: Bool) {
-            super.viewWillDisappear(animated)
-            let page = pageController
-            SettingsNavigationDiagnostics.capture("settings willDisappear", controller: page)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-                SettingsNavigationDiagnostics.capture("settings transition frame", controller: page)
-            }
-            transitionCoordinator?.notifyWhenInteractionChanges { context in
-                SettingsNavigationDiagnostics.capture("settings interaction cancelled=\(context.isCancelled)", controller: page)
-            }
-            transitionCoordinator?.animate(alongsideTransition: nil) { context in
-                SettingsNavigationDiagnostics.capture("settings completed cancelled=\(context.isCancelled)", controller: page)
-            }
-        }
     }
 }

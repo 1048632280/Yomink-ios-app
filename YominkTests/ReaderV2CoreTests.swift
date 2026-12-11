@@ -456,10 +456,6 @@ final class ReaderV2CoreTests: XCTestCase {
             driver.interaction?.update(0.3)
             try await Task.sleep(nanoseconds: 50_000_000)
             let during = try darkPixelCount(in: page.view)
-            let diagnostics = XCTAttachment(string: SettingsNavigationDiagnostics.report())
-            diagnostics.name = "settings_navigation_\(cancel ? "cancel" : "finish")"
-            diagnostics.lifetime = .keepAlways
-            add(diagnostics)
             let screenshot = XCTAttachment(image: UIGraphicsImageRenderer(bounds: page.view.bounds).image { context in
                 page.view.layer.render(in: context.cgContext)
             })
