@@ -355,6 +355,55 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testNativeSettingsTextRemainsReadableWhenNavigationLinkIsDisabled() async throws {
+        func darkPixelCount(in view: UIView) throws -> Int {
+            let image = UIGraphicsImageRenderer(bounds: view.bounds).image { context in
+                view.layer.render(in: context.cgContext)
+            }
+            let cgImage = try XCTUnwrap(image.cgImage)
+            let width = cgImage.width
+            let height = cgImage.height
+            var rgba = [UInt8](repeating: 0, count: width * height * 4)
+            try rgba.withUnsafeMutableBytes { bytes in
+                let context = try XCTUnwrap(CGContext(data: bytes.baseAddress, width: width, height: height,
+                                                     bitsPerComponent: 8, bytesPerRow: width * 4,
+                                                     space: CGColorSpaceCreateDeviceRGB(),
+                                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                context.draw(cgImage, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
+            }
+            return stride(from: 0, to: rgba.count, by: 4).filter {
+                rgba[$0] < 60 && rgba[$0 + 1] < 60 && rgba[$0 + 2] < 60 && rgba[$0 + 3] > 240
+            }.count
+        }
+        func render(disabled: Bool) async throws -> Int {
+            let host = UIHostingController(rootView: NavigationView {
+                LibraryGroupedList {
+                    NavigationLink {
+                        Text("目标页")
+                    } label: {
+                        SettingsListRow(title: "settings.sortOrder", value: "common.back")
+                    }
+                    .disabled(disabled)
+                }
+                .navigationBarHidden(true)
+            }.navigationViewStyle(.stack))
+            host.overrideUserInterfaceStyle = .light
+            let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 375, height: 200))
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil }
+            try await Task.sleep(nanoseconds: 200_000_000)
+            host.view.layoutIfNeeded()
+            return try darkPixelCount(in: host.view)
+        }
+        let normal = try await render(disabled: false)
+        let disabled = try await render(disabled: true)
+        XCTAssertGreaterThan(normal, 100)
+        XCTAssertEqual(Double(disabled), Double(normal), accuracy: Double(normal) * 0.08,
+                       "纯文字标签可读性保持不变，NavigationLink 本身仍处于禁用态")
+    }
+
+    @MainActor
     func testSettingsNavigationLabelKeepsContrastDuringInteractiveReturn() async throws {
         func darkPixelCount(in view: UIView) throws -> Int {
             let image = UIGraphicsImageRenderer(bounds: view.bounds).image { context in

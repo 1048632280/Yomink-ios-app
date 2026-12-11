@@ -42,6 +42,7 @@ struct LibrarySettingsPage: View {
                         GlobalReaderSettingsPage(repository: repository)
                     } label: {
                         Text("settings.reader.title")
+                            .environment(\.isEnabled, true)
                             .background(SettingsNavigationStateProbe(name: "reading-link"))
                     }
                     .libraryGroupedRow()
@@ -55,6 +56,7 @@ struct LibrarySettingsPage: View {
                         SettingsAboutPage()
                     } label: {
                         Text("settings.section.about")
+                            .environment(\.isEnabled, true)
                             .background(SettingsNavigationStateProbe(name: "about-link"))
                     }
                     .libraryGroupedRow()
@@ -132,9 +134,11 @@ struct LibrarySettingsPage: View {
         } label: {
             HStack {
                 Text("storage.title")
+                    .environment(\.isEnabled, true)
                 Spacer()
                 Text(storageBytes.map { StorageByteCountFormatter.string(from: $0) } ?? "—")
                     .foregroundColor(.secondary)
+                    .environment(\.isEnabled, true)
             }
         }
         .background(SettingsNavigationStateProbe(name: "storage-link"))
@@ -352,7 +356,8 @@ private struct SettingsOptionListPage<Content: View>: View {
 }
 
 
-private struct SettingsListRow: View {
+/// iOS 15 交互离场会禁用 NavigationLink；仅隔离纯文字的视觉环境，链接仍由系统禁用。
+struct SettingsListRow: View {
     let title: LocalizedStringKey
     let value: LocalizedStringKey
 
@@ -361,6 +366,7 @@ private struct SettingsListRow: View {
             Text(title)
                 .font(.body)
                 .foregroundColor(.primary)
+                .environment(\.isEnabled, true)
 
             Spacer(minLength: 16)
 
@@ -368,6 +374,7 @@ private struct SettingsListRow: View {
                 .font(.body)
                 .foregroundColor(.secondary)
                 .lineLimit(1)
+                .environment(\.isEnabled, true)
 
         }
         .frame(maxWidth: .infinity, alignment: .leading)

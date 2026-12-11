@@ -548,13 +548,8 @@ struct LibraryView: View {
             .frame(width: 0, height: 0)
 
             NavigationLink(
-                isActive: Binding(
-                    get: { activeRoute == .settings },
-                    set: { isActive in
-                        if isActive { activeRoute = .settings }
-                        else if activeRoute == .settings { activeRoute = nil }
-                    }
-                )
+                tag: LibraryRoute.settings,
+                selection: $activeRoute
             ) {
                 LibrarySettingsPage(
                     repository: services.libraryRepository,
