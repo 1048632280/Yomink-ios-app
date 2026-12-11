@@ -7,28 +7,10 @@ import UniformTypeIdentifiers
 
 final class ReaderV2CoreTests: XCTestCase {
     @MainActor
-    func testSettingsNavigationLabelKeepsContrastWhileLinkIsDisabled() async throws {
-        func darkPixelCount(disabled: Bool) async throws -> Int {
-            let root = UIHostingController(rootView: NavigationView {
-                List {
-                    NavigationLink { Text("目标页面") } label: {
-                        Text("阅读设置字体对比测试").font(.system(size: 24)).foregroundColor(.primary)
-                    }
-                    .buttonStyle(SettingsNavigationButtonStyle())
-                    .disabled(disabled)
-                }
-                .listStyle(.plain)
-                .navigationBarHidden(true)
-            }.navigationViewStyle(.stack))
-            root.overrideUserInterfaceStyle = .light
-            let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 375, height: 200))
-            window.rootViewController = root
-            window.makeKeyAndVisible()
-            defer { window.isHidden = true; window.rootViewController = nil }
-            root.view.layoutIfNeeded()
-            try await Task.sleep(nanoseconds: 150_000_000)
-            let image = UIGraphicsImageRenderer(bounds: root.view.bounds).image { context in
-                root.view.layer.render(in: context.cgContext)
+    func testSettingsNavigationLabelKeepsContrastDuringInteractiveReturn() async throws {
+        func darkPixelCount(in view: UIView) throws -> Int {
+            let image = UIGraphicsImageRenderer(bounds: view.bounds).image { context in
+                view.layer.render(in: context.cgContext)
             }
             let cgImage = try XCTUnwrap(image.cgImage)
             let width = cgImage.width
@@ -45,11 +27,43 @@ final class ReaderV2CoreTests: XCTestCase {
                 rgba[$0] < 60 && rgba[$0 + 1] < 60 && rgba[$0 + 2] < 60 && rgba[$0 + 3] > 240
             }.count
         }
-        let enabled = try await darkPixelCount(disabled: false)
-        let disabled = try await darkPixelCount(disabled: true)
-        XCTAssertGreaterThan(enabled, 100, "截图必须实际包含深色文字")
-        XCTAssertEqual(Double(disabled), Double(enabled), accuracy: Double(enabled) * 0.08,
-                       "系统临时禁用导航行时，标签不能变淡；不覆盖 NavigationLink 的禁用状态")
+        let state = LibraryDrawerNavigationTestState()
+        let root = UIHostingController(rootView: SettingsNavigationReturnTestPage(state: state))
+        root.overrideUserInterfaceStyle = .light
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 375, height: 667))
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        func descendants(_ controller: UIViewController) -> [UIViewController] {
+            [controller] + controller.children.flatMap { descendants($0) }
+        }
+        try await waitForImportUI { descendants(root).contains { $0 is UINavigationController } }
+        let navigation = try XCTUnwrap(descendants(root).compactMap { $0 as? UINavigationController }.first)
+        state.isActive = true
+        try await waitForImportUI { navigation.viewControllers.count == 2 && navigation.transitionCoordinator == nil }
+        let page = try XCTUnwrap(navigation.topViewController)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        let before = try darkPixelCount(in: page.view)
+        XCTAssertGreaterThan(before, 100)
+        let driver = ReaderAuxiliaryReturnTestDriver()
+        let originalDelegate = navigation.delegate
+        navigation.delegate = driver
+        defer { navigation.delegate = originalDelegate }
+        for cancel in [true, false] {
+            driver.interaction = UIPercentDrivenInteractiveTransition()
+            navigation.popViewController(animated: true)
+            try await waitForImportUI { navigation.transitionCoordinator?.isInteractive == true }
+            driver.interaction?.update(0.3)
+            try await Task.sleep(nanoseconds: 50_000_000)
+            let during = try darkPixelCount(in: page.view)
+            XCTAssertEqual(Double(during), Double(before), accuracy: Double(before) * 0.08,
+                           "交互式返回期间可见设置行不能变灰")
+            if cancel { driver.interaction?.cancel() }
+            else { driver.interaction?.finish() }
+            try await waitForImportUI { navigation.transitionCoordinator == nil }
+            XCTAssertEqual(navigation.viewControllers.count, cancel ? 2 : 1)
+            driver.interaction = nil
+        }
     }
 
     @MainActor
@@ -4617,6 +4631,27 @@ private struct StatusBarReaderTestHost: UIViewControllerRepresentable {
     let controller: UIViewController
     func makeUIViewController(context: Context) -> UIViewController { controller }
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
+}
+
+private struct SettingsNavigationReturnTestPage: View {
+    @ObservedObject var state: LibraryDrawerNavigationTestState
+
+    var body: some View {
+        NavigationView {
+            Text("书架").background {
+                NavigationLink(isActive: $state.isActive) {
+                    LibraryGroupedList {
+                        SettingsNavigationRow { Text("目标页面") } label: {
+                            Text("阅读设置字体对比测试").font(.system(size: 24))
+                        }
+                    }
+                    .navigationBarHidden(true)
+                } label: { EmptyView() }
+                .hidden().frame(width: 0, height: 0)
+            }
+            .navigationBarHidden(true)
+        }.navigationViewStyle(.stack)
+    }
 }
 
 private struct TouchAreaEditorLifetimeTestPage: View {

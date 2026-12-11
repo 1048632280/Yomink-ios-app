@@ -45,6 +45,8 @@ final class ReaderPageTouchAreasViewController: UIViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        // SwiftUI 桥接由宿主实际拆卸时保存，子控制器离场不代表宿主页已经退出。
+        guard onClose == nil else { return }
         guard isMovingFromParent || navigationController?.isBeingDismissed == true else {
             return
         }

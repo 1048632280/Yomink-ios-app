@@ -40,22 +40,20 @@ struct LibrarySettingsPage: View {
             LibraryGroupedList {
                 Section("settings.section.library") { librarySection }
                 Section("settings.section.reading") {
-                    NavigationLink {
+                    SettingsNavigationRow {
                         GlobalReaderSettingsPage(repository: repository)
                     } label: { Text("settings.reader.title") }
-                    .buttonStyle(SettingsNavigationButtonStyle())
                     .libraryGroupedRow()
                     Toggle("settings.resumeReading", isOn: $settings.resumesLastBookOnLaunch)
                         .libraryGroupedRow()
                 }
                 Section("settings.section.storage") { storageSection }
                 Section("settings.section.about") {
-                    NavigationLink {
+                    SettingsNavigationRow {
                         SettingsAboutPage()
                     } label: {
                         Text("settings.section.about")
                     }
-                    .buttonStyle(SettingsNavigationButtonStyle())
                     .libraryGroupedRow()
                 }
             }
@@ -91,7 +89,7 @@ struct LibrarySettingsPage: View {
 
     private var librarySection: some View {
         Group {
-            NavigationLink {
+            SettingsNavigationRow {
                 SettingsSortOrderPage(selection: $settings.sortOrder)
             } label: {
                 SettingsListRow(
@@ -99,10 +97,9 @@ struct LibrarySettingsPage: View {
                     value: settings.sortOrder.localizedTitle
                 )
             }
-            .buttonStyle(SettingsNavigationButtonStyle())
             .libraryGroupedRow()
 
-            NavigationLink {
+            SettingsNavigationRow {
                 SettingsViewModePage(selection: $settings.viewMode)
             } label: {
                 SettingsListRow(
@@ -110,7 +107,6 @@ struct LibrarySettingsPage: View {
                     value: settings.viewMode.localizedTitle
                 )
             }
-            .buttonStyle(SettingsNavigationButtonStyle())
             .libraryGroupedRow()
 
             HStack(spacing: 16) {
@@ -132,7 +128,7 @@ struct LibrarySettingsPage: View {
     }
 
     private var storageSection: some View {
-        NavigationLink {
+        SettingsNavigationRow {
             StorageManagementPage(repository: repository, fileStore: fileStore,
                                   onOpenBook: onOpenBook, onLibraryChanged: onLibraryChanged)
         } label: {
@@ -143,19 +139,45 @@ struct LibrarySettingsPage: View {
                     .foregroundColor(.secondary)
             }
         }
-        .buttonStyle(SettingsNavigationButtonStyle())
         .libraryGroupedRow()
     }
 
 }
 
-/// 导航转场仍由系统禁用点击，只让纯文字标签保留正常颜色。
-struct SettingsNavigationButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .environment(\.isEnabled, true)
+/// 标签放在导航链接之外，交互式返回临时禁用链接时不会改变整行文字颜色。
+struct SettingsNavigationRow<Destination: View, Label: View>: View {
+    @State private var isActive = false
+    private let destination: () -> Destination
+    private let label: () -> Label
+
+    init(@ViewBuilder destination: @escaping () -> Destination, @ViewBuilder label: @escaping () -> Label) {
+        self.destination = destination
+        self.label = label
+    }
+
+    var body: some View {
+        Button {
+            guard !isActive else { return }
+            isActive = true
+        } label: {
+            HStack(spacing: 12) {
+                label()
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(Color(uiColor: .tertiaryLabel))
+                    .accessibilityHidden(true)
+            }
             .foregroundColor(.primary)
-            .opacity(configuration.isPressed ? 0.65 : 1)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background {
+            NavigationLink(isActive: $isActive, destination: destination) { EmptyView() }
+                .hidden()
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+        }
     }
 }
 
@@ -451,27 +473,27 @@ struct GlobalReaderSettingsPage: View {
         LibraryGroupedList {
             if model.isLoaded {
                 Section("settings.reader.page") {
-                    NavigationLink {
+                    SettingsNavigationRow {
                         ReaderSettingsChoicePage(title: "reader.settings.pageTurn", selection: binding(\.pageMode), titleForValue: { $0.readerV2Title })
                     } label: {
                         SettingsListRow(title: "reader.settings.pageTurn", value: LocalizedStringKey(model.settings.pageMode.readerV2Title))
-                    }.buttonStyle(SettingsNavigationButtonStyle()).libraryGroupedRow()
-                    NavigationLink {
+                    }.libraryGroupedRow()
+                    SettingsNavigationRow {
                         ReaderSettingsChoicePage(title: "reader.settings.theme", selection: binding(\.theme), titleForValue: { $0.readerV2Title })
                     } label: {
                         SettingsListRow(title: "reader.settings.theme", value: LocalizedStringKey(model.settings.theme.readerV2Title))
-                    }.buttonStyle(SettingsNavigationButtonStyle()).libraryGroupedRow()
+                    }.libraryGroupedRow()
                     Stepper(value: binding(\.fontSize), in: ReaderSettings.minimumFontSize...ReaderSettings.maximumFontSize, step: 1) {
                         Text(String(format: NSLocalizedString("settings.reader.fontSize", comment: ""), Int(model.settings.fontSize)))
                     }.libraryGroupedRow()
                     Stepper(value: binding(\.autoReadSpeed), in: ReaderSettings.minimumAutoReadSpeed...ReaderSettings.maximumAutoReadSpeed, step: 0.5) {
                         Text(String(format: NSLocalizedString("settings.reader.autoReadSpeed", comment: ""), model.settings.autoReadSpeed))
                     }.libraryGroupedRow()
-                    NavigationLink {
+                    SettingsNavigationRow {
                         GlobalReaderLayoutPage(model: model)
                     } label: {
                         SettingsListRow(title: "reader.settings.layoutPreset", value: LocalizedStringKey(model.settings.layoutPreset.readerV2Title))
-                    }.buttonStyle(SettingsNavigationButtonStyle()).libraryGroupedRow()
+                    }.libraryGroupedRow()
                 }
                 Section("settings.reader.screen") {
                     Toggle("reader.settings.keepScreenAwake", isOn: binding(\.keepScreenAwake)).libraryGroupedRow()
@@ -487,12 +509,12 @@ struct GlobalReaderSettingsPage: View {
                     widgetToggle("reader.settings.widgets.chapterPageProgress", \.chapterPageProgress)
                     widgetToggle("reader.settings.widgets.globalProgress", \.globalProgress)
                 }
-                Section {
-                    NavigationLink {
+                Section("reader.more.pageTouchAreas") {
+                    SettingsNavigationRow {
                         GlobalReaderTouchAreasPage(model: model)
                     } label: {
                         Text("settings.reader.touchAreas")
-                    }.buttonStyle(SettingsNavigationButtonStyle()).libraryGroupedRow()
+                    }.libraryGroupedRow()
                 }
                 Section {
                     Button("settings.reader.reset", role: .destructive) { confirmsReset = true }.libraryGroupedRow()
