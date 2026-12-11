@@ -100,19 +100,22 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
             completion?()
             return
         }
+        let wasProgrammatic = isProgrammaticScroll
+        isProgrammaticScroll = true
+        defer { isProgrammaticScroll = wasProgrammatic }
         let start = sections.count
-        sections.append(contentsOf: newSections)
-        updateTableInsets()
-        tableView.performBatchUpdates {
+        UIView.performWithoutAnimation {
+            tableView.beginUpdates()
+            sections.append(contentsOf: newSections)
             tableView.insertSections(
-                IndexSet(integersIn: start..<(start + newSections.count)),
-                with: .none
+                IndexSet(integersIn: start..<(start + newSections.count)), with: .none
             )
-        } completion: { [weak self] _ in
-            self?.tableView.layoutIfNeeded()
-            self?.updateCurrentWidgetContent()
-            completion?()
+            tableView.endUpdates()
+            updateTableInsets()
+            tableView.layoutIfNeeded()
         }
+        updateCurrentWidgetContent()
+        completion?()
     }
 
     func prependSections(
@@ -124,22 +127,20 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
             return
         }
         let anchor = visualAnchor()
-        sections.insert(contentsOf: newSections, at: 0)
-        updateTableInsets()
-        tableView.performBatchUpdates {
-            tableView.insertSections(
-                IndexSet(integersIn: 0..<newSections.count),
-                with: .none
-            )
-        } completion: { [weak self] _ in
-            guard let self else {
-                return
-            }
-            self.tableView.layoutIfNeeded()
-            self.restoreVisualAnchor(anchor)
-            self.updateCurrentWidgetContent()
-            completion?()
+        let wasProgrammatic = isProgrammaticScroll
+        isProgrammaticScroll = true
+        defer { isProgrammaticScroll = wasProgrammatic }
+        UIView.performWithoutAnimation {
+            tableView.beginUpdates()
+            sections.insert(contentsOf: newSections, at: 0)
+            tableView.insertSections(IndexSet(integersIn: 0..<newSections.count), with: .none)
+            tableView.endUpdates()
+            updateTableInsets()
+            tableView.layoutIfNeeded()
+            restoreVisualAnchor(anchor)
         }
+        updateCurrentWidgetContent()
+        completion?()
     }
 
     var visibleChapterIndexes: Set<Int> {
@@ -149,18 +150,25 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
     }
 
     func retainChapters(_ chapterIndexes: Set<Int>) {
-        let retained = sections.filter { chapterIndexes.contains($0.chapterIndex) }
-        guard retained.count != sections.count else {
+        let removedIndexes = IndexSet(sections.indices.filter {
+            !chapterIndexes.contains(sections[$0].chapterIndex)
+        })
+        guard !removedIndexes.isEmpty else {
             return
         }
         let anchor = visualAnchor()
         let wasProgrammatic = isProgrammaticScroll
         isProgrammaticScroll = true
         defer { isProgrammaticScroll = wasProgrammatic }
-        sections = retained
-        tableView.reloadData()
-        tableView.layoutIfNeeded()
-        restoreVisualAnchor(anchor)
+        // 只删除离屏章节，保留可见单元格及其 CoreText 排版，避免整表重建造成卡顿。
+        UIView.performWithoutAnimation {
+            tableView.beginUpdates()
+            sections.removeAll { !chapterIndexes.contains($0.chapterIndex) }
+            tableView.deleteSections(removedIndexes, with: .none)
+            tableView.endUpdates()
+            tableView.layoutIfNeeded()
+            restoreVisualAnchor(anchor)
+        }
         updateCurrentWidgetContent()
     }
 
@@ -315,37 +323,35 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
             return visiblePageModel()
         }
 
+        guard let target = topVisibleIndexPath() else {
+            return visiblePageModel()
+        }
+        let rect = tableView.rectForRow(at: target)
         let topY = tableView.contentOffset.y + tableView.adjustedContentInset.top + 1
-        let visibleRows = (tableView.indexPathsForVisibleRows ?? []).sorted {
-            if $0.section == $1.section {
-                return $0.row < $1.row
-            }
-            return $0.section < $1.section
-        }
+        let localY = min(max(topY - rect.minY, 0), max(rect.height - 1, 0))
+        return anchoredPageModel(at: target, localY: localY) ?? visiblePageModel()
+    }
 
-        for indexPath in visibleRows {
-            let rect = tableView.rectForRow(at: indexPath)
-            guard rect.maxY >= topY else {
-                continue
+    private func topVisibleIndexPath() -> IndexPath? {
+        let topY = tableView.contentOffset.y + tableView.adjustedContentInset.top + 1
+        return tableView.indexPathForRow(at: CGPoint(x: tableView.bounds.midX, y: topY))
+            ?? (tableView.indexPathsForVisibleRows ?? []).filter {
+                tableView.rectForRow(at: $0).maxY >= topY
+            }.min {
+                $0.section == $1.section ? $0.row < $1.row : $0.section < $1.section
             }
-            let localY = min(max(topY - rect.minY, 0), max(rect.height - 1, 0))
-            if let pageModel = anchoredPageModel(at: indexPath, localY: localY) {
-                return pageModel
-            }
-        }
-
-        if let target = tableView.indexPathForRow(
-            at: CGPoint(x: tableView.bounds.midX, y: topY)
-        ),
-           let pageModel = anchoredPageModel(at: target, localY: 0) {
-            return pageModel
-        }
-
-        return visiblePageModel()
     }
 
     func notifyVisiblePageFromAutoRead() {
-        notifyVisiblePageIfNeeded(preferredPageModel: topVisiblePageModel())
+        // 页码通知只查行模型；字节级正文锚点留到保存/退出时计算。
+        guard let indexPath = topVisibleIndexPath(),
+              sections.indices.contains(indexPath.section),
+              sections[indexPath.section].pageModels.indices.contains(indexPath.row) else {
+            return
+        }
+        notifyVisiblePageIfNeeded(
+            preferredPageModel: sections[indexPath.section].pageModels[indexPath.row]
+        )
     }
 
     func maybeLoadMoreForAutoRead() {
@@ -780,6 +786,11 @@ extension ReaderScrollContainer: UITableViewDataSource, UITableViewDelegate {
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        // 自动阅读由节流后的时钟预取，避免 setContentOffset 每帧重复触发加载检查。
+        guard !isProgrammaticScroll,
+              scrollView.isDragging || scrollView.isTracking || scrollView.isDecelerating else {
+            return
+        }
         let topThreshold = -scrollView.adjustedContentInset.top - 24
         if (scrollView.isDragging || scrollView.isTracking),
            scrollView.contentOffset.y <= topThreshold {

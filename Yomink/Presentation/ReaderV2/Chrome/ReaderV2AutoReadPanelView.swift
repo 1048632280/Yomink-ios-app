@@ -10,6 +10,7 @@ final class ReaderV2AutoReadPanelView: UIView {
     private let stackView = UIStackView()
     private(set) var isPanelVisible = false
 
+    var onSpeedChange: ((Double) -> Void)?
     var onSpeedChangeFinished: ((Double) -> Void)?
     var onExit: (() -> Void)?
 
@@ -32,8 +33,8 @@ final class ReaderV2AutoReadPanelView: UIView {
 
     func setSpeed(_ speed: Double) {
         let normalized = ReaderSettings.normalizedAutoReadSpeed(speed)
-        speedSlider.value = Float(normalized)
-        speedSlider.accessibilityValue = "\(Int(normalized.rounded()))"
+        speedSlider.value = Self.sliderValue(forSpeed: normalized)
+        updateSpeedAccessibilityValue(normalized)
     }
 
     func apply(chromeTheme _: ReaderChromeTheme) {
@@ -77,10 +78,10 @@ final class ReaderV2AutoReadPanelView: UIView {
         backgroundColor = MenuStyle.barBackgroundColor
         clipsToBounds = true
 
-        speedSlider.minimumValue = Float(ReaderSettings.minimumAutoReadSpeed)
-        speedSlider.maximumValue = Float(ReaderSettings.maximumAutoReadSpeed)
+        speedSlider.minimumValue = 0
+        speedSlider.maximumValue = 1
         speedSlider.accessibilityLabel = NSLocalizedString("reader.autoRead.speed", comment: "")
-        speedSlider.addTarget(self, action: #selector(speedChanged), for: .valueChanged)
+        speedSlider.addTarget(self, action: #selector(speedChanged), for: [.touchDown, .valueChanged])
         speedSlider.addTarget(
             self,
             action: #selector(speedChangeFinished),
@@ -155,8 +156,32 @@ final class ReaderV2AutoReadPanelView: UIView {
             : CGAffineTransform(translationX: 0, y: hiddenOffset)
     }
 
+    // 对数映射给常用低速区间更多调节空间，实际保存与滚动始终使用点/秒。
+    static func speed(forSliderValue value: Float) -> Double {
+        let fraction = Double(min(max(value, 0), 1))
+        let minimum = ReaderSettings.minimumAutoReadSpeed
+        return ReaderSettings.normalizedAutoReadSpeed(
+            min(ReaderSettings.maximumAutoReadSpeed,
+                max(minimum, minimum * pow(ReaderSettings.maximumAutoReadSpeed / minimum, fraction)))
+        )
+    }
+
+    static func sliderValue(forSpeed speed: Double) -> Float {
+        let normalized = ReaderSettings.normalizedAutoReadSpeed(speed)
+        let minimum = ReaderSettings.minimumAutoReadSpeed
+        return Float(log(normalized / minimum) / log(ReaderSettings.maximumAutoReadSpeed / minimum))
+    }
+
+    private func updateSpeedAccessibilityValue(_ speed: Double) {
+        speedSlider.accessibilityValue = String(
+            format: NSLocalizedString("reader.autoRead.speedValue", comment: ""), speed
+        )
+    }
+
     @objc private func speedChanged() {
-        setSpeed(Double(speedSlider.value))
+        let speed = Self.speed(forSliderValue: speedSlider.value)
+        updateSpeedAccessibilityValue(speed)
+        onSpeedChange?(speed)
     }
 
     @objc private func exitTapped() {
@@ -164,8 +189,9 @@ final class ReaderV2AutoReadPanelView: UIView {
     }
 
     @objc private func speedChangeFinished() {
-        setSpeed(Double(speedSlider.value))
-        onSpeedChangeFinished?(Double(speedSlider.value))
+        let speed = Self.speed(forSliderValue: speedSlider.value)
+        setSpeed(speed)
+        onSpeedChangeFinished?(speed)
     }
 }
 

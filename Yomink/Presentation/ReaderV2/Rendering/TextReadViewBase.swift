@@ -58,6 +58,10 @@ class TextReadViewBase: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        // 滚动和章节局部更新也会触发布局，尺寸不变时复用已有 CoreText 排版。
+        guard frameBuildBounds != bounds || frameBuildContentRect != activeContentRect else {
+            return
+        }
         resetFrame()
         setNeedsDisplay()
     }

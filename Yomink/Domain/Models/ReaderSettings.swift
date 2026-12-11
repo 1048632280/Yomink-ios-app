@@ -267,11 +267,10 @@ struct ReaderSettings: Codable, Equatable, Sendable {
     static let storageKey = "reader.settings"
     static let minimumFontSize = 14.0
     static let maximumFontSize = 28.0
-    static let minimumAutoReadSpeed = 1.0
-    static let defaultAutoReadSpeed = 5.0
-    static var maximumAutoReadSpeed: Double {
-        UIScreen.main.scale < 3 ? 11.0 : 14.0
-    }
+    // 自动阅读直接使用点/秒，不随屏幕像素密度改变速度。
+    static let minimumAutoReadSpeed = 15.0
+    static let defaultAutoReadSpeed = 30.0
+    static let maximumAutoReadSpeed = 200.0
     static let touchAreaCount = 9
     static let defaultTouchAreaMap: [TouchAreaAction] = [
         .previousPage, .menu, .nextPage,

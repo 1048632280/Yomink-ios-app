@@ -408,6 +408,9 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     private func configureAutoReadPanel() {
         autoReadPanelView.translatesAutoresizingMaskIntoConstraints = false
+        autoReadPanelView.onSpeedChange = { [weak self] speed in
+            self?.autoReadSpeedChanged(speed)
+        }
         autoReadPanelView.onSpeedChangeFinished = { [weak self] speed in
             self?.autoReadSpeedChangeFinished(speed)
         }
@@ -2485,12 +2488,11 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         settings.autoReadSpeed = speed
         readerSettings = settings.normalized
         autoReadController.updateSpeed(readerSettings.autoReadSpeed)
-        autoReadPanelView.setSpeed(readerSettings.autoReadSpeed)
-        settingsPanelView.setSettings(readerSettings)
     }
 
     private func autoReadSpeedChangeFinished(_ speed: Double) {
         autoReadSpeedChanged(speed)
+        settingsPanelView.setSettings(readerSettings)
         settingsModel?.change(readerSettings)
     }
 
@@ -2795,10 +2797,10 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         } else {
             preloadAround(chapterIndex: pageModel.chapterIndex)
         }
-        saveProgress(
-            for: pageModel,
-            immediately: false
-        )
+        // 自动阅读由时钟保存精确正文锚点，页码通知不再重复排队写入页首进度。
+        if !autoReadController.isReading {
+            saveProgress(for: pageModel, immediately: false)
+        }
     }
 }
 

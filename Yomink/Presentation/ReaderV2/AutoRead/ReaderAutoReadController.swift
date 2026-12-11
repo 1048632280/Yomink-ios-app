@@ -5,9 +5,9 @@ import UIKit
 final class ReaderAutoReadController {
     private weak var scrollView: UIScrollView?
     private var displayLink: CADisplayLink?
-    private var lastProgressSaveTimestamp: CFTimeInterval = 0
+    private var maintenanceElapsed: TimeInterval = 0.1
+    private var progressSaveElapsed: TimeInterval = 0
     private var pendingStartTask: Task<Void, Never>?
-    private var pointsPerSecond: CGFloat = 0
     private var lastFrameTimestamp: CFTimeInterval?
     private var offsetRemainder: CGFloat = 0
     private(set) var isReading = false
@@ -38,7 +38,8 @@ final class ReaderAutoReadController {
         isReading = true
         isPausedForBackground = false
         isPausedForUserInteraction = false
-        rebuildAutoReadStep()
+        maintenanceElapsed = 0.1
+        progressSaveElapsed = 0
         scheduleDisplayLinkStart()
     }
 
@@ -99,7 +100,6 @@ final class ReaderAutoReadController {
 
     func updateSpeed(_ speed: Double) {
         self.speed = Self.normalizedSpeed(speed)
-        rebuildAutoReadStep()
     }
 
     func advance(elapsedTime: TimeInterval = 1.0 / 60) {
@@ -115,8 +115,8 @@ final class ReaderAutoReadController {
             return
         }
 
-        // 丢帧按经过时间补偿；异常长间隔最多补一小段，避免恢复时突然跳页。
-        let distance = pointsPerSecond * CGFloat(min(elapsedTime, 0.1))
+        // 正常帧按时间推进；卡顿后最多补偿一帧 30 Hz 位移，避免突然追赶跳动。
+        let distance = speed * CGFloat(min(elapsedTime, 1.0 / 30))
         guard distance > 0,
               scrollView.contentSize.height > 0 else {
             return
@@ -132,16 +132,21 @@ final class ReaderAutoReadController {
         )
         // UIScrollView 会按物理像素取整，保留未消耗的小数位移，低速时也不随帧率改变速度。
         offsetRemainder = nextOffsetY - scrollView.contentOffset.y
-        onScrollTick?()
-
-        if needsProgressSave() {
-            onProgressSaveNeeded?()
+        // 显示帧只移动内容；章节预取、页码通知降到每秒十次，精确进度每秒保存一次。
+        maintenanceElapsed += elapsedTime
+        progressSaveElapsed += elapsedTime
+        if maintenanceElapsed >= 0.1 - 0.000_001 {
+            maintenanceElapsed = 0
+            onScrollTick?()
+            guard isReading else { return }
+            let pageHeight = Self.autoReadPageHeight(for: scrollView)
+            if scrollView.contentOffset.y + pageHeight >= scrollView.contentSize.height {
+                onReachedEnd?()
+            }
         }
-
-        let pageHeight = Self.autoReadPageHeight(for: scrollView)
-        let nearBottom = nextOffsetY + pageHeight >= scrollView.contentSize.height
-        if nearBottom {
-            onReachedEnd?()
+        if isReading, progressSaveElapsed >= 1 - 0.000_001 {
+            progressSaveElapsed = 0
+            onProgressSaveNeeded?()
         }
     }
 
@@ -192,9 +197,9 @@ final class ReaderAutoReadController {
         guard displayLink == nil else {
             return
         }
-        lastProgressSaveTimestamp = 0
+        maintenanceElapsed = 0.1
+        progressSaveElapsed = 0
         lastFrameTimestamp = nil
-        rebuildAutoReadStep()
         let displayLink = CADisplayLink(target: self, selector: #selector(displayLinkDidTick(_:)))
         displayLink.preferredFrameRateRange = CAFrameRateRange(
             minimum: 30,
@@ -220,25 +225,5 @@ final class ReaderAutoReadController {
             ?? (link.targetTimestamp - link.timestamp)
         lastFrameTimestamp = link.timestamp
         advance(elapsedTime: elapsed)
-    }
-
-    private func rebuildAutoReadStep() {
-        let grade = Int(Self.normalizedSpeed(Double(speed)))
-        let onePixel = 1.0 / max(UIScreen.main.scale, 1)
-        if grade <= 4 {
-            let interval = 5 - grade
-            pointsPerSecond = 60 * onePixel / CGFloat(interval + 1)
-        } else {
-            pointsPerSecond = 60 * CGFloat(grade - 4) * onePixel
-        }
-    }
-
-    private func needsProgressSave() -> Bool {
-        let now = CACurrentMediaTime()
-        guard now - lastProgressSaveTimestamp >= 0.35 else {
-            return false
-        }
-        lastProgressSaveTimestamp = now
-        return true
     }
 }

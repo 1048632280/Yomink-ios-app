@@ -254,6 +254,7 @@
 "reader.settings.widgets.globalProgress" = "全书百分比";
 "reader.autoRead.placeholder" = "自动阅读";
 "reader.autoRead.speed" = "自动阅读速度";
+"reader.autoRead.speedValue" = "%.0f 点/秒";
 "reader.autoRead.exit" = "退出自动阅读";
 "reader.darkMode.placeholder" = "暗黑模式";
 "reader.emptyChapter" = "当前章节没有可显示的内容。";
@@ -366,6 +367,6 @@
 "settings.reader.reset" = "恢复默认阅读设置";
 "settings.reader.reset.message" = "仅恢复全局阅读偏好，不影响书籍、进度、书签和过滤规则。";
 "settings.reader.fontSize" = "字号：%d";
-"settings.reader.autoReadSpeed" = "自动阅读速度：%.0f";
+"settings.reader.autoReadSpeed" = "自动阅读速度：%.0f 点/秒";
 "settings.reader.loading" = "正在读取阅读设置…";
 "settings.save.error" = "设置保存失败";

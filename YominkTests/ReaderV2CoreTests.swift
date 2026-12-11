@@ -61,7 +61,7 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testAutoReadMovesSameDistanceAtThirtyAndSixtyFramesPerSecond() {
+    func testAutoReadUsesPointsPerSecondAtThirtySixtyAnd120FramesPerSecond() {
         func distance(frames: Int, speed: Double) -> CGFloat {
             let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
             scroll.contentSize = CGSize(width: 100, height: 10000)
@@ -71,11 +71,11 @@ final class ReaderV2CoreTests: XCTestCase {
             for _ in 0..<frames { controller.advance(elapsedTime: 1.0 / Double(frames)) }
             return scroll.contentOffset.y
         }
-        for speed in [1.0, 4, 5, 7, ReaderSettings.maximumAutoReadSpeed] {
-            XCTAssertEqual(distance(frames: 30, speed: speed), distance(frames: 60, speed: speed), accuracy: 0.001)
+        for speed in [15.0, 30, 60, ReaderSettings.maximumAutoReadSpeed] {
+            for frames in [30, 60, 120] {
+                XCTAssertEqual(distance(frames: frames, speed: speed), CGFloat(speed), accuracy: 0.001)
+            }
         }
-        XCTAssertEqual(distance(frames: 60, speed: 5), 60 / UIScreen.main.scale, accuracy: 0.001)
-        XCTAssertGreaterThan(distance(frames: 60, speed: 6), distance(frames: 60, speed: 5))
     }
 
     @MainActor
@@ -83,10 +83,10 @@ final class ReaderV2CoreTests: XCTestCase {
         let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
         scroll.contentSize = CGSize(width: 100, height: 10000)
         let controller = ReaderAutoReadController()
-        controller.start(scrollView: scroll, speed: 5)
+        controller.start(scrollView: scroll, speed: 60)
         defer { controller.stop() }
         controller.advance(elapsedTime: 10)
-        XCTAssertEqual(scroll.contentOffset.y, 6 / UIScreen.main.scale, accuracy: 0.001)
+        XCTAssertEqual(scroll.contentOffset.y, 2, accuracy: 0.001)
         let before = scroll.contentOffset.y
         controller.advance(elapsedTime: .nan)
         controller.pauseForBackground()
@@ -94,11 +94,14 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(scroll.contentOffset.y, before)
         controller.resumeAfterBackgroundIfNeeded(scrollView: scroll)
         controller.advance(elapsedTime: 1.0 / 60)
-        XCTAssertEqual(scroll.contentOffset.y - before, 1 / UIScreen.main.scale, accuracy: 0.001)
-        let panel = ReaderV2AutoReadPanelView()
-        panel.setSpeed(5.5)
-        XCTAssertEqual(panel.speedSlider.value, 6)
-        XCTAssertEqual(panel.speedSlider.accessibilityValue, "6")
+        XCTAssertEqual(scroll.contentOffset.y - before, 1, accuracy: 0.001)
+        controller.pauseForUserInteraction()
+        controller.advance(elapsedTime: 1)
+        XCTAssertEqual(scroll.contentOffset.y, before + 1, accuracy: 0.001)
+        controller.resumeAfterUserInteractionIfNeeded(scrollView: scroll)
+        controller.updateSpeed(120)
+        controller.advance(elapsedTime: 1.0 / 60)
+        XCTAssertEqual(scroll.contentOffset.y, before + 3, accuracy: 0.001)
     }
 
     @MainActor
@@ -2295,9 +2298,12 @@ final class ReaderV2CoreTests: XCTestCase {
         container.tableView.setContentOffset(CGPoint(x: 0, y: oldRect.minY + 50), animated: false)
         container.tableView.layoutIfNeeded()
         let visible = container.visibleChapterIndexes
+        let visibleCell = container.tableView.cellForRow(at: IndexPath(row: 0, section: 5))
+        XCTAssertNotNil(visibleCell)
         container.retainChapters(Set(3...7))
         let newRect = container.tableView.rectForRow(at: IndexPath(row: 0, section: 2))
         XCTAssertEqual(container.sections.map(\.chapterIndex), Array(3...7))
+        XCTAssertTrue(container.tableView.cellForRow(at: IndexPath(row: 0, section: 2)) === visibleCell)
         XCTAssertEqual(container.visibleChapterIndexes, visible)
         XCTAssertEqual(container.tableView.contentOffset.y - newRect.minY, 50, accuracy: 0.5)
     }
@@ -3021,6 +3027,28 @@ final class ReaderV2CoreTests: XCTestCase {
             effectiveRange: nil
         ) as? UIColor
         XCTAssertTrue(blue?.isEqual(UIColor.blue) ?? false)
+    }
+
+    @MainActor
+    func testTextReadViewReusesFrameUntilGeometryOrTextChanges() throws {
+        let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        view.usesBoundsAsContentRect = true
+        view.setAttributedText(NSAttributedString(string: readerV2LongText(repeating: 20)))
+        view.layoutIfNeeded()
+        let originalFrame = try XCTUnwrap(view.frameRef)
+        for _ in 0..<60 {
+            view.setNeedsLayout()
+            view.layoutIfNeeded()
+            view.ensureFrameForCurrentLayout()
+            XCTAssertTrue(view.frameRef === originalFrame)
+        }
+        view.bounds.size.width = 240
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+        let resizedFrame = try XCTUnwrap(view.frameRef)
+        XCTAssertFalse(resizedFrame === originalFrame)
+        view.setAttributedText(NSAttributedString(string: "新的正文"))
+        XCTAssertFalse(view.frameRef === resizedFrame)
     }
 
     @MainActor
@@ -3750,6 +3778,8 @@ final class ReaderV2CoreTests: XCTestCase {
         container.tableView.contentOffset.y = -container.tableView.adjustedContentInset.top + 340
         container.notifyVisiblePageFromAutoRead()
         XCTAssertEqual(completedModels.map(\.pageIndex), [1])
+        XCTAssertTrue(completedModels.last?.usesPageIndex == true)
+        XCTAssertFalse(container.topVisiblePageModel()?.usesPageIndex ?? true)
     }
 
     @MainActor
@@ -4488,7 +4518,7 @@ final class ReaderV2CoreTests: XCTestCase {
             saveCount += 1
         }
 
-        controller.start(scrollView: scrollView, speed: 5)
+        controller.start(scrollView: scrollView, speed: ReaderSettings.defaultAutoReadSpeed)
         XCTAssertTrue(controller.isReading)
         XCTAssertFalse(controller.hasDisplayLink)
 
@@ -4512,15 +4542,56 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testReaderAutoReadSpeedRangeUsesOriginalGradeConfig() {
-        let expectedMaximum = UIScreen.main.scale < 3 ? 11.0 : 14.0
+    func testReaderAutoReadSpeedRangeUsesDeviceIndependentPointsPerSecond() {
+        XCTAssertEqual(ReaderSettings.minimumAutoReadSpeed, 15)
+        XCTAssertEqual(ReaderSettings.defaultAutoReadSpeed, 30)
+        XCTAssertEqual(ReaderSettings.maximumAutoReadSpeed, 200)
+        for invalid in [Double.nan, .infinity, 5, 201] {
+            XCTAssertEqual(ReaderAutoReadController.normalizedSpeed(invalid), 30)
+        }
+        XCTAssertEqual(ReaderAutoReadController.normalizedSpeed(30.75), 31)
+        XCTAssertEqual(ReaderAutoReadController.normalizedSpeed(15), 15)
+        XCTAssertEqual(ReaderAutoReadController.normalizedSpeed(200), 200)
+    }
 
-        XCTAssertEqual(ReaderSettings.minimumAutoReadSpeed, 1)
-        XCTAssertEqual(ReaderSettings.defaultAutoReadSpeed, 5)
-        XCTAssertEqual(ReaderSettings.maximumAutoReadSpeed, expectedMaximum)
-        XCTAssertEqual(ReaderAutoReadController.normalizedSpeed(0.5), CGFloat(5))
-        XCTAssertEqual(ReaderAutoReadController.normalizedSpeed(expectedMaximum + 1), CGFloat(5))
-        XCTAssertEqual(ReaderAutoReadController.normalizedSpeed(6.75), CGFloat(7))
+    @MainActor
+    func testAutoReadThrottlesMaintenanceAndProgressWithoutThrottlingMovement() {
+        for frames in [30, 60, 120] {
+            let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+            scroll.contentSize = CGSize(width: 100, height: 10000)
+            let controller = ReaderAutoReadController()
+            var ticks = 0
+            var saves = 0
+            controller.onScrollTick = { ticks += 1 }
+            controller.onProgressSaveNeeded = { saves += 1 }
+            controller.start(scrollView: scroll, speed: 60)
+            for _ in 0..<(frames * 2) {
+                controller.advance(elapsedTime: 1.0 / Double(frames))
+            }
+            XCTAssertEqual(scroll.contentOffset.y, 120, accuracy: 0.001)
+            XCTAssertEqual(ticks, 20)
+            XCTAssertEqual(saves, 2)
+            controller.pauseForBackground()
+            XCTAssertEqual(saves, 3)
+            controller.stop()
+        }
+    }
+
+    @MainActor
+    func testAutoReadSliderRoundTripsEverySpeedAndExpandsLowSpeedRange() {
+        for speed in stride(from: 15.0, through: 200.0, by: 1.0) {
+            let value = ReaderV2AutoReadPanelView.sliderValue(forSpeed: speed)
+            XCTAssertEqual(ReaderV2AutoReadPanelView.speed(forSliderValue: value), speed)
+        }
+        XCTAssertEqual(ReaderV2AutoReadPanelView.speed(forSliderValue: 0), 15)
+        XCTAssertEqual(ReaderV2AutoReadPanelView.speed(forSliderValue: 1), 200)
+        XCTAssertLessThan(ReaderV2AutoReadPanelView.speed(forSliderValue: 0.5), 60)
+        let panel = ReaderV2AutoReadPanelView()
+        panel.setSpeed(30.75)
+        XCTAssertEqual(panel.speedSlider.value, ReaderV2AutoReadPanelView.sliderValue(forSpeed: 31))
+        XCTAssertEqual(panel.speedSlider.accessibilityValue, String(
+            format: NSLocalizedString("reader.autoRead.speedValue", comment: ""), 31.0
+        ))
     }
 
     @MainActor
@@ -4533,7 +4604,7 @@ final class ReaderV2CoreTests: XCTestCase {
             reachedEndCount += 1
         }
 
-        controller.start(scrollView: scrollView, speed: 5)
+        controller.start(scrollView: scrollView, speed: ReaderSettings.defaultAutoReadSpeed)
         controller.advance()
 
         XCTAssertEqual(reachedEndCount, 1)
@@ -4550,7 +4621,7 @@ final class ReaderV2CoreTests: XCTestCase {
             reachedEndCount += 1
         }
 
-        controller.start(scrollView: scrollView, speed: 5)
+        controller.start(scrollView: scrollView, speed: ReaderSettings.defaultAutoReadSpeed)
         controller.pauseForBackground()
         controller.resumeAfterBackgroundIfNeeded(scrollView: scrollView)
         XCTAssertTrue(controller.hasDisplayLink)
@@ -4565,8 +4636,10 @@ final class ReaderV2CoreTests: XCTestCase {
     @MainActor
     func testReaderV2AutoReadPanelEmitsSpeedAndExit() {
         let panel = ReaderV2AutoReadPanelView()
+        var liveSpeed: Double?
         var finishedSpeed: Double?
         var exitCount = 0
+        panel.onSpeedChange = { liveSpeed = $0 }
         panel.onSpeedChangeFinished = { speed in
             finishedSpeed = speed
         }
@@ -4575,17 +4648,18 @@ final class ReaderV2CoreTests: XCTestCase {
         }
 
         panel.setSpeed(ReaderSettings.maximumAutoReadSpeed + 1)
-        XCTAssertEqual(panel.speedSlider.value, Float(ReaderSettings.defaultAutoReadSpeed))
+        XCTAssertEqual(panel.speedSlider.value, ReaderV2AutoReadPanelView.sliderValue(forSpeed: ReaderSettings.defaultAutoReadSpeed))
         XCTAssertEqual(ReaderV2AutoReadPanelView.preferredContentHeight, 190)
         XCTAssertNil(panel.speedSlider.minimumValueImage)
         XCTAssertNil(panel.speedSlider.maximumValueImage)
         XCTAssertEqual(panel.exitButton.layer.cornerRadius, CGFloat(21))
 
-        panel.speedSlider.value = 6
+        panel.speedSlider.value = ReaderV2AutoReadPanelView.sliderValue(forSpeed: 45)
         panel.speedSlider.sendActions(for: .valueChanged)
+        XCTAssertEqual(liveSpeed, 45)
         XCTAssertNil(finishedSpeed)
         panel.speedSlider.sendActions(for: .touchUpInside)
-        XCTAssertEqual(finishedSpeed ?? 0, 6, accuracy: 0.01)
+        XCTAssertEqual(finishedSpeed, 45)
 
         panel.exitButton.sendActions(for: .touchUpInside)
         XCTAssertEqual(exitCount, 1)
