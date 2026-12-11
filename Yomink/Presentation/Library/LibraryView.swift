@@ -1317,6 +1317,7 @@ struct LibraryView: View {
         ]
 
         let navigationBar = UINavigationBar.appearance()
+        navigationBar.tintColor = UIColor(named: "AccentColor")
         navigationBar.prefersLargeTitles = false
         navigationBar.standardAppearance = appearance
         navigationBar.scrollEdgeAppearance = appearance

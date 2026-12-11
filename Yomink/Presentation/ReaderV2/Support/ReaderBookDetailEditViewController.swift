@@ -26,6 +26,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
         self.repository = repository
         self.onSaved = onSaved
         super.init(nibName: nil, bundle: nil)
+        navigationItem.largeTitleDisplayMode = .never
         title = NSLocalizedString("reader.bookDetail.editTitle", comment: "")
     }
 
@@ -37,7 +38,6 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemGroupedBackground
-        navigationItem.backButtonTitle = NSLocalizedString("common.back", comment: "")
         navigationItem.rightBarButtonItem = UIBarButtonItem(
             title: NSLocalizedString("common.save", comment: ""),
             style: .done,

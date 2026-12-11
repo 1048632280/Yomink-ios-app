@@ -3,8 +3,6 @@ import SwiftUI
 import UIKit
 
 struct LibrarySettingsPage: View {
-    @Environment(\.dismiss) private var dismiss
-
     let repository: any LibraryRepository
     let fileStore: AppFileStore
     let onOpenBook: (Book) -> Void
@@ -59,17 +57,8 @@ struct LibrarySettingsPage: View {
             }
 
         }
-        .navigationBarBackButtonHidden(true)
-        .background(InteractivePopGestureRestorer())
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("settings.title")
-        .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                BackTextButton {
-                    dismiss()
-                }
-            }
-        }
         .task {
             do {
                 async let books = repository.fetchBooks(scope: .all, sortOrder: .lastReadAt)
@@ -614,8 +603,9 @@ struct GlobalReaderTouchAreasPage: View {
             next.touchAreaMap = edited.touchAreaMap
             model.change(next)
         }, onClose: { dismiss() })
-        .ignoresSafeArea()
-        .navigationBarHidden(true)
+        .navigationTitle("reader.more.pageTouchAreas")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarHidden(false)
     }
 }
 

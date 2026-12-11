@@ -477,17 +477,8 @@ private struct StorageBookDetailPage: View {
                 .padding(.vertical, LibraryPageStyle.topInset)
             }
         }
-        .navigationBarBackButtonHidden(true)
-        .background(InteractivePopGestureRestorer())
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("storage.book.detail.title")
-        .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                BackTextButton {
-                    dismiss()
-                }
-            }
-        }
         .task(id: bookUsage.id) {
             await reloadTags()
         }

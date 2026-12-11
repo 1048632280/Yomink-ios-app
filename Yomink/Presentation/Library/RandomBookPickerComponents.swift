@@ -3,8 +3,6 @@ import SwiftUI
 import UIKit
 
 struct RandomPickerStatsPage: View {
-    @Environment(\.dismiss) private var dismiss
-
     let books: [Book]
     let pickerState: RandomPickerState
     let onOpenBook: (Book) -> Void
@@ -62,17 +60,8 @@ struct RandomPickerStatsPage: View {
                 }
             }
         }
-        .navigationBarBackButtonHidden(true)
-        .background(InteractivePopGestureRestorer())
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("randomPicker.stats.title")
-        .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                BackTextButton {
-                    dismiss()
-                }
-            }
-        }
     }
 
     private var podiumSection: some View {

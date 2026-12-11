@@ -3,8 +3,6 @@ import SwiftUI
 import UIKit
 
 struct LibraryTagsPage: View {
-    @Environment(\.dismiss) private var dismiss
-
     let repository: any LibraryRepository
     let sortOrder: LibrarySettings.SortOrder
     let onOpenBook: (Book) -> Void
@@ -68,17 +66,9 @@ struct LibraryTagsPage: View {
 
 
         }
-        .navigationBarBackButtonHidden(true)
-        .background(InteractivePopGestureRestorer())
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("tags.page.title")
         .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                BackTextButton {
-                    dismiss()
-                }
-            }
-
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 Button("common.new") {
                     beginCreatingTag()

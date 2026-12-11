@@ -168,8 +168,7 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
     private func configureNavigationBar() {
         if navigationController?.viewControllers.first === self {
             navigationItem.leftBarButtonItem = UIBarButtonItem(
-                title: NSLocalizedString("common.back", comment: ""),
-                style: .plain,
+                barButtonSystemItem: .close,
                 target: self,
                 action: #selector(closeButtonTapped)
             )

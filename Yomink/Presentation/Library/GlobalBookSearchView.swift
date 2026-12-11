@@ -3,8 +3,6 @@ import SwiftUI
 import UIKit
 
 struct GlobalBookSearchView: View {
-    @Environment(\.dismiss) private var dismiss
-
     private let repository: (any LibraryRepository)?
     private let sortOrder: LibrarySettings.SortOrder
     private let onOpenBook: (Book) -> Void
@@ -69,17 +67,8 @@ struct GlobalBookSearchView: View {
             resultList
         }
         .padding()
-        .navigationBarBackButtonHidden(true)
-        .background(InteractivePopGestureRestorer())
         .navigationTitle("search.title")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                BackTextButton {
-                    dismiss()
-                }
-            }
-        }
         .task {
             await reloadHistory()
         }

@@ -18,6 +18,8 @@ final class ReaderPageTouchAreasViewController: UIViewController {
         self.onSave = onSave
         self.onClose = onClose
         super.init(nibName: nil, bundle: nil)
+        title = NSLocalizedString("reader.more.pageTouchAreas", comment: "")
+        navigationItem.largeTitleDisplayMode = .never
     }
 
     @available(*, unavailable)
@@ -28,19 +30,19 @@ final class ReaderPageTouchAreasViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        edgesForExtendedLayout = [.top, .bottom]
-        extendedLayoutIncludesOpaqueBars = true
+        if navigationController?.viewControllers.first === self {
+            navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(saveAndExit))
+        }
         configureGrid()
     }
 
     override var prefersStatusBarHidden: Bool {
-        true
+        false
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        navigationController?.setNavigationBarHidden(true, animated: animated)
-        navigationController?.interactivePopGestureRecognizer?.isEnabled = true
+        navigationController?.setNavigationBarHidden(false, animated: animated)
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -94,8 +96,8 @@ final class ReaderPageTouchAreasViewController: UIViewController {
         NSLayoutConstraint.activate([
             gridStack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             gridStack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            gridStack.topAnchor.constraint(equalTo: view.topAnchor),
-            gridStack.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            gridStack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            gridStack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor)
         ])
     }
 
@@ -188,7 +190,7 @@ final class ReaderPageTouchAreasViewController: UIViewController {
         present(alert, animated: true)
     }
 
-    private func saveAndExit() {
+    @objc private func saveAndExit() {
         saveSettingsIfNeeded()
         if let onClose { onClose() }
         else { readerPopOrDismiss(animated: true) }

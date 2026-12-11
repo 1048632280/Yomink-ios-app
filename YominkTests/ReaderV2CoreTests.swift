@@ -7,6 +7,57 @@ import UniformTypeIdentifiers
 
 final class ReaderV2CoreTests: XCTestCase {
     @MainActor
+    func testIndependentLibraryPagesUseSystemBackAndKeepSystemGestureDelegate() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        let screens: [(String, AnyView)] = [
+            ("设置", AnyView(LibrarySettingsPage(repository: repository, fileStore: fixture.fileStore, settings: .default,
+                                                onOpenBook: { _ in }, onLibraryChanged: {}, onChange: { _ in }))),
+            ("阅读设置", AnyView(GlobalReaderSettingsPage(repository: repository))),
+            ("存储管理", AnyView(StorageManagementPage(repository: repository, fileStore: fixture.fileStore,
+                                                    onOpenBook: { _ in }, onLibraryChanged: {}))),
+            ("标签", AnyView(LibraryTagsPage(repository: repository, sortOrder: .lastReadAt, onOpenBook: { _ in }))),
+            ("标签选择", AnyView(BookTagPickerPage(repository: repository, selectedTagIDs: .constant([])))),
+            ("足迹", AnyView(ReadingHistoryPage(repository: repository, onOpenBook: { _ in }))),
+            ("分组", AnyView(LibraryGroupsPage(repository: repository, onGroupsChanged: { _ in }))),
+            ("随机抽取", AnyView(RandomBookPickerPage(repository: repository, onOpenBook: { _ in }))),
+            ("统计", AnyView(RandomPickerStatsPage(books: [], pickerState: .default, onOpenBook: { _ in }))),
+            ("书架视图", AnyView(SettingsViewModePage(selection: .constant(.list)))),
+            ("关于", AnyView(SettingsAboutPage())),
+            ("导入编辑", AnyView(ImportBookEditPage(preview: ImportBookPreview(sourceURL: fixture.fileStore.contentURL(for: fixture.book.id),
+                                                                             fileName: "测试.txt", title: "测试", author: nil, intro: nil),
+                                                 importService: service, repository: repository, onImported: {}, onOpenExistingBook: { _ in }, onCancel: {})))
+        ]
+        func descendants(_ controller: UIViewController) -> [UIViewController] {
+            [controller] + controller.children.flatMap { descendants($0) }
+        }
+        for (name, screen) in screens {
+            let state = LibraryDrawerNavigationTestState()
+            let root = UIHostingController(rootView: NativeLibraryReturnTestPage(state: state, screen: screen))
+            let window = makeTestWindow(frame: UIScreen.main.bounds)
+            window.rootViewController = root
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil }
+            try await waitForImportUI { descendants(root).contains { $0 is UINavigationController } }
+            let navigation = try XCTUnwrap(descendants(root).compactMap { $0 as? UINavigationController }.first)
+            let gesture = try XCTUnwrap(navigation.interactivePopGestureRecognizer)
+            let systemDelegate = gesture.delegate
+            state.isActive = true
+            try await waitForImportUI { navigation.viewControllers.count == 2 && navigation.transitionCoordinator == nil }
+            let top = try XCTUnwrap(navigation.topViewController)
+            XCTAssertFalse(top.navigationItem.hidesBackButton, name)
+            XCTAssertTrue(top.navigationItem.leftBarButtonItems?.isEmpty != false, "\(name)不能用左工具栏替换系统返回")
+            XCTAssertNotNil(navigation.navigationBar.backItem, name)
+            XCTAssertFalse(navigation.isNavigationBarHidden, name)
+            XCTAssertTrue(gesture.isEnabled, name)
+            XCTAssertTrue(gesture.delegate === systemDelegate, "\(name)不能替换系统侧滑代理")
+            navigation.popViewController(animated: true)
+            try await waitForImportUI { navigation.viewControllers.count == 1 && navigation.transitionCoordinator == nil }
+        }
+    }
+
+    @MainActor
     func testSettingsNavigationLabelKeepsContrastDuringInteractiveReturn() async throws {
         func darkPixelCount(in view: UIView) throws -> Int {
             let image = UIGraphicsImageRenderer(bounds: view.bounds).image { context in
@@ -3807,6 +3858,7 @@ final class ReaderV2CoreTests: XCTestCase {
         let reader = ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: repository,
                                             onClose: {}, onStatusBarHiddenChange: { hiddenChanges.append($0) })
         let navigation = UINavigationController(rootViewController: reader)
+        let systemPopDelegate = navigation.interactivePopGestureRecognizer?.delegate
         let originalIdleTimer = UIApplication.shared.isIdleTimerDisabled
         let driver = ReaderAuxiliaryReturnTestDriver()
         navigation.delegate = driver
@@ -3830,6 +3882,8 @@ final class ReaderV2CoreTests: XCTestCase {
             navigation.topViewController is ReaderFilterRulesViewController && navigation.transitionCoordinator == nil
         }
         let auxiliary = try XCTUnwrap(navigation.topViewController as? ReaderFilterRulesViewController)
+        XCTAssertNil(auxiliary.navigationItem.leftBarButtonItem, "推入的辅助页必须显示系统返回")
+        XCTAssertTrue(navigation.interactivePopGestureRecognizer?.delegate === systemPopDelegate, "离开正文后应交还系统侧滑代理")
         for cancel in [true, false] {
             hiddenChanges.removeAll()
             driver.interaction = UIPercentDrivenInteractiveTransition()
@@ -3847,6 +3901,7 @@ final class ReaderV2CoreTests: XCTestCase {
             driver.interaction = nil
             if cancel {
                 XCTAssertTrue(navigation.topViewController === auxiliary)
+                XCTAssertTrue(navigation.interactivePopGestureRecognizer?.delegate === systemPopDelegate)
                 XCTAssertTrue(menu.isMenuVisible)
                 XCTAssertFalse(menu.isMoreMenuVisible)
                 XCTAssertFalse(reader.prefersStatusBarHidden)
@@ -3855,6 +3910,7 @@ final class ReaderV2CoreTests: XCTestCase {
             } else {
                 try await waitForImportUI { reader.prefersStatusBarHidden && navigation.isNavigationBarHidden }
                 XCTAssertTrue(navigation.topViewController === reader)
+                XCTAssertTrue(navigation.interactivePopGestureRecognizer?.delegate === reader, "阅读正文恢复原有触区手势设置")
                 XCTAssertEqual(hiddenChanges, [true])
                 XCTAssertFalse(menu.isMenuVisible, "只有返回完成后才自动收回菜单")
                 XCTAssertFalse(menu.isMoreMenuVisible)
@@ -4631,6 +4687,21 @@ private struct StatusBarReaderTestHost: UIViewControllerRepresentable {
     let controller: UIViewController
     func makeUIViewController(context: Context) -> UIViewController { controller }
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
+}
+
+private struct NativeLibraryReturnTestPage: View {
+    @ObservedObject var state: LibraryDrawerNavigationTestState
+    let screen: AnyView
+
+    var body: some View {
+        NavigationView {
+            Text("书架").navigationTitle("书架").navigationBarTitleDisplayMode(.inline)
+                .background {
+                    NavigationLink(isActive: $state.isActive) { screen } label: { EmptyView() }
+                        .hidden().frame(width: 0, height: 0)
+                }
+        }.navigationViewStyle(.stack)
+    }
 }
 
 private struct SettingsNavigationReturnTestPage: View {

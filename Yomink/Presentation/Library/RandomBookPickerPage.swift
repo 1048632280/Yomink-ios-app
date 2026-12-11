@@ -4,8 +4,6 @@ import UIKit
 
 @MainActor
 struct RandomBookPickerPage: View {
-    @Environment(\.dismiss) private var dismiss
-
     let onOpenBook: (Book) -> Void
     @StateObject private var model: RandomBookPickerModel
     @State private var showsScopePanel = false
@@ -57,17 +55,9 @@ struct RandomBookPickerPage: View {
             LibrarySelectionSheet(isPresented: $showsScopePanel) { scopePanelContent }
                 .frame(width: 0, height: 0)
         }
-        .navigationBarBackButtonHidden(true)
-        .background(InteractivePopGestureRestorer())
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("randomPicker.title")
         .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                BackTextButton {
-                    dismiss()
-                }
-            }
-
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button("randomPicker.stats.title") {
                     showsStatsPage = true

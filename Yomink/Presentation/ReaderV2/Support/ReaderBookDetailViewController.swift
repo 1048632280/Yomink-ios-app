@@ -54,7 +54,6 @@ final class ReaderBookDetailViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemGroupedBackground
-        navigationItem.backButtonTitle = NSLocalizedString("common.back", comment: "")
         configureCloseButtonIfNeeded()
         navigationItem.rightBarButtonItem = UIBarButtonItem(
             title: NSLocalizedString("common.edit", comment: ""),
@@ -74,8 +73,7 @@ final class ReaderBookDetailViewController: UIViewController {
         }
 
         navigationItem.leftBarButtonItem = UIBarButtonItem(
-            title: NSLocalizedString("common.back", comment: ""),
-            style: .plain,
+            barButtonSystemItem: .close,
             target: self,
             action: #selector(closeButtonTapped)
         )

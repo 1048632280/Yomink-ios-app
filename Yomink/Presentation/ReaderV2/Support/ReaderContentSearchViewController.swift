@@ -103,8 +103,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         }
 
         navigationItem.leftBarButtonItem = UIBarButtonItem(
-            title: NSLocalizedString("common.back", comment: ""),
-            style: .plain,
+            barButtonSystemItem: .close,
             target: self,
             action: #selector(closeButtonTapped)
         )

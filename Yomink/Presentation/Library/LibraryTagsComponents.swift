@@ -36,8 +36,6 @@ struct LibraryTagListRow: View {
 }
 
 struct TaggedBooksPage: View {
-    @Environment(\.dismiss) private var dismiss
-
     let tag: BookTag
     let repository: any LibraryRepository
     let sortOrder: LibrarySettings.SortOrder
@@ -80,17 +78,8 @@ struct TaggedBooksPage: View {
                 .background(LibraryPageStyle.background)
             }
         }
-        .navigationBarBackButtonHidden(true)
-        .background(InteractivePopGestureRestorer())
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle(tag.name)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                BackTextButton {
-                    dismiss()
-                }
-            }
-        }
         .task {
             await reloadBooks()
         }

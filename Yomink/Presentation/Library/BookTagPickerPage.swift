@@ -16,8 +16,6 @@ enum BookTagPickerNavigationChrome: Equatable {
 }
 
 struct BookTagPickerPage: View {
-    @Environment(\.dismiss) private var dismiss
-
     let repository: any LibraryRepository
     @Binding var selectedTagIDs: Set<UUID>
     let onCatalogChanged: () -> Void
@@ -51,17 +49,9 @@ struct BookTagPickerPage: View {
         Group {
             if navigationChrome == .dedicated {
                 pageContent
-                    .navigationBarBackButtonHidden(true)
-                    .background(InteractivePopGestureRestorer())
                     .navigationBarTitleDisplayMode(.inline)
                     .navigationTitle("tags.select.title")
                     .toolbar {
-                        ToolbarItem(placement: .navigationBarLeading) {
-                            BackTextButton {
-                                dismiss()
-                            }
-                        }
-
                         ToolbarItem(placement: .navigationBarTrailing) {
                             Button("common.new") {
                                 beginCreatingTag()

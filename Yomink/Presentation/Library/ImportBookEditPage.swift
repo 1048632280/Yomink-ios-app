@@ -32,9 +32,10 @@ struct LocalTextImportPage: View {
                 }
                 .navigationTitle(String(format: NSLocalizedString("import.edit.title", comment: ""), sourceURL.lastPathComponent))
                 .navigationBarTitleDisplayMode(.inline)
-                .navigationBarBackButtonHidden(true)
                 .toolbar {
-                    ToolbarItem(placement: .navigationBarLeading) { BackTextButton(action: onClose) }
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("common.close", action: onClose)
+                    }
                 }
             }
         }
@@ -119,14 +120,12 @@ struct ImportBookEditPage: View {
                 importingOverlay
             }
         }
-        .navigationBarBackButtonHidden(true)
-        .background(InteractivePopGestureRestorer())
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle(navigationTitle)
         .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                BackTextButton {
-                    cancel()
+            if localDocument != nil {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("common.cancel") { cancel() }
                 }
             }
 
@@ -356,8 +355,6 @@ private struct ImportMetadataRow: View {
 }
 
 private struct ImportMetadataFieldEditor: View {
-    @Environment(\.dismiss) private var dismiss
-
     let title: LocalizedStringKey
     @Binding var text: String
 
@@ -368,17 +365,8 @@ private struct ImportMetadataFieldEditor: View {
             .padding(.horizontal, 8)
             .padding(.top, 20)
             .background(LibraryPageStyle.surface)
-            .navigationBarBackButtonHidden(true)
-            .background(InteractivePopGestureRestorer())
             .navigationBarTitleDisplayMode(.inline)
             .navigationTitle(title)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    BackTextButton {
-                        dismiss()
-                    }
-                }
-            }
     }
 }
 

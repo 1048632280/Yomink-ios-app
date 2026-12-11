@@ -3,8 +3,6 @@ import SwiftUI
 import UIKit
 
 struct LibraryGroupsPage: View {
-    @Environment(\.dismiss) private var dismiss
-
     let repository: any LibraryRepository
     let onGroupsChanged: (UUID?) -> Void
 
@@ -57,17 +55,9 @@ struct LibraryGroupsPage: View {
             }
 
         }
-        .navigationBarBackButtonHidden(true)
-        .background(InteractivePopGestureRestorer())
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("groups.page.title")
         .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                BackTextButton {
-                    dismiss()
-                }
-            }
-
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 Button("common.new") {
                     beginAdd()

@@ -61,8 +61,7 @@ final class ReaderFilterRulesViewController: UITableViewController {
         }
 
         navigationItem.leftBarButtonItem = UIBarButtonItem(
-            title: NSLocalizedString("common.back", comment: ""),
-            style: .plain,
+            barButtonSystemItem: .close,
             target: self,
             action: #selector(closeButtonTapped)
         )

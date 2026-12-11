@@ -3,8 +3,6 @@ import SwiftUI
 import UIKit
 
 struct ReadingHistoryPage: View {
-    @Environment(\.dismiss) private var dismiss
-
     let repository: any LibraryRepository
     let onOpenBook: (Book) -> Void
 
@@ -33,17 +31,9 @@ struct ReadingHistoryPage: View {
                 .background(LibraryPageStyle.background)
             }
         }
-        .navigationBarBackButtonHidden(true)
-        .background(InteractivePopGestureRestorer())
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("add.reading.history")
         .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                BackTextButton {
-                    dismiss()
-                }
-            }
-
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button("history.clear") {
                     clearHistory()

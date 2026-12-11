@@ -62,7 +62,6 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     private var lastPaginationSize = CGSize.zero
     private var isViewVisible = false
     private var closesMenuAfterAuxiliaryReturn = false
-    private var auxiliaryNavigationBarHidden = false
     private var isApplicationActive = UIApplication.shared.applicationState == .active
     private(set) var isPreparingAutoRead = false
     var isAutoReading: Bool { autoReadController.isReading }
@@ -71,6 +70,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     private var didRecordOpenHistory = false
     private var openedAt = Date()
     private weak var configuredInteractivePopGesture: UIGestureRecognizer?
+    private weak var systemInteractivePopDelegate: UIGestureRecognizerDelegate?
     private weak var autoReadTouchPauseGesture: UILongPressGestureRecognizer?
 
     private var loadGeneration = 0
@@ -183,7 +183,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         isViewVisible = true
         HostingControllerHomeIndicatorBridge.ensureInstalledForCurrentlyRegisteredClasses()
         refreshHomeIndicatorDeferralPreferences()
-        restoreReaderInteractivePopGesture()
+        if !isReturningFromAuxiliaryPage { restoreReaderInteractivePopGesture() }
         bindReaderGesturesToInteractivePopIfNeeded()
         if isReturningFromAuxiliaryPage {
             scheduleNavigationBarHidingAfterAuxiliaryReturn()
@@ -221,6 +221,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        restoreSystemInteractivePopGesture()
         clearTextSelection()
         isViewVisible = false
         cancelPendingAutoRead()
@@ -1817,7 +1818,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         let viewController = ReaderPageTouchAreasViewController(settings: readerSettings) { [weak self] settings in
             self?.applyReaderSettings(settings)
         }
-        pushReaderPage(viewController, prefersNavigationBarHidden: true)
+        pushReaderPage(viewController)
     }
 
     private func jumpToAndReturnToReader(_ target: ReaderContentTarget) {
@@ -1844,7 +1845,15 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         }
 
         configuredInteractivePopGesture = gesture
+        if gesture.delegate !== self { systemInteractivePopDelegate = gesture.delegate }
         gesture.delegate = self
+        gesture.isEnabled = true
+    }
+
+    private func restoreSystemInteractivePopGesture() {
+        guard let gesture = configuredInteractivePopGesture, gesture.delegate === self else { return }
+        // 阅读页隐藏导航栏时需要自行处理触区冲突；独立页面交还系统原来的手势代理。
+        gesture.delegate = systemInteractivePopDelegate
         gesture.isEnabled = true
     }
 
@@ -1879,7 +1888,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         }
 
         transitionCoordinator.animate(alongsideTransition: nil) { [weak self] context in
-            let shouldHideNavigationBar = !context.isCancelled || self?.auxiliaryNavigationBarHidden == true
+            let shouldHideNavigationBar = !context.isCancelled
             Task { @MainActor in
                 guard let self else {
                     return
@@ -1893,25 +1902,18 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         }
     }
 
-    private func pushReaderPage(
-        _ viewController: UIViewController,
-        prefersNavigationBarHidden: Bool = false
-    ) {
+    private func pushReaderPage(_ viewController: UIViewController) {
         guard navigationController?.transitionCoordinator == nil else { return }
         clearTextSelection()
         closesMenuAfterAuxiliaryReturn = true
-        auxiliaryNavigationBarHidden = prefersNavigationBarHidden
         stopAutoReading(animated: false)
         saveProgressImmediately()
-        restoreReaderInteractivePopGesture()
+        restoreSystemInteractivePopGesture()
         bindReaderGesturesToInteractivePopIfNeeded()
 
         guard let navigationController else {
             let presentedNavigationController = UINavigationController(rootViewController: viewController)
-            presentedNavigationController.setNavigationBarHidden(
-                prefersNavigationBarHidden,
-                animated: false
-            )
+            presentedNavigationController.setNavigationBarHidden(false, animated: false)
             present(presentedNavigationController, animated: true)
             return
         }

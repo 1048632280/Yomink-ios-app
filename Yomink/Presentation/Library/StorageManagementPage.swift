@@ -3,8 +3,6 @@ import SwiftUI
 import UIKit
 
 struct StorageManagementPage: View {
-    @Environment(\.dismiss) private var dismiss
-
     let repository: any LibraryRepository
     let fileStore: AppFileStore
     let onOpenBook: (Book) -> Void
@@ -40,17 +38,8 @@ struct StorageManagementPage: View {
         .overlay {
             if isExporting { ProgressView().padding().background(.regularMaterial).cornerRadius(8) }
         }
-        .navigationBarBackButtonHidden(true)
-        .background(InteractivePopGestureRestorer())
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("storage.title")
-        .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                BackTextButton {
-                    dismiss()
-                }
-            }
-        }
         .task {
             await reloadStorage()
         }
