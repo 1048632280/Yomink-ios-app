@@ -1021,8 +1021,8 @@ final class ReaderV2CoreTests: XCTestCase {
         let sharedAction = try XCTUnwrap(importAction(in: navigation))
         let internalAction = try XCTUnwrap(importAction(in: internalNavigation))
         let importTitle = NSLocalizedString("import.action", comment: "")
-        XCTAssertEqual(sharedAction.accessibilityLabel, importTitle)
-        XCTAssertEqual(internalAction.accessibilityLabel, importTitle)
+        XCTAssertEqual((sharedAction as? UIBarButtonItem)?.title ?? sharedAction.accessibilityLabel, importTitle)
+        XCTAssertEqual((internalAction as? UIBarButtonItem)?.title ?? internalAction.accessibilityLabel, importTitle)
         XCTAssertFalse(sharedAction.accessibilityTraits.contains(.notEnabled))
         XCTAssertFalse(internalAction.accessibilityTraits.contains(.notEnabled))
         XCTAssertTrue(internalPage.navigationItem.leftBarButtonItems?.isEmpty != false)
@@ -1055,7 +1055,7 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertTrue(page.navigationItem.leftBarButtonItems?.isEmpty != false, "外部导入不能额外增加取消按钮")
         XCTAssertNotNil(navigation.navigationBar.backItem)
         let action = try XCTUnwrap(importAction(in: navigation))
-        XCTAssertEqual(action.accessibilityLabel, NSLocalizedString("import.action", comment: ""))
+        XCTAssertEqual((action as? UIBarButtonItem)?.title ?? action.accessibilityLabel, NSLocalizedString("import.action", comment: ""))
         XCTAssertFalse(action.accessibilityTraits.contains(.notEnabled))
         delegate.closeLocalTextImport()
         try await waitForImportUI { navigation.viewControllers.count == 1 && navigation.transitionCoordinator == nil }
@@ -1270,7 +1270,13 @@ final class ReaderV2CoreTests: XCTestCase {
             }
             return nil
         }
-        for item in navigation.topViewController?.navigationItem.rightBarButtonItems ?? [] {
+        let navigationItem = navigation.topViewController?.navigationItem
+        var items = navigationItem?.rightBarButtonItems ?? []
+        if #available(iOS 16.0, *) {
+            // 新系统 SwiftUI 工具栏使用分组导航项，旧 rightBarButtonItems 可以为空。
+            items += (navigationItem?.trailingItemGroups ?? []).flatMap(\.barButtonItems)
+        }
+        for item in items {
             if let found = find(item) { return found }
         }
         return find(navigation.navigationBar)
@@ -1318,8 +1324,13 @@ final class ReaderV2CoreTests: XCTestCase {
             describe(window)
             if let root = window.rootViewController, let navigation = importNavigation(in: root) {
                 print("导航等待超时 stack=\(navigation.viewControllers.count) top=\(String(describing: navigation.topViewController))")
-                for item in navigation.topViewController?.navigationItem.rightBarButtonItems ?? [] {
-                    print("导航右项 title=\(item.title ?? "") label=\(item.accessibilityLabel ?? "") custom=\(String(describing: item.customView))")
+                let item = navigation.topViewController?.navigationItem
+                var buttons = item?.rightBarButtonItems ?? []
+                if #available(iOS 16.0, *) {
+                    buttons += (item?.trailingItemGroups ?? []).flatMap(\.barButtonItems)
+                }
+                for button in buttons {
+                    print("导航右项 title=\(button.title ?? "") label=\(button.accessibilityLabel ?? "") custom=\(String(describing: button.customView)) enabled=\(button.isEnabled)")
                 }
             }
         }
