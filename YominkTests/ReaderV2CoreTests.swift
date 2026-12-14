@@ -2160,7 +2160,11 @@ final class ReaderV2CoreTests: XCTestCase {
             book: fixture.book, fileStore: fixture.fileStore, chapters: fixture.chapters,
             filterRules: [], initialKeyword: "目标", onSelect: { _ in }
         )
-        controller.loadViewIfNeeded()
+        let window = makeTestWindow()
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        controller.view.layoutIfNeeded()
         let table = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UITableView }.first)
         let footer = try XCTUnwrap(table.tableFooterView as? UIButton)
         let stack = try XCTUnwrap(footer.subviews.compactMap { $0 as? UIStackView }.first)
@@ -2175,9 +2179,12 @@ final class ReaderV2CoreTests: XCTestCase {
         }
         try await waitForCount(20)
         XCTAssertFalse(spinner.isAnimating)
+        XCTAssertEqual(footer.bounds.height, 44)
         let scroll = SearchPullTestScrollView(frame: CGRect(x: 0, y: 0, width: 320, height: 300))
-        scroll.contentSize = CGSize(width: 320, height: 2000)
         scroll.contentInsetAdjustmentBehavior = .never
+        controller.view.addSubview(scroll)
+        scroll.layoutIfNeeded()
+        scroll.contentSize = CGSize(width: 320, height: 2000)
         // 惯性到达底部不能触发；实际手指上拉期间只更新提示，松手前不扫描。
         scroll.testDragging = true
         controller.scrollViewWillBeginDragging(scroll)
@@ -2235,8 +2242,128 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertFalse(spinner.isAnimating)
         XCTAssertFalse(footer.isEnabled)
         let header = try XCTUnwrap(controller.tableView(table, viewForHeaderInSection: 0))
-        XCTAssertEqual(header.backgroundColor, .secondarySystemBackground)
+        XCTAssertEqual(header.backgroundColor, .systemBackground)
         XCTAssertEqual(header.subviews.filter { $0.backgroundColor == .separator }.count, 1)
+    }
+
+    @MainActor
+    func testSearchNoResultsOnlyShowsCenteredMessageAndFooterAdaptsToLargeText() async throws {
+        let fixture = try makeSearchFixture(texts: ["正文内容"])
+        let controller = ReaderContentSearchViewController(
+            book: fixture.book, fileStore: fixture.fileStore, chapters: fixture.chapters,
+            filterRules: [], initialKeyword: "不存在", onSelect: { _ in }
+        )
+        let window = makeTestWindow()
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        controller.view.layoutIfNeeded()
+        let table = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UITableView }.first)
+        let footer = try XCTUnwrap(table.tableFooterView as? UIButton)
+        for _ in 0..<200 {
+            if table.backgroundView is UILabel { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let message = try XCTUnwrap(table.backgroundView as? UILabel)
+        XCTAssertEqual(message.text, String(format: NSLocalizedString("reader.search.empty", comment: ""), "不存在"))
+        XCTAssertEqual(message.textAlignment, .center)
+        XCTAssertTrue(footer.isHidden)
+        XCTAssertEqual(footer.bounds.height, 0)
+        let stack = try XCTUnwrap(footer.subviews.compactMap { $0 as? UIStackView }.first)
+        let label = try XCTUnwrap(stack.arrangedSubviews.compactMap { $0 as? UILabel }.first)
+        XCTAssertNil(label.text)
+        XCTAssertFalse(stack.arrangedSubviews.compactMap { $0 as? UIActivityIndicatorView }.contains { $0.isAnimating })
+
+        let content = try makeSearchFixture(texts: [String(repeating: "目标。", count: 30)])
+        let large = ReaderContentSearchViewController(
+            book: content.book, fileStore: content.fileStore, chapters: content.chapters,
+            filterRules: [], initialKeyword: "目标", onSelect: { _ in }
+        )
+        controller.addChild(large)
+        controller.setOverrideTraitCollection(UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge), forChild: large)
+        controller.view.addSubview(large.view)
+        large.view.frame = controller.view.bounds
+        large.didMove(toParent: controller)
+        large.view.layoutIfNeeded()
+        let largeTable = try XCTUnwrap(large.view.subviews.compactMap { $0 as? UITableView }.first)
+        let largeFooter = try XCTUnwrap(largeTable.tableFooterView as? UIButton)
+        for _ in 0..<200 {
+            if largeFooter.isEnabled { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(largeFooter.isEnabled)
+        XCTAssertGreaterThan(largeFooter.bounds.height, 44)
+    }
+
+    @MainActor
+    func testInterruptedSearchPullRestoresFooterWithoutLoadingAndIgnoresOldCompletion() async throws {
+        let fixture = try makeSearchFixture(texts: [String(repeating: "目标。", count: 45)])
+        let controller = ReaderContentSearchViewController(
+            book: fixture.book, fileStore: fixture.fileStore, chapters: fixture.chapters,
+            filterRules: [], initialKeyword: "目标", onSelect: { _ in }
+        )
+        let window = makeTestWindow()
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        controller.view.layoutIfNeeded()
+        let table = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UITableView }.first)
+        let footer = try XCTUnwrap(table.tableFooterView as? UIButton)
+        let stack = try XCTUnwrap(footer.subviews.compactMap { $0 as? UIStackView }.first)
+        let spinner = try XCTUnwrap(stack.arrangedSubviews.compactMap { $0 as? UIActivityIndicatorView }.first)
+        for _ in 0..<200 {
+            if footer.isEnabled { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 20)
+        let scroll = SearchPullTestScrollView(frame: CGRect(x: 0, y: 0, width: 320, height: 300))
+        scroll.contentInsetAdjustmentBehavior = .never
+        controller.view.addSubview(scroll)
+        scroll.layoutIfNeeded()
+        scroll.contentSize = CGSize(width: 320, height: 2000)
+        func startRebound() {
+            scroll.testDragging = true
+            controller.scrollViewWillBeginDragging(scroll)
+            scroll.contentOffset.y = 1780
+            controller.scrollViewDidScroll(scroll)
+            scroll.testDragging = false
+            controller.scrollViewDidEndDragging(scroll, willDecelerate: false)
+        }
+        startRebound()
+        XCTAssertTrue(spinner.isAnimating)
+        // 在实际窗口内中断 bounds 动画，验证 completion(false) 恢复点击入口。
+        try await Task.sleep(nanoseconds: 30_000_000)
+        scroll.layer.removeAllAnimations()
+        for _ in 0..<100 {
+            if footer.isEnabled { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(footer.isEnabled)
+        XCTAssertFalse(spinner.isAnimating)
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 20)
+        startRebound()
+        try await Task.sleep(nanoseconds: 30_000_000)
+        // 新交互使旧 completion 失效，旧动画被打断也不能清掉新的 armed 提示。
+        scroll.testDragging = true
+        controller.scrollViewWillBeginDragging(scroll)
+        scroll.contentOffset.y = 1780
+        controller.scrollViewDidScroll(scroll)
+        scroll.layer.removeAllAnimations()
+        try await Task.sleep(nanoseconds: 250_000_000)
+        let label = try XCTUnwrap(stack.arrangedSubviews.compactMap { $0 as? UILabel }.first)
+        XCTAssertEqual(label.text, NSLocalizedString("reader.search.releaseMore", comment: ""))
+        XCTAssertFalse(spinner.isAnimating)
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 20)
+        controller.scrollViewDidEndDragging(scroll, willDecelerate: true)
+        XCTAssertTrue(spinner.isAnimating)
+        scroll.testDragging = false
+        scroll.contentOffset.y = 1700
+        controller.scrollViewDidEndDecelerating(scroll)
+        for _ in 0..<200 {
+            if table.numberOfRows(inSection: 0) == 40 { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 40)
     }
 
     @MainActor

@@ -19,7 +19,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
     private let searchBar = UISearchBar(frame: .zero)
     private let tableView = UITableView(frame: .zero, style: .plain)
     private let footerButton = UIButton(type: .system)
-    private let footerHeight: CGFloat = 52
+    private let footerHeight: CGFloat = 44
     private let footerLabel = UILabel()
     private let footerSpinner = UIActivityIndicatorView(style: .medium)
     private let footerArrow = UIImageView(image: UIImage(systemName: "arrow.up"))
@@ -126,7 +126,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         searchBar.backgroundColor = .systemBackground
         searchBar.barTintColor = .systemBackground
         searchBar.backgroundImage = UIImage()
-        searchBar.searchTextField.backgroundColor = .systemBackground
+        searchBar.searchTextField.backgroundColor = .secondarySystemBackground
         searchBar.translatesAutoresizingMaskIntoConstraints = false
 
         tableView.backgroundColor = .systemBackground
@@ -231,14 +231,16 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
 
         let label = UILabel()
         label.text = resultSections[section].chapterTitle
-        label.font = .preferredFont(forTextStyle: .subheadline)
+        label.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
+            for: .systemFont(ofSize: 15, weight: .medium), compatibleWith: tableView.traitCollection
+        )
         label.adjustsFontForContentSizeCategory = true
         label.textColor = .secondaryLabel
         label.numberOfLines = 2
         label.translatesAutoresizingMaskIntoConstraints = false
 
         let container = UIView()
-        container.backgroundColor = .secondarySystemBackground
+        container.backgroundColor = .systemBackground
         let separator = UIView()
         separator.backgroundColor = .separator
         separator.translatesAutoresizingMaskIntoConstraints = false
@@ -307,8 +309,12 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
             UIView.animate(withDuration: 0.22, animations: {
                 scrollView.contentOffset.y = self.bottomOffset(in: scrollView)
             }, completion: { [weak self] finished in
-                guard finished, let self, self.pullInteraction == interaction else { return }
-                self.finishPull()
+                guard let self, self.pullInteraction == interaction else { return }
+                if finished {
+                    self.finishPull()
+                } else {
+                    self.resetPull()
+                }
             })
         }
     }
@@ -539,12 +545,12 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
             case .armed: key = "reader.search.releaseMore"
             case .settling: key = "reader.search.loadingMore"
             }
-        case .finished: key = "reader.search.allLoaded"
+        case .finished: key = results.isEmpty ? "" : "reader.search.allLoaded"
         }
         footerLabel.text = key.isEmpty ? nil : NSLocalizedString(key, comment: "")
         footerButton.accessibilityLabel = footerLabel.text
         footerButton.isEnabled = state == .canLoadMore && pullState != .settling
-        footerButton.isHidden = state == .idle || (state == .finished && keyword.isEmpty)
+        footerButton.isHidden = state == .idle || (state == .finished && (keyword.isEmpty || results.isEmpty))
         layoutFooter()
     }
 
@@ -569,7 +575,10 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
     }
 
     private func layoutFooter() {
-        let targetHeight = state == .idle ? 0 : footerHeight
+        footerLabel.font = .preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection)
+        let textWidth = max(1, tableView.bounds.width - 68)
+        let textHeight = footerLabel.sizeThatFits(CGSize(width: textWidth, height: .greatestFiniteMagnitude)).height
+        let targetHeight = footerButton.isHidden ? 0 : max(footerHeight, ceil(textHeight) + 16)
         let targetFrame = CGRect(
             x: 0,
             y: 0,
