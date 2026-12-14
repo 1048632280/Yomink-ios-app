@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 @MainActor
-final class ReaderBookDetailEditViewController: UIViewController, UITextViewDelegate, UIGestureRecognizerDelegate, UINavigationControllerDelegate, UIViewControllerAnimatedTransitioning {
+final class ReaderBookDetailEditViewController: UIViewController, UITextViewDelegate, UIGestureRecognizerDelegate, UINavigationControllerDelegate, UIViewControllerAnimatedTransitioning, UIViewControllerInteractiveTransitioning {
     private var book: Book
     private let repository: any LibraryRepository
     private let onSaved: (Book) -> Void
@@ -128,7 +128,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
 
     func navigationController(_ navigationController: UINavigationController,
                               interactionControllerFor animationController: UIViewControllerAnimatedTransitioning) -> UIViewControllerInteractiveTransitioning? {
-        if animationController === self { return nil }
+        if animationController === self { return self }
         return previousNavigationDelegate?.navigationController?(navigationController, interactionControllerFor: animationController)
     }
 
@@ -153,7 +153,15 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval { 0 }
 
     func animateTransition(using transitionContext: UIViewControllerContextTransitioning) {
-        // 原生返回按钮保持系统绘制；未保存时取消离场，落地后再显示确认框。
+        transitionContext.completeTransition(!transitionContext.transitionWasCancelled)
+    }
+
+    var wantsInteractiveStart: Bool { true }
+
+    func startInteractiveTransition(_ transitionContext: UIViewControllerContextTransitioning) {
+        // 交互式取消才会让 UIKit 恢复导航栈；只 completeTransition(false) 不足以阻止 pop。
+        // 不绘制替代返回按钮或转场，直接取消离场并在恢复后显示确认。
+        transitionContext.cancelInteractiveTransition()
         transitionContext.completeTransition(false)
         DispatchQueue.main.async { [weak self] in self?.confirmDiscardChanges() }
     }

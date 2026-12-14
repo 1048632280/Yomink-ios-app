@@ -3308,16 +3308,19 @@ final class ReaderV2CoreTests: XCTestCase {
         window.rootViewController = controller
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
-        var didOpen = false
-        for _ in 0..<200 {
-            if try await repository.fetchReadingHistory(limit: 1).isEmpty == false {
-                didOpen = true
-                break
-            }
+        try await waitForImportUI { controller.viewIfLoaded?.window != nil }
+        controller.view.layoutIfNeeded()
+        // 首章读取、分页和首次进度写入全部完成后，再覆盖数据库以验证后台刷新。
+        let openDeadline = Date().addingTimeInterval(10)
+        while try await repository.fetchReadingHistory(limit: 1).isEmpty, Date() < openDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
-        XCTAssertTrue(didOpen)
+        let progressAfterOpening = try await repository.fetchReadingProgress(bookID: book.id)
+        let openedProgress = try XCTUnwrap(progressAfterOpening)
+        let historyAfterOpening = try await repository.fetchReadingHistory(limit: 1)
+        XCTAssertFalse(historyAfterOpening.isEmpty)
         let sentinel = max(firstChapter.byteLength - 1, 1)
+        XCTAssertNotEqual(openedProgress.chapterOffset, Int64(sentinel), "覆盖值必须区别于当前阅读位置")
         try await repository.saveReadingProgress(ReadingProgress(
             bookID: book.id, chapterID: firstChapter.id, chapterOffset: Int64(sentinel), globalProgress: 1
         ))
@@ -3325,10 +3328,10 @@ final class ReaderV2CoreTests: XCTestCase {
         var restoredOffset: Int64?
         for _ in 0..<200 {
             restoredOffset = try await repository.fetchReadingProgress(bookID: book.id)?.chapterOffset
-            if restoredOffset == 0 { break }
+            if restoredOffset == openedProgress.chapterOffset { break }
             try await Task.sleep(nanoseconds: 10_000_000)
         }
-        XCTAssertEqual(restoredOffset, 0)
+        XCTAssertEqual(restoredOffset, openedProgress.chapterOffset)
     }
 
     func testPageIndexUsesProgressTimesPageCountAndClamps() {
