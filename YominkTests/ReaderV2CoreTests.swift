@@ -2413,35 +2413,32 @@ final class ReaderV2CoreTests: XCTestCase {
         controller.view.addSubview(scroll)
         scroll.layoutIfNeeded()
         scroll.contentSize = CGSize(width: 320, height: 2000)
-        func startRebound() {
+        func startRebound() -> (Bool) -> Void {
             scroll.testDragging = true
             controller.scrollViewWillBeginDragging(scroll)
             scroll.contentOffset.y = 1780
             controller.scrollViewDidScroll(scroll)
             scroll.testDragging = false
-            controller.scrollViewDidEndDragging(scroll, willDecelerate: false)
+            // 先进入等待回弹态，再显式驱动生产代码使用的动画完成回调。
+            controller.scrollViewDidEndDragging(scroll, willDecelerate: true)
+            return controller.makePullReboundCompletion()
         }
-        startRebound()
+        let interrupted = startRebound()
         XCTAssertTrue(spinner.isAnimating)
-        // 在实际窗口内中断 bounds 动画，验证 completion(false) 恢复点击入口。
-        try await Task.sleep(nanoseconds: 30_000_000)
-        scroll.layer.removeAllAnimations()
-        for _ in 0..<100 {
-            if footer.isEnabled { break }
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
+        XCTAssertFalse(footer.isEnabled)
+        // 不依赖模拟器是否启用动画或某一帧的执行时机。
+        interrupted(false)
         XCTAssertTrue(footer.isEnabled)
         XCTAssertFalse(spinner.isAnimating)
         XCTAssertEqual(table.numberOfRows(inSection: 0), 20)
-        startRebound()
-        try await Task.sleep(nanoseconds: 30_000_000)
-        // 新交互使旧 completion 失效，旧动画被打断也不能清掉新的 armed 提示。
+        let staleCompletion = startRebound()
+        // 新交互使旧 completion 失效，完成和中断都不能清掉新的 armed 提示。
         scroll.testDragging = true
         controller.scrollViewWillBeginDragging(scroll)
         scroll.contentOffset.y = 1780
         controller.scrollViewDidScroll(scroll)
-        scroll.layer.removeAllAnimations()
-        try await Task.sleep(nanoseconds: 250_000_000)
+        staleCompletion(false)
+        staleCompletion(true)
         let label = try XCTUnwrap(stack.arrangedSubviews.compactMap { $0 as? UILabel }.first)
         XCTAssertEqual(label.text, NSLocalizedString("reader.search.releaseMore", comment: ""))
         XCTAssertFalse(spinner.isAnimating)

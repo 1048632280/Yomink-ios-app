@@ -305,22 +305,26 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         updateFooter()
         // 松手后先回弹，只有回弹完成才开始下一批；惯性越过底部不会进入 armed。
         if !decelerate {
-            let interaction = pullInteraction
             UIView.animate(withDuration: 0.22, animations: {
                 scrollView.contentOffset.y = self.bottomOffset(in: scrollView)
-            }, completion: { [weak self] finished in
-                guard let self, self.pullInteraction == interaction else { return }
-                if finished {
-                    self.finishPull()
-                } else {
-                    self.resetPull()
-                }
-            })
+            }, completion: makePullReboundCompletion())
         }
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
         finishPull()
+    }
+
+    func makePullReboundCompletion() -> (Bool) -> Void {
+        let interaction = pullInteraction
+        return { [weak self] finished in
+            guard let self, self.pullInteraction == interaction else { return }
+            if finished {
+                self.finishPull()
+            } else {
+                self.resetPull()
+            }
+        }
     }
 
     private func finishPull() {
