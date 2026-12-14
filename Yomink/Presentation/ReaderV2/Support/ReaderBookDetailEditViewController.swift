@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 @MainActor
-final class ReaderBookDetailEditViewController: UIViewController, UITextViewDelegate {
+final class ReaderBookDetailEditViewController: UIViewController, UITextViewDelegate, UIGestureRecognizerDelegate {
     private var book: Book
     private let repository: any LibraryRepository
     private let onSaved: (Book) -> Void
@@ -19,6 +19,8 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     private var selectedTagIDs: Set<UUID> = []
     private var hasLoadedTags = false
     private var isLoadingTags = false
+    private var originalTagIDs: Set<UUID> = []
+    private weak var previousPopDelegate: UIGestureRecognizerDelegate?
 
     init(
         book: Book,
@@ -48,6 +50,11 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
             action: #selector(saveButtonTapped)
         )
         navigationItem.rightBarButtonItem?.isEnabled = false
+        navigationItem.leftBarButtonItem = UIBarButtonItem(
+            image: UIImage(systemName: "chevron.backward"), style: .plain,
+            target: self, action: #selector(backButtonTapped)
+        )
+        navigationItem.leftBarButtonItem?.accessibilityLabel = NSLocalizedString("common.back", comment: "")
         configureFields()
         tagsButton.isEnabled = false
         configureLayout()
@@ -56,14 +63,74 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        if let gesture = navigationController?.interactivePopGestureRecognizer {
+            if gesture.delegate !== self { previousPopDelegate = gesture.delegate }
+            gesture.delegate = self
+            gesture.isEnabled = true
+        }
+        // 入场前完成简介高度与滚动状态，避免首帧先露出末尾再回到顶部。
+        UIView.performWithoutAnimation { view.layoutIfNeeded() }
         if !hasLoadedTags, isViewLoaded {
             loadTags()
         }
     }
 
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if let gesture = navigationController?.interactivePopGestureRecognizer, gesture.delegate === self {
+            gesture.delegate = previousPopDelegate
+        }
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        // 按约束中的左右卡片间距计算最终宽度，在布局前确定高度。
+        updateIntroLayout(width: max(0, view.safeAreaLayoutGuide.layoutFrame.width - 60))
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         updateIntroLayout()
+    }
+
+    var hasUnsavedChanges: Bool {
+        (titleTextField.text ?? "") != book.title
+            || (authorTextField.text ?? "") != (book.author ?? "")
+            || introTextView.text != (book.intro ?? "")
+            || (hasLoadedTags && selectedTagIDs != originalTagIDs)
+    }
+
+    @objc private func backButtonTapped() {
+        guard !isSaving else { return }
+        guard hasUnsavedChanges else {
+            navigationController?.popViewController(animated: true)
+            return
+        }
+        confirmDiscardChanges()
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let navigationController, navigationController.viewControllers.count > 1,
+              navigationController.transitionCoordinator == nil, !isSaving else { return false }
+        if hasUnsavedChanges {
+            confirmDiscardChanges()
+            return false
+        }
+        return true
+    }
+
+    private func confirmDiscardChanges() {
+        guard presentedViewController == nil else { return }
+        view.endEditing(true)
+        let alert = UIAlertController(
+            title: NSLocalizedString("reader.bookDetail.unsavedTitle", comment: ""),
+            message: NSLocalizedString("reader.bookDetail.unsavedMessage", comment: ""), preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: NSLocalizedString("reader.bookDetail.keepEditing", comment: ""), style: .cancel))
+        alert.addAction(UIAlertAction(title: NSLocalizedString("reader.bookDetail.discardChanges", comment: ""), style: .destructive) { [weak self] _ in
+            self?.navigationController?.popViewController(animated: true)
+        })
+        present(alert, animated: true)
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -79,10 +146,10 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
         updateIntroLayout()
     }
 
-    private func updateIntroLayout() {
+    private func updateIntroLayout(width proposedWidth: CGFloat? = nil) {
         introPlaceholderLabel.isHidden = !introTextView.text.isEmpty
-        guard introTextView.bounds.width > 0 else { return }
-        let width = introTextView.bounds.width
+        let width = proposedWidth ?? introTextView.bounds.width
+        guard width > 0 else { return }
         let padding = introTextView.textContainer.lineFragmentPadding
         introPlaceholderLabel.frame = CGRect(x: 10 + padding, y: 12,
             width: max(0, width - 20 - padding * 2), height: introPlaceholderLabel.font.lineHeight)
@@ -130,14 +197,15 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
 
         configureTagsButton()
 
+        introTextView.isScrollEnabled = true
         introTextView.text = book.intro ?? ""
+        introTextView.selectedRange = NSRange(location: 0, length: 0)
         introTextView.font = .preferredFont(forTextStyle: .body)
         introTextView.adjustsFontForContentSizeCategory = true
         introTextView.backgroundColor = .clear
         introTextView.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
         introTextView.delegate = self
         introTextView.translatesAutoresizingMaskIntoConstraints = false
-        introTextView.isScrollEnabled = false
         introPlaceholderLabel.text = NSLocalizedString("reader.bookDetail.introPlaceholder", comment: "")
         introPlaceholderLabel.font = .preferredFont(forTextStyle: .body)
         introPlaceholderLabel.adjustsFontForContentSizeCategory = true
@@ -393,6 +461,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
                         self.availableTagNames[tag.id] = tag.name
                     }
                     self.selectedTagIDs = Set(bookTags.map(\.id))
+                    self.originalTagIDs = self.selectedTagIDs
                     self.isLoadingTags = false
                     self.hasLoadedTags = true
                     self.tagsButton.isEnabled = true

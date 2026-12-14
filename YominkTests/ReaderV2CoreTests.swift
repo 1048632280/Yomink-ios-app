@@ -2502,7 +2502,7 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testLongBookIntroExpandsAndCollapsesWithoutChangingStoredText() throws {
+    func testLongBookIntroUsesInlineLinksAndKeepsFullTextWhenExpanded() throws {
         let fixture = makeBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let longIntro = String(repeating: "这是手填的完整简介，展开后每一段都应该保留。\n", count: 40)
@@ -2518,24 +2518,32 @@ final class ReaderV2CoreTests: XCTestCase {
             page.view.layoutIfNeeded()
             page.view.layoutIfNeeded()
             func views(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { views($0) } }
-            let label = try XCTUnwrap(views(page.view).compactMap { $0 as? UILabel }.first { $0.accessibilityIdentifier == "book-detail-intro" })
-            let button = try XCTUnwrap(views(page.view).compactMap { $0 as? UIButton }.first { $0.accessibilityIdentifier == "book-detail-intro-toggle" })
-            XCTAssertEqual(label.text, text)
-            XCTAssertEqual(button.isHidden, !shouldExpand)
-            XCTAssertLessThanOrEqual(label.bounds.height, 200)
+            let intro = try XCTUnwrap(views(page.view).compactMap { $0 as? UITextView }.first { $0.accessibilityIdentifier == "book-detail-intro" })
+            XCTAssertLessThanOrEqual(intro.bounds.height, 200)
+            let expand = NSLocalizedString("reader.bookDetail.expandIntro", comment: "")
             if shouldExpand {
-                let collapsedLines = label.numberOfLines
-                button.sendActions(for: .touchUpInside)
+                XCTAssertTrue(intro.text.hasSuffix("…" + expand))
+                let linkRange = (intro.text as NSString).range(of: expand, options: .backwards)
+                let url = try XCTUnwrap(intro.attributedText.attribute(.link, at: linkRange.location, effectiveRange: nil) as? URL)
+                // 省略号与整个链接必须在同一行，且不依赖屏幕截图或动画中间帧。
+                let manager = intro.layoutManager
+                let glyph = manager.glyphIndexForCharacter(at: linkRange.location - 1)
+                let lastGlyph = manager.glyphIndexForCharacter(at: NSMaxRange(linkRange) - 1)
+                XCTAssertEqual(manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil),
+                               manager.lineFragmentRect(forGlyphAt: lastGlyph, effectiveRange: nil))
+                _ = page.textView(intro, shouldInteractWith: url, in: linkRange, interaction: .invokeDefaultAction)
                 page.view.layoutIfNeeded()
-                XCTAssertEqual(label.numberOfLines, 0)
-                XCTAssertEqual(button.title(for: .normal), NSLocalizedString("reader.bookDetail.collapseIntro", comment: ""))
-                XCTAssertGreaterThan(label.bounds.height, 200)
-                XCTAssertEqual(label.text, longIntro.trimmingCharacters(in: .whitespacesAndNewlines))
-                button.sendActions(for: .touchUpInside)
+                XCTAssertGreaterThan(intro.bounds.height, 200)
+                XCTAssertEqual(intro.text, text + " " + NSLocalizedString("reader.bookDetail.collapseIntro", comment: ""))
+                _ = page.textView(intro, shouldInteractWith: url, in: linkRange, interaction: .invokeDefaultAction)
                 page.view.layoutIfNeeded()
-                XCTAssertEqual(label.numberOfLines, collapsedLines)
-                XCTAssertEqual(button.title(for: .normal), NSLocalizedString("reader.bookDetail.expandIntro", comment: ""))
+                XCTAssertLessThanOrEqual(intro.bounds.height, 200)
+                XCTAssertTrue(intro.text.hasSuffix("…" + expand))
+            } else {
+                XCTAssertEqual(intro.text, text)
+                XCTAssertNil(intro.attributedText.attribute(.link, at: 0, effectiveRange: nil))
             }
+            XCTAssertEqual(book.intro, text)
         }
         try check("短简介。", shouldExpand: false)
         try check(longIntro.trimmingCharacters(in: .whitespacesAndNewlines), shouldExpand: true)
@@ -2638,6 +2646,85 @@ final class ReaderV2CoreTests: XCTestCase {
         }
         wrap.tintColor = .red
         XCTAssertTrue(wrap.subviews.compactMap { $0 as? UILabel }.allSatisfy { $0.textColor.isEqual(UIColor.red) })
+    }
+
+    @MainActor
+    func testBookEditorWarnsOnDirtyBackAndEdgeSwipeButLeavesUnchangedDraftDirectly() async throws {
+        let fixture = makeBookFixture()
+        let root = UIViewController()
+        let navigation = UINavigationController(rootViewController: root)
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        var book = fixture.book
+        book.intro = String(repeating: "长简介内容。\n", count: 80)
+        let editor = ReaderBookDetailEditViewController(book: book, repository: PreviewLibraryRepository(), onSaved: { _ in })
+        navigation.pushViewController(editor, animated: false)
+        XCTAssertFalse(editor.hasUnsavedChanges)
+        func views(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { views($0) } }
+        let intro = try XCTUnwrap(views(editor.view).compactMap { $0 as? UITextView }.first)
+        XCTAssertEqual(intro.bounds.height, 200)
+        XCTAssertTrue(intro.isScrollEnabled)
+        XCTAssertEqual(intro.contentOffset.y, 0, accuracy: 1)
+        let fields = views(editor.view).compactMap { $0 as? UITextField }
+        let author = try XCTUnwrap(fields.last)
+        author.text = "修改后的作者"
+        XCTAssertTrue(editor.hasUnsavedChanges)
+        let back = try XCTUnwrap(editor.navigationItem.leftBarButtonItem?.action)
+        _ = editor.perform(back)
+        let alert = try XCTUnwrap(editor.presentedViewController as? UIAlertController)
+        XCTAssertTrue(navigation.topViewController === editor)
+        XCTAssertEqual(alert.title, NSLocalizedString("reader.bookDetail.unsavedTitle", comment: ""))
+        XCTAssertEqual(Set(alert.actions.map(\.style.rawValue)), Set([UIAlertAction.Style.cancel.rawValue, UIAlertAction.Style.destructive.rawValue]))
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            editor.dismiss(animated: false) { continuation.resume() }
+        }
+        XCTAssertFalse(editor.gestureRecognizerShouldBegin(try XCTUnwrap(navigation.interactivePopGestureRecognizer)))
+        XCTAssertTrue(navigation.topViewController === editor)
+        XCTAssertNotNil(editor.presentedViewController as? UIAlertController)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            editor.dismiss(animated: false) { continuation.resume() }
+        }
+        author.text = fixture.book.author ?? ""
+        XCTAssertFalse(editor.hasUnsavedChanges)
+        _ = editor.perform(back)
+        try await waitForImportUI { navigation.topViewController === root && navigation.transitionCoordinator == nil }
+    }
+
+    @MainActor
+    func testReaderCancelledReturnToLibraryClosesMenu() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let reader = ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: repository,
+                                            onClose: {}, onStatusBarHiddenChange: { _ in })
+        let navigation = UINavigationController(rootViewController: UIViewController())
+        let driver = ReaderAuxiliaryReturnTestDriver()
+        navigation.delegate = driver
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        let originalIdleTimer = UIApplication.shared.isIdleTimerDisabled
+        defer {
+            navigation.delegate = nil
+            window.isHidden = true
+            window.rootViewController = nil
+            UIApplication.shared.isIdleTimerDisabled = originalIdleTimer
+        }
+        navigation.pushViewController(reader, animated: false)
+        try await waitForImportUI { reader.viewIfLoaded?.window != nil && navigation.transitionCoordinator == nil }
+        let menu = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? ReaderV2MenuView }.first)
+        menu.setMenuVisible(true, animated: false)
+        driver.interaction = UIPercentDrivenInteractiveTransition()
+        navigation.popViewController(animated: true)
+        try await waitForImportUI { navigation.transitionCoordinator?.isInteractive == true }
+        driver.interaction?.update(0.3)
+        driver.interaction?.cancel()
+        try await waitForImportUI { navigation.transitionCoordinator == nil && !menu.isMenuVisible }
+        XCTAssertTrue(navigation.topViewController === reader)
+        XCTAssertFalse(menu.isMenuVisible)
     }
 
     @MainActor

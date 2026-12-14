@@ -223,6 +223,15 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         restoreSystemInteractivePopGesture()
+        // 仅阅读页自身返回书架被取消时收起菜单，辅助页的交互式返回保持原处理。
+        if let coordinator = transitionCoordinator, coordinator.isInteractive,
+           let source = coordinator.viewController(forKey: .from),
+           source === self || view.isDescendant(of: source.view) {
+            coordinator.animate(alongsideTransition: nil) { [weak self] context in
+                guard context.isCancelled, let self else { return }
+                self.setMenuVisible(false, animated: true)
+            }
+        }
         clearTextSelection()
         isViewVisible = false
         cancelPendingAutoRead()

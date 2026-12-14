@@ -2,33 +2,6 @@ import Foundation
 import SwiftUI
 import UIKit
 
-struct LibraryTagListRow: View {
-    let usage: BookTagUsage
-    let countText: String
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Text(verbatim: usage.tag.name)
-                .font(.body)
-                .foregroundColor(.primary)
-                .lineLimit(1)
-
-            Spacer(minLength: 10)
-
-            Text(verbatim: countText)
-                .font(.footnote.weight(.semibold))
-                .foregroundColor(.secondary)
-                .monospacedDigit()
-                .lineLimit(1)
-                .frame(minWidth: 44, alignment: .trailing)
-
-        }
-        .frame(maxWidth: .infinity, minHeight: LibraryPageStyle.rowHeight, alignment: .leading)
-        .contentShape(Rectangle())
-    }
-
-}
-
 struct TagLoadFailureView: View {
     let message: String
     let isLoading: Bool

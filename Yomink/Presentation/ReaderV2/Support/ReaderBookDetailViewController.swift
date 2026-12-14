@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 @MainActor
-final class ReaderBookDetailViewController: UIViewController {
+final class ReaderBookDetailViewController: UIViewController, UITextViewDelegate {
     private var book: Book
     private let repository: any LibraryRepository
     private let chapters: [Chapter]
@@ -12,8 +12,11 @@ final class ReaderBookDetailViewController: UIViewController {
     private let onSelectCatalogTarget: (ReaderContentTarget) -> Void
     private let scrollView = UIScrollView()
     private let stackView = UIStackView()
-    private let introLabel = UILabel()
-    private let introToggleButton = UIButton(type: .system)
+    private let introTextView = UITextView()
+    private var introHeightConstraint: NSLayoutConstraint!
+    private var collapsedIntroText = ""
+    private var introNeedsExpansion = false
+    private let introToggleURL = URL(string: "yomink://intro-toggle")!
     private var isIntroExpanded = false
     private var introMeasuredWidth: CGFloat = 0
     private let tagBubbleWrapView = ReaderTagBubbleWrapView()
@@ -186,59 +189,120 @@ final class ReaderBookDetailViewController: UIViewController {
 
     private func introCard() -> UIView {
         let titleLabel = sectionTitle(NSLocalizedString("reader.bookDetail.intro", comment: ""))
-        introLabel.text = displayedIntro
-        introLabel.textColor = .secondaryLabel
-        introLabel.font = .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
-        introLabel.adjustsFontForContentSizeCategory = true
-        introLabel.numberOfLines = collapsedIntroLines
-        introLabel.lineBreakMode = .byTruncatingTail
-
+        introTextView.font = .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
+        introTextView.adjustsFontForContentSizeCategory = true
+        introTextView.backgroundColor = .clear
+        introTextView.isEditable = false
+        introTextView.isScrollEnabled = false
+        introTextView.textContainerInset = .zero
+        introTextView.textContainer.lineFragmentPadding = 0
+        introTextView.delegate = self
+        introTextView.linkTextAttributes = [.foregroundColor: UIColor(named: "AccentColor") ?? view.tintColor ?? .systemBlue]
+        introTextView.accessibilityIdentifier = "book-detail-intro"
+        if introHeightConstraint == nil {
+            introHeightConstraint = introTextView.heightAnchor.constraint(equalToConstant: 120)
+            introHeightConstraint.isActive = true
+        }
         introMeasuredWidth = 0
-        introLabel.accessibilityIdentifier = "book-detail-intro"
-        introToggleButton.accessibilityIdentifier = "book-detail-intro-toggle"
-        introToggleButton.contentHorizontalAlignment = .leading
-        introToggleButton.titleLabel?.font = .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
-        introToggleButton.titleLabel?.adjustsFontForContentSizeCategory = true
-        introToggleButton.removeTarget(self, action: #selector(toggleIntro), for: .touchUpInside)
-        introToggleButton.addTarget(self, action: #selector(toggleIntro), for: .touchUpInside)
-        introToggleButton.isHidden = true
-        applyIntroExpansion()
-        let stack = UIStackView(arrangedSubviews: [titleLabel, introLabel, introToggleButton])
+        introTextView.attributedText = introText(displayedIntro)
+        let stack = UIStackView(arrangedSubviews: [titleLabel, introTextView])
         stack.axis = .vertical
         stack.spacing = 8
         return card(containing: stack)
     }
 
-    private var collapsedIntroLines: Int {
-        max(1, Int(200 / introLabel.font.lineHeight))
+    private func introText(_ text: String, action: String? = nil) -> NSAttributedString {
+        let result = NSMutableAttributedString(string: text, attributes: [
+            .font: introTextView.font ?? UIFont.preferredFont(forTextStyle: .body),
+            .foregroundColor: UIColor.secondaryLabel
+        ])
+        if let action {
+            result.append(NSAttributedString(string: action, attributes: [
+                .font: introTextView.font ?? UIFont.preferredFont(forTextStyle: .body),
+                .link: introToggleURL
+            ]))
+        }
+        return result
+    }
+
+    private func introHeight(_ text: NSAttributedString, width: CGFloat) -> CGFloat {
+        let storage = NSTextStorage(attributedString: text)
+        let manager = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: container)
+        return ceil(manager.usedRect(for: container).height)
     }
 
     private func updateIntroExpansion() {
-        let width = introLabel.bounds.width
-        guard width > 0, width != introMeasuredWidth, let font = introLabel.font else { return }
+        let width = introTextView.bounds.width
+        guard width > 0, width != introMeasuredWidth else { return }
         introMeasuredWidth = width
-        // 仅正文或排版宽度变化时测量，展开/收起和滚动不重复计算长简介。
-        let rect = (displayedIntro as NSString).boundingRect(
-            with: CGSize(width: width, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: font], context: nil
-        )
-        let needsExpansion = ceil(rect.height) > ceil(CGFloat(collapsedIntroLines) * font.lineHeight)
-        if !needsExpansion { isIntroExpanded = false }
-        introToggleButton.isHidden = !needsExpansion
+        let text = displayedIntro
+        let limit = max(200, introTextView.font?.lineHeight ?? 0)
+        introNeedsExpansion = introHeight(introText(text), width: width) > limit
+        if introNeedsExpansion {
+            // 用同一套系统文字排版预留省略号和链接的空间，避免展开二字另起一行。
+            let characters = Array(text)
+            let action = NSLocalizedString("reader.bookDetail.expandIntro", comment: "")
+            var lower = 0
+            var upper = characters.count
+            while lower < upper {
+                let middle = (lower + upper + 1) / 2
+                let prefix = String(characters.prefix(middle)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if introHeight(introText(prefix + "…", action: action), width: width) <= limit {
+                    lower = middle
+                } else {
+                    upper = middle - 1
+                }
+            }
+            collapsedIntroText = String(characters.prefix(lower)).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+        } else {
+            isIntroExpanded = false
+            collapsedIntroText = text
+        }
         applyIntroExpansion()
     }
 
     private func applyIntroExpansion() {
-        introLabel.numberOfLines = isIntroExpanded ? 0 : collapsedIntroLines
-        introToggleButton.setTitle(NSLocalizedString(
+        let action = introNeedsExpansion ? NSLocalizedString(
             isIntroExpanded ? "reader.bookDetail.collapseIntro" : "reader.bookDetail.expandIntro", comment: ""
-        ), for: .normal)
+        ) : nil
+        introTextView.attributedText = introText(
+            isIntroExpanded ? displayedIntro + " " : collapsedIntroText, action: action
+        )
+        introHeightConstraint.constant = introHeight(introTextView.attributedText, width: introMeasuredWidth)
+    }
+
+    func textView(_ textView: UITextView, shouldInteractWith url: URL, in characterRange: NSRange,
+                  interaction: UITextItemInteraction) -> Bool {
+        if url == introToggleURL, interaction == .invokeDefaultAction { toggleIntro() }
+        return false
     }
 
     @objc private func toggleIntro() {
+        view.layoutIfNeeded()
         isIntroExpanded.toggle()
         applyIntroExpansion()
+        let changes = {
+            self.view.layoutIfNeeded()
+            // 在简介底部收起时，让列表随高度一起回到有效范围，避免留下空白。
+            if !self.isIntroExpanded {
+                let maximumOffset = max(-self.scrollView.adjustedContentInset.top,
+                    self.scrollView.contentSize.height - self.scrollView.bounds.height + self.scrollView.adjustedContentInset.bottom)
+                if self.scrollView.contentOffset.y > maximumOffset {
+                    self.scrollView.contentOffset.y = maximumOffset
+                }
+            }
+        }
+        if UIAccessibility.isReduceMotionEnabled {
+            changes()
+        } else {
+            UIView.animate(withDuration: 0.25, delay: 0,
+                           options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction], animations: changes)
+        }
     }
 
     private func catalogCard() -> UIView {

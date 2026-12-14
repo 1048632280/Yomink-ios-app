@@ -10,7 +10,6 @@ struct LibraryTagsPage: View {
     @State private var tagUsages: [BookTagUsage] = []
     @State private var selectedUsage: BookTagUsage?
     @State private var nameEditor: TagNameEditor?
-    @State private var editMode: EditMode = .inactive
     @State private var nameDraft = ""
     @State private var activeAlert: TagAlert?
     @State private var hasLoadedData = false
@@ -56,31 +55,26 @@ struct LibraryTagsPage: View {
                     Section { emptyTagsView.libraryGroupedRow() }
                 } else {
                     Section {
-                        VStack(spacing: 10) {
-                            TagWordCloudView(tagUsages: tagUsages) { usage in
-                                guard !editMode.isEditing else { return }
-                                selectedUsage = usage
-                            }
+                        TagWordCloudView(tagUsages: tagUsages) { selectedUsage = $0 }
                             .frame(height: 200)
-                            .allowsHitTesting(!editMode.isEditing)
-                            .accessibilityHidden(editMode.isEditing)
-                            Text("tags.cloud.listHint").font(.footnote).foregroundColor(.secondary)
-                        }
-                        .padding(.vertical, 8)
-                        .libraryGroupedRow()
-                    } header: { Text("tags.cloud.title").textCase(nil) }
-                    .deleteDisabled(true)
+                            .padding(.vertical, 8)
+                            .libraryGroupedRow()
+                    }
 
                     Section {
                         ForEach(tagUsages) { usage in
                             tagRow(usage)
-                                .contextMenu { Button("tags.rename") { beginRenaming(usage.tag) } }
+                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                    Button { activeAlert = .delete(usage) } label: {
+                                        Label("tags.delete.action", systemImage: "trash")
+                                    }.tint(.red)
+                                    Button { beginRenaming(usage.tag) } label: {
+                                        Label("tags.rename", systemImage: "pencil")
+                                    }.tint(.orange)
+                                }
                                 .libraryGroupedRow()
                         }
-                        .onDelete { offsets in
-                            if let index = offsets.first { activeAlert = .delete(tagUsages[index]) }
-                        }
-                    } header: { Text("tags.all.title").textCase(nil) }
+                    }
                 }
             }
             tagRouteLink
@@ -95,12 +89,12 @@ struct LibraryTagsPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("tags.page.title")
         .toolbar {
-            ToolbarItemGroup(placement: .navigationBarTrailing) {
-                Button("common.new") { nameDraft = ""; nameEditor = .new }.disabled(isSaving)
-                if !tagUsages.isEmpty { EditButton().disabled(isSaving) }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button { nameDraft = ""; nameEditor = .new } label: {
+                    Label("tags.new", systemImage: "plus")
+                }.labelStyle(.iconOnly).disabled(isSaving)
             }
         }
-        .environment(\.editMode, $editMode)
         .task { await reloadTags() }
         .alert(item: $activeAlert) { alert in
             switch alert {
@@ -115,25 +109,21 @@ struct LibraryTagsPage: View {
         }
     }
 
-    @ViewBuilder private func tagRow(_ usage: BookTagUsage) -> some View {
-        if editMode.isEditing {
-            LibraryTagListRow(usage: usage, countText: countText(for: usage.bookCount))
-        } else {
-            // 可见内容独立于隐藏导航链接，避免 iOS 15 侧滑返回时链接标签变灰。
-            Button {
-                selectedUsage = usage
-            } label: {
-                HStack(spacing: 8) {
-                    LibraryTagListRow(usage: usage, countText: countText(for: usage.bookCount))
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(Color(uiColor: .tertiaryLabel))
-                        .accessibilityHidden(true)
-                }
-                .contentShape(Rectangle())
+    private func tagRow(_ usage: BookTagUsage) -> some View {
+        // 可见内容独立于隐藏导航链接，避免 iOS 15 侧滑返回时链接标签变灰。
+        Button { selectedUsage = usage } label: {
+            HStack {
+                Text(verbatim: usage.tag.name).foregroundColor(.primary).lineLimit(1)
+                Spacer()
+                Text(verbatim: countText(for: usage.bookCount)).foregroundColor(.secondary)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(Color(uiColor: .tertiaryLabel))
+                    .accessibilityHidden(true)
             }
-            .buttonStyle(.plain)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 
     private var emptyTagsView: some View {
@@ -164,7 +154,6 @@ struct LibraryTagsPage: View {
             tagUsages = try await repository.fetchTagsWithUsage()
             hasLoadedData = true
             loadError = nil
-            if tagUsages.isEmpty { editMode = .inactive }
         } catch is CancellationError {
         } catch {
             loadError = error.localizedDescription
