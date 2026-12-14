@@ -2657,10 +2657,12 @@ final class ReaderV2CoreTests: XCTestCase {
         let author = try XCTUnwrap(fields.last)
         author.text = "修改后的作者"
         XCTAssertTrue(editor.hasUnsavedChanges)
+        XCTAssertTrue(navigation.delegate === editor, "离场起手前必须由编辑页保护导航")
         navigation.popViewController(animated: true)
         try await waitForImportUI { editor.presentedViewController is UIAlertController && navigation.transitionCoordinator == nil }
         let alert = try XCTUnwrap(editor.presentedViewController as? UIAlertController)
-        XCTAssertTrue(navigation.topViewController === editor)
+        XCTAssertTrue(navigation.topViewController === editor, "取消离场必须恢复编辑页及导航栈")
+        XCTAssertTrue(navigation.delegate === editor, "取消离场后必须继续保护下一次返回")
         XCTAssertEqual(alert.title, NSLocalizedString("reader.bookDetail.unsavedTitle", comment: ""))
         XCTAssertEqual(Set(alert.actions.map(\.style.rawValue)), Set([UIAlertAction.Style.cancel.rawValue, UIAlertAction.Style.destructive.rawValue]))
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in

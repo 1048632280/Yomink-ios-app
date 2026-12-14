@@ -79,11 +79,16 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        if let navigationController, navigationController.delegate === self {
-            navigationController.delegate = previousNavigationDelegate
-        }
         if let gesture = navigationController?.interactivePopGestureRecognizer, gesture.delegate === self {
             gesture.delegate = previousPopDelegate
+        }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        // UIKit 在 willDisappear 之后才询问交互控制器；提前归还会把可取消转场变成普通 pop。
+        if let navigationController, navigationController.delegate === self {
+            navigationController.delegate = previousNavigationDelegate
         }
     }
 
