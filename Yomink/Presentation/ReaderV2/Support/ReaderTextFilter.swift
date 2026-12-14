@@ -138,14 +138,13 @@ enum ReaderTextFilter {
         }
 
         var current: RuleText?
-        let originalSearch = originalText.decomposedStringWithCanonicalMapping as NSString
+        let originalSearch = originalText as NSString
         for rule in activeRules {
-            let searchText = current.map { $0.searchText as NSString } ?? originalSearch
-            let source = rule.source.decomposedStringWithCanonicalMapping
+            let text = current.map { $0.text as NSString } ?? originalSearch
             // 未命中不创建字符位置数组，也不复制正文和位置映射。
-            guard searchText.range(of: source, options: .literal).location != NSNotFound else { continue }
+            guard text.range(of: rule.source).location != NSNotFound else { continue }
             let base = current ?? RuleText(originalText)
-            current = replacing(rule: rule, source: source, in: base, searchText: searchText) ?? base
+            current = replacing(rule: rule, in: base) ?? base
         }
         guard let current else { return identityFilteredText(for: originalText) }
         var offsets: [Int] = []
@@ -217,17 +216,12 @@ enum ReaderTextFilter {
     private struct RuleText {
         var text: String
         var boundaries: [Int]
-        // 搜索副本按旧字符边界规范分解，既支持规范等价，也不把替换后新组合的字符重新分段。
-        var searchText: String
-        var searchBoundaries: [Int]
         var starts: [Int]
         var ends: [Int]
 
         init(_ text: String) {
             self.text = text
             boundaries = [0]
-            searchText = text.decomposedStringWithCanonicalMapping
-            searchBoundaries = [0]
             starts = []
             ends = []
             var byteOffset = 0
@@ -239,40 +233,34 @@ enum ReaderTextFilter {
                 utf16Offset += value.utf16.count
                 ends.append(byteOffset)
                 boundaries.append(utf16Offset)
-                searchBoundaries.append(searchBoundaries.last! + value.decomposedStringWithCanonicalMapping.utf16.count)
             }
         }
 
-        init(text: String, boundaries: [Int], searchText: String, searchBoundaries: [Int], starts: [Int], ends: [Int]) {
+        init(text: String, boundaries: [Int], starts: [Int], ends: [Int]) {
             self.text = text
             self.boundaries = boundaries
-            self.searchText = searchText
-            self.searchBoundaries = searchBoundaries
             self.starts = starts
             self.ends = ends
         }
 
         func characterIndex(at offset: Int) -> Int? {
             var low = 0
-            var high = searchBoundaries.count
+            var high = boundaries.count
             while low < high {
                 let middle = (low + high) / 2
-                if searchBoundaries[middle] < offset { low = middle + 1 } else { high = middle }
+                if boundaries[middle] < offset { low = middle + 1 } else { high = middle }
             }
-            return low < searchBoundaries.count && searchBoundaries[low] == offset ? low : nil
+            return low < boundaries.count && boundaries[low] == offset ? low : nil
         }
     }
 
-    private static func replacing(rule: TextFilterRule, source: String, in base: RuleText, searchText: NSString) -> RuleText? {
+    private static func replacing(rule: TextFilterRule, in base: RuleText) -> RuleText? {
         let sourceCharacters = rule.source.map(String.init)
         let nsText = base.text as NSString
         let replacement = rule.replacement ?? ""
         let replacementCharacters = replacement.map(String.init)
-        let replacementSearch = replacementCharacters.map { $0.decomposedStringWithCanonicalMapping }
         var parts: [String] = []
-        var searchParts: [String] = []
         var boundaries = [0]
-        var searchBoundaries = [0]
         var starts: [Int] = []
         var ends: [Int] = []
         var cursor = 0
@@ -286,21 +274,16 @@ enum ReaderTextFilter {
             parts.append(nsText.substring(with: NSRange(location: lower, length: upper - lower)))
             let shift = boundaries.last! - lower
             boundaries.append(contentsOf: base.boundaries[(cursor + 1)...end].lazy.map { $0 + shift })
-            let searchLower = base.searchBoundaries[cursor]
-            let searchUpper = base.searchBoundaries[end]
-            searchParts.append(searchText.substring(with: NSRange(location: searchLower, length: searchUpper - searchLower)))
-            let searchShift = searchBoundaries.last! - searchLower
-            searchBoundaries.append(contentsOf: base.searchBoundaries[(cursor + 1)...end].lazy.map { $0 + searchShift })
             starts.append(contentsOf: base.starts[cursor..<end])
             ends.append(contentsOf: base.ends[cursor..<end])
         }
 
-        while scanOffset < searchText.length {
-            let match = searchText.range(of: source, options: .literal, range: NSRange(
-                location: scanOffset, length: searchText.length - scanOffset
+        while scanOffset < nsText.length {
+            let match = nsText.range(of: rule.source, options: [], range: NSRange(
+                location: scanOffset, length: nsText.length - scanOffset
             ))
             guard match.location != NSNotFound else { break }
-            // NSString 按区间查找，仍校验旧实现的字符边界及规范等价，不能截断 Emoji 或组合字符。
+            // 系统查找支持规范等价；校验字符边界，不能截断 Emoji 或组合字符。
             if let first = base.characterIndex(at: match.location),
                let end = base.characterIndex(at: NSMaxRange(match)),
                end - first == sourceCharacters.count,
@@ -312,10 +295,8 @@ enum ReaderTextFilter {
                 appendUnchanged(until: first)
                 if !replacementCharacters.isEmpty {
                     parts.append(replacement)
-                    searchParts.append(replacementSearch.joined())
                     for index in replacementCharacters.indices {
                         boundaries.append(boundaries.last! + replacementCharacters[index].utf16.count)
-                        searchBoundaries.append(searchBoundaries.last! + replacementSearch[index].utf16.count)
                         starts.append(base.starts[first])
                         ends.append(base.ends[end - 1])
                     }
@@ -330,9 +311,7 @@ enum ReaderTextFilter {
         }
         guard didReplace else { return nil }
         appendUnchanged(until: base.starts.count)
-        return RuleText(text: parts.joined(), boundaries: boundaries,
-                        searchText: searchParts.joined(), searchBoundaries: searchBoundaries,
-                        starts: starts, ends: ends)
+        return RuleText(text: parts.joined(), boundaries: boundaries, starts: starts, ends: ends)
     }
 }
 

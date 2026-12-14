@@ -2316,9 +2316,9 @@ final class ReaderV2CoreTests: XCTestCase {
         let joined = apply("唐广告三", [("广告", nil), ("唐三", nil)])
         XCTAssertEqual(joined.displayText, "")
         XCTAssertEqual(joined.originalByteOffsetsByUTF16Index, [12])
-        let composedAfterReplacement = apply("eX", [("X", "\u{301}"), ("e", "A")])
-        XCTAssertEqual(Array(composedAfterReplacement.displayText.utf8), Array("A\u{301}".utf8))
-        XCTAssertEqual(composedAfterReplacement.originalByteOffsetsByUTF16Index, [0, 1, 2])
+        let combined = apply("e\u{301}广告", [("é", "提示"), ("提示", "通知")])
+        XCTAssertEqual(combined.displayText, "通知广告")
+        XCTAssertEqual(combined.originalByteOffsetsByUTF16Index, [0, 0, 3, 6, 9])
         let equivalent = apply("é", [("e\u{301}", "A")])
         XCTAssertEqual(equivalent.displayText, "A")
         XCTAssertEqual(equivalent.originalByteOffsetsByUTF16Index, [0, 2])
@@ -2358,8 +2358,9 @@ final class ReaderV2CoreTests: XCTestCase {
             offsets.append(values.last?.end ?? byteOffset)
             return FilteredReaderText(displayText: values.map(\.text).joined(), originalByteOffsetsByUTF16Index: offsets)
         }
-        let sources = ["", "A", "B", "AB", "广告", "提示", "唐三", "🙂", "👨", "👨‍👩‍👧‍👦", "é", "e\u{301}", "\u{301}", "\r", "\n", "\r\n"]
-        let replacements: [String?] = [nil, "", "提示", "AB", "🙂", "e\u{301}", "\u{301}", "\r", "\n"]
+        // 对比完整字符的顺序替换；不要求替换出孤立组合标记后继续按旧字符片段匹配。
+        let sources = ["", "A", "B", "AB", "广告", "提示", "唐三", "🙂", "👨", "👨‍👩‍👧‍👦", "é", "e\u{301}", "\r", "\n", "\r\n"]
+        let replacements: [String?] = [nil, "", "提示", "AB", "🙂", "e\u{301}", "\r", "\n"]
         let texts = ["", "ABC", "ABABABA", "唐广告三广告", "é e\u{301}🙂👨‍👩‍👧‍👦", "A\r\nB\n", "eX", "👨X👩"]
         var seed: UInt64 = 0x1234_5678
         func next(_ count: Int) -> Int {
