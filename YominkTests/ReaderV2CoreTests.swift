@@ -2293,6 +2293,101 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertFalse(panel.isPanelVisible)
     }
 
+    func testFilterOptimizationPreservesChainedRulesAndOriginalEndpoints() {
+        func apply(_ text: String, _ pairs: [(String, String?)]) -> FilteredReaderText {
+            ReaderTextFilter.apply(rules: pairs.map {
+                TextFilterRule(id: UUID(), bookID: UUID(), source: $0.0, replacement: $0.1, createdAt: Date())
+            }, to: text)
+        }
+        let chained = apply("广告", [("广告", "提示"), ("提示", "通知")])
+        XCTAssertEqual(chained.displayText, "通知")
+        XCTAssertEqual(chained.originalByteOffsetsByUTF16Index, [0, 0, 6])
+        let oldFirst = apply("广告", [("广告", "提示"), ("广告", "通知")])
+        XCTAssertEqual(oldFirst.displayText, "提示")
+        let gap = apply("ABC", [("B", nil), ("C", nil)])
+        XCTAssertEqual(gap.displayText, "A")
+        XCTAssertEqual(gap.originalByteOffsetsByUTF16Index, [0, 1])
+        let shortenedReplacement = apply("广告", [("广告", "AB"), ("B", nil)])
+        XCTAssertEqual(shortenedReplacement.displayText, "A")
+        XCTAssertEqual(shortenedReplacement.originalByteOffsetsByUTF16Index, [0, 6])
+        let emptied = apply("ABC", [("C", nil), ("AB", nil)])
+        XCTAssertEqual(emptied.displayText, "")
+        XCTAssertEqual(emptied.originalByteOffsetsByUTF16Index, [3])
+        let joined = apply("唐广告三", [("广告", nil), ("唐三", nil)])
+        XCTAssertEqual(joined.displayText, "")
+        XCTAssertEqual(joined.originalByteOffsetsByUTF16Index, [12])
+        let composedAfterReplacement = apply("eX", [("X", "\u{301}"), ("e", "A")])
+        XCTAssertEqual(Array(composedAfterReplacement.displayText.utf8), Array("A\u{301}".utf8))
+        XCTAssertEqual(composedAfterReplacement.originalByteOffsetsByUTF16Index, [0, 1, 2])
+        let equivalent = apply("é", [("e\u{301}", "A")])
+        XCTAssertEqual(equivalent.displayText, "A")
+        XCTAssertEqual(equivalent.originalByteOffsetsByUTF16Index, [0, 2])
+        let unsplittable = apply("👨‍👩‍👧‍👦", [("👨", nil)])
+        XCTAssertEqual(unsplittable.displayText, "👨‍👩‍👧‍👦")
+    }
+
+    func testFilterOptimizationMatchesLegacyTextAndEveryOffset() {
+        // 保留旧算法仅作为测试判定基准，对比原始字节及每个 UTF-16 位置，而不只比较显示文本。
+        func legacy(_ text: String, _ rules: [TextFilterRule]) -> FilteredReaderText {
+            var byteOffset = 0
+            var values: [(text: String, start: Int, end: Int)] = text.map {
+                let value = String($0)
+                let start = byteOffset
+                byteOffset += value.utf8.count
+                return (value, start, byteOffset)
+            }
+            for rule in rules where !rule.source.isEmpty {
+                let source = rule.source.map(String.init)
+                var result: [(text: String, start: Int, end: Int)] = []
+                var index = 0
+                while index < values.count {
+                    if index + source.count <= values.count,
+                       source.indices.allSatisfy({ values[index + $0].text == source[$0] }) {
+                        for character in rule.replacement ?? "" {
+                            result.append((String(character), values[index].start, values[index + source.count - 1].end))
+                        }
+                        index += source.count
+                    } else {
+                        result.append(values[index])
+                        index += 1
+                    }
+                }
+                values = result
+            }
+            var offsets = values.flatMap { value in Array(repeating: value.start, count: value.text.utf16.count) }
+            offsets.append(values.last?.end ?? byteOffset)
+            return FilteredReaderText(displayText: values.map(\.text).joined(), originalByteOffsetsByUTF16Index: offsets)
+        }
+        let sources = ["", "A", "B", "AB", "广告", "提示", "唐三", "🙂", "👨", "👨‍👩‍👧‍👦", "é", "e\u{301}", "\u{301}", "\r", "\n", "\r\n"]
+        let replacements: [String?] = [nil, "", "提示", "AB", "🙂", "e\u{301}", "\u{301}", "\r", "\n"]
+        let texts = ["", "ABC", "ABABABA", "唐广告三广告", "é e\u{301}🙂👨‍👩‍👧‍👦", "A\r\nB\n", "eX", "👨X👩"]
+        var seed: UInt64 = 0x1234_5678
+        func next(_ count: Int) -> Int {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1
+            return Int((seed >> 32) % UInt64(count))
+        }
+        for iteration in 0..<600 {
+            var text = texts[next(texts.count)]
+            if iteration % 3 == 0 { text += texts[next(texts.count)] }
+            let rules = (0..<(1 + next(8))).map { _ in
+                TextFilterRule(id: UUID(), bookID: UUID(), source: sources[next(sources.count)],
+                               replacement: replacements[next(replacements.count)], createdAt: Date())
+            }
+            let expected = legacy(text, rules)
+            let actual = ReaderTextFilter.apply(rules: rules, to: text)
+            XCTAssertEqual(Array(actual.displayText.utf8), Array(expected.displayText.utf8), "case \(iteration)")
+            XCTAssertEqual(actual.originalByteOffsetsByUTF16Index, expected.originalByteOffsetsByUTF16Index, "case \(iteration)")
+        }
+        let noMatches = (0..<20).map {
+            TextFilterRule(id: UUID(), bookID: UUID(), source: "无命中广告\($0)", replacement: nil, createdAt: Date())
+        }
+        let large = String(repeating: "正文🙂e\u{301}。\n", count: 4_000)
+        let actual = ReaderTextFilter.apply(rules: noMatches, to: large)
+        let expected = legacy(large, noMatches)
+        XCTAssertEqual(Array(actual.displayText.utf8), Array(expected.displayText.utf8))
+        XCTAssertEqual(actual.originalByteOffsetsByUTF16Index, expected.originalByteOffsetsByUTF16Index)
+    }
+
     func testPaginationMapPreservesOriginalOffsetsThroughFilteringAndTitleFormatting() throws {
         let rawText = "广告广告\r\n\r\n  第一章  \r\n  中文🙂é 正文  \r\n\r\n  目标段落  \r\n"
         let rule = TextFilterRule(id: UUID(), bookID: UUID(), source: "广告广告", replacement: nil, createdAt: Date())

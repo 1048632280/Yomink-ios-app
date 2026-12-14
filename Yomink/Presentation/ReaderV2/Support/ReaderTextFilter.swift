@@ -137,24 +137,27 @@ enum ReaderTextFilter {
             return identityFilteredText(for: originalText)
         }
 
-        var characters = originalText.map { character in
-            FilteredCharacter(
-                text: String(character),
-                originalByteOffset: 0
-            )
-        }
-        var offset = 0
-        for index in characters.indices {
-            characters[index].originalByteOffset = offset
-            offset += characters[index].text.utf8.count
-            characters[index].originalEndByteOffset = offset
-        }
-
+        var current: RuleText?
+        let originalSearch = originalText.decomposedStringWithCanonicalMapping as NSString
         for rule in activeRules {
-            apply(rule: rule, to: &characters)
+            let searchText = current.map { $0.searchText as NSString } ?? originalSearch
+            let source = rule.source.decomposedStringWithCanonicalMapping
+            // 未命中不创建字符位置数组，也不复制正文和位置映射。
+            guard searchText.range(of: source, options: .literal).location != NSNotFound else { continue }
+            let base = current ?? RuleText(originalText)
+            current = replacing(rule: rule, source: source, in: base, searchText: searchText) ?? base
         }
-
-        return filteredText(from: characters, fallbackEndOffset: offset)
+        guard let current else { return identityFilteredText(for: originalText) }
+        var offsets: [Int] = []
+        offsets.reserveCapacity(current.boundaries.last! + 1)
+        for index in current.starts.indices {
+            offsets.append(contentsOf: repeatElement(
+                current.starts[index], count: current.boundaries[index + 1] - current.boundaries[index]
+            ))
+        }
+        // 全删空仍指向原文末尾；最后保留字符的终点不能借用下一个字符的起点。
+        offsets.append(current.ends.last ?? originalText.utf8.count)
+        return FilteredReaderText(displayText: current.text, originalByteOffsetsByUTF16Index: offsets)
     }
 
     private static func removingBlankLines(from filtered: FilteredReaderText) -> FilteredReaderText {
@@ -210,101 +213,126 @@ enum ReaderTextFilter {
         )
     }
 
-    private static func apply(
-        rule: TextFilterRule,
-        to characters: inout [FilteredCharacter]
-    ) {
-        let sourceCharacters = Array(rule.source)
-        guard sourceCharacters.isEmpty == false,
-              characters.isEmpty == false
-        else {
-            return
-        }
+    /// 仅保存字符边界和原文起止位置，不持有正文逐字 String 数组。
+    private struct RuleText {
+        var text: String
+        var boundaries: [Int]
+        // 搜索副本按旧字符边界规范分解，既支持规范等价，也不把替换后新组合的字符重新分段。
+        var searchText: String
+        var searchBoundaries: [Int]
+        var starts: [Int]
+        var ends: [Int]
 
-        let replacement = rule.replacement ?? ""
-        var result: [FilteredCharacter] = []
-        result.reserveCapacity(characters.count)
-
-        var index = 0
-        while index < characters.count {
-            if matches(sourceCharacters, in: characters, at: index) {
-                let originalOffset = characters[index].originalByteOffset
-                let originalEndOffset = characters[
-                    min(index + sourceCharacters.count - 1, characters.count - 1)
-                ].originalEndByteOffset
-                for replacementCharacter in replacement {
-                    result.append(
-                        FilteredCharacter(
-                            text: String(replacementCharacter),
-                            originalByteOffset: originalOffset,
-                            originalEndByteOffset: originalEndOffset
-                        )
-                    )
-                }
-                index += sourceCharacters.count
-            } else {
-                result.append(characters[index])
-                index += 1
+        init(_ text: String) {
+            self.text = text
+            boundaries = [0]
+            searchText = text.decomposedStringWithCanonicalMapping
+            searchBoundaries = [0]
+            starts = []
+            ends = []
+            var byteOffset = 0
+            var utf16Offset = 0
+            for character in text {
+                starts.append(byteOffset)
+                let value = String(character)
+                byteOffset += value.utf8.count
+                utf16Offset += value.utf16.count
+                ends.append(byteOffset)
+                boundaries.append(utf16Offset)
+                searchBoundaries.append(searchBoundaries.last! + value.decomposedStringWithCanonicalMapping.utf16.count)
             }
         }
 
-        characters = result
+        init(text: String, boundaries: [Int], searchText: String, searchBoundaries: [Int], starts: [Int], ends: [Int]) {
+            self.text = text
+            self.boundaries = boundaries
+            self.searchText = searchText
+            self.searchBoundaries = searchBoundaries
+            self.starts = starts
+            self.ends = ends
+        }
+
+        func characterIndex(at offset: Int) -> Int? {
+            var low = 0
+            var high = searchBoundaries.count
+            while low < high {
+                let middle = (low + high) / 2
+                if searchBoundaries[middle] < offset { low = middle + 1 } else { high = middle }
+            }
+            return low < searchBoundaries.count && searchBoundaries[low] == offset ? low : nil
+        }
     }
 
-    private static func matches(
-        _ sourceCharacters: [Character],
-        in characters: [FilteredCharacter],
-        at index: Int
-    ) -> Bool {
-        guard index + sourceCharacters.count <= characters.count else {
-            return false
+    private static func replacing(rule: TextFilterRule, source: String, in base: RuleText, searchText: NSString) -> RuleText? {
+        let sourceCharacters = rule.source.map(String.init)
+        let nsText = base.text as NSString
+        let replacement = rule.replacement ?? ""
+        let replacementCharacters = replacement.map(String.init)
+        let replacementSearch = replacementCharacters.map { $0.decomposedStringWithCanonicalMapping }
+        var parts: [String] = []
+        var searchParts: [String] = []
+        var boundaries = [0]
+        var searchBoundaries = [0]
+        var starts: [Int] = []
+        var ends: [Int] = []
+        var cursor = 0
+        var scanOffset = 0
+        var didReplace = false
+
+        func appendUnchanged(until end: Int) {
+            guard cursor < end else { return }
+            let lower = base.boundaries[cursor]
+            let upper = base.boundaries[end]
+            parts.append(nsText.substring(with: NSRange(location: lower, length: upper - lower)))
+            let shift = boundaries.last! - lower
+            boundaries.append(contentsOf: base.boundaries[(cursor + 1)...end].lazy.map { $0 + shift })
+            let searchLower = base.searchBoundaries[cursor]
+            let searchUpper = base.searchBoundaries[end]
+            searchParts.append(searchText.substring(with: NSRange(location: searchLower, length: searchUpper - searchLower)))
+            let searchShift = searchBoundaries.last! - searchLower
+            searchBoundaries.append(contentsOf: base.searchBoundaries[(cursor + 1)...end].lazy.map { $0 + searchShift })
+            starts.append(contentsOf: base.starts[cursor..<end])
+            ends.append(contentsOf: base.ends[cursor..<end])
         }
 
-        for offset in sourceCharacters.indices where characters[index + offset].text != String(sourceCharacters[offset]) {
-            return false
+        while scanOffset < searchText.length {
+            let match = searchText.range(of: source, options: .literal, range: NSRange(
+                location: scanOffset, length: searchText.length - scanOffset
+            ))
+            guard match.location != NSNotFound else { break }
+            // NSString 按区间查找，仍校验旧实现的字符边界及规范等价，不能截断 Emoji 或组合字符。
+            if let first = base.characterIndex(at: match.location),
+               let end = base.characterIndex(at: NSMaxRange(match)),
+               end - first == sourceCharacters.count,
+               sourceCharacters.indices.allSatisfy({ index in
+                   let start = base.boundaries[first + index]
+                   let length = base.boundaries[first + index + 1] - start
+                   return nsText.substring(with: NSRange(location: start, length: length)) == sourceCharacters[index]
+               }) {
+                appendUnchanged(until: first)
+                if !replacementCharacters.isEmpty {
+                    parts.append(replacement)
+                    searchParts.append(replacementSearch.joined())
+                    for index in replacementCharacters.indices {
+                        boundaries.append(boundaries.last! + replacementCharacters[index].utf16.count)
+                        searchBoundaries.append(searchBoundaries.last! + replacementSearch[index].utf16.count)
+                        starts.append(base.starts[first])
+                        ends.append(base.ends[end - 1])
+                    }
+                }
+                cursor = end
+                didReplace = true
+                scanOffset = NSMaxRange(match)
+            } else {
+                // 无效命中可能与下一处合法命中重叠，不能直接跳过整个命中范围。
+                scanOffset = match.location + 1
+            }
         }
-        return true
-    }
-
-    private static func filteredText(
-        from characters: [FilteredCharacter],
-        fallbackEndOffset: Int
-    ) -> FilteredReaderText {
-        let visibleCharacters = characters.filter { !$0.text.isEmpty }
-        guard visibleCharacters.isEmpty == false else {
-            return FilteredReaderText(
-                displayText: "",
-                originalByteOffsetsByUTF16Index: [fallbackEndOffset]
-            )
-        }
-
-        var textParts: [String] = []
-        textParts.reserveCapacity(visibleCharacters.count)
-        var offsets: [Int] = []
-        offsets.reserveCapacity(visibleCharacters.count + 1)
-
-        for character in visibleCharacters {
-            textParts.append(character.text)
-            let utf16Length = character.text.utf16.count
-            offsets.append(
-                contentsOf: Array(
-                    repeating: character.originalByteOffset,
-                    count: utf16Length
-                )
-            )
-        }
-        offsets.append(visibleCharacters.last?.originalEndByteOffset ?? fallbackEndOffset)
-
-        return FilteredReaderText(
-            displayText: textParts.joined(),
-            originalByteOffsetsByUTF16Index: offsets
-        )
-    }
-
-    private struct FilteredCharacter {
-        var text: String
-        var originalByteOffset: Int
-        var originalEndByteOffset: Int = 0
+        guard didReplace else { return nil }
+        appendUnchanged(until: base.starts.count)
+        return RuleText(text: parts.joined(), boundaries: boundaries,
+                        searchText: searchParts.joined(), searchBoundaries: searchBoundaries,
+                        starts: starts, ends: ends)
     }
 }
 
