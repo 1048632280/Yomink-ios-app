@@ -119,11 +119,20 @@ struct LibraryTagsPage: View {
         if editMode.isEditing {
             LibraryTagListRow(usage: usage, countText: countText(for: usage.bookCount))
         } else {
-            NavigationLink {
-                TaggedBooksPage(tag: usage.tag, repository: repository, sortOrder: sortOrder, onOpenBook: onOpenBook)
+            // 可见内容独立于隐藏导航链接，避免 iOS 15 侧滑返回时链接标签变灰。
+            Button {
+                selectedUsage = usage
             } label: {
-                LibraryTagListRow(usage: usage, countText: countText(for: usage.bookCount))
+                HStack(spacing: 8) {
+                    LibraryTagListRow(usage: usage, countText: countText(for: usage.bookCount))
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(Color(uiColor: .tertiaryLabel))
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
         }
     }
 

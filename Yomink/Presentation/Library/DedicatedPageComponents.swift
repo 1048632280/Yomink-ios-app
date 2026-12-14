@@ -108,18 +108,20 @@ struct LibraryTextPrompt: UIViewControllerRepresentable {
             alert.addAction(UIAlertAction(title: NSLocalizedString("common.cancel", comment: ""), style: .cancel) { [weak self] _ in
                 self?.parent.cancelAction()
             })
-            let confirm = UIAlertAction(title: NSLocalizedString("common.save", comment: ""), style: .default) { [weak self, weak alert] _ in
-                guard let self, let alert else { return }
-                // 名称输入框完全离场后再执行保存，失败/重名提示不会与其争抢呈现。
-                alert.dismiss(animated: true) {
-                    self.parent.confirmAction()
-                    self.parent.cancelAction()
-                }
+            let confirm = UIAlertAction(title: NSLocalizedString("common.save", comment: ""), style: .default) { [weak self] _ in
+                self?.confirm()
             }
             confirm.isEnabled = !parent.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             confirmButton = confirm
             alert.addAction(confirm)
             controller.present(alert, animated: true)
+        }
+        func confirm() {
+            // 关闭弹窗由 UIKit 负责，保存与清理不依赖二次 dismiss 的完成回调。
+            DispatchQueue.main.async {
+                self.parent.confirmAction()
+                self.parent.cancelAction()
+            }
         }
         @objc private func textChanged(_ field: UITextField) {
             parent.text = field.text ?? ""

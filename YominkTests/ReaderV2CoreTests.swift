@@ -1657,6 +1657,26 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testNativeTextPromptConfirmsThenClearsWithoutPresentedAlert() async {
+        var draft = "新标签"
+        var events: [String] = []
+        let completed = expectation(description: "保存并清理名称输入状态")
+        let prompt = LibraryTextPrompt(
+            titleKey: "tags.new", messageKey: "tags.name.message",
+            text: Binding(get: { draft }, set: { draft = $0 }), placeholder: "标签名",
+            confirmAction: { events.append("保存:" + draft) },
+            cancelAction: { draft = ""; events.append("清理"); completed.fulfill() }
+        )
+        let coordinator = LibraryTextPrompt.Coordinator(parent: prompt)
+        // 没有任何弹窗可供 dismiss 时，也必须执行保存，再清理草稿。
+        coordinator.confirm()
+        XCTAssertTrue(events.isEmpty)
+        await fulfillment(of: [completed], timeout: 2)
+        XCTAssertEqual(events, ["保存:新标签", "清理"])
+        XCTAssertEqual(draft, "")
+    }
+
+    @MainActor
     func testNativeScopeSheetUsesSystemDetentsAndUpdatesDismissal() throws {
         var isPresented = true
         let sheet = LibrarySelectionSheet(
