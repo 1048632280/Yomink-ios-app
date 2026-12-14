@@ -22,6 +22,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     private var originalTagIDs: Set<UUID> = []
     private weak var previousPopDelegate: UIGestureRecognizerDelegate?
     private weak var previousNavigationDelegate: UINavigationControllerDelegate?
+    private weak var protectedNavigationController: UINavigationController?
     private var discardsChanges = false
 
     init(
@@ -62,6 +63,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         if let navigationController, navigationController.delegate !== self {
+            protectedNavigationController = navigationController
             previousNavigationDelegate = navigationController.delegate
             navigationController.delegate = self
         }
@@ -87,7 +89,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         // UIKit 在 willDisappear 之后才询问交互控制器；提前归还会把可取消转场变成普通 pop。
-        if let navigationController, navigationController.delegate === self {
+        if let navigationController = protectedNavigationController, navigationController.delegate === self {
             navigationController.delegate = previousNavigationDelegate
         }
     }
@@ -164,11 +166,12 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     var wantsInteractiveStart: Bool { true }
 
     func startInteractiveTransition(_ transitionContext: UIViewControllerContextTransitioning) {
-        // 交互式取消才会让 UIKit 恢复导航栈；只 completeTransition(false) 不足以阻止 pop。
-        // 不绘制替代返回按钮或转场，直接取消离场并在恢复后显示确认。
-        transitionContext.cancelInteractiveTransition()
-        transitionContext.completeTransition(false)
-        DispatchQueue.main.async { [weak self] in self?.confirmDiscardChanges() }
+        // 等 pop 调用完成导航栈初始化后再取消，否则同步恢复会被尚未结束的 pop 覆盖。
+        DispatchQueue.main.async { [weak self] in
+            transitionContext.cancelInteractiveTransition()
+            transitionContext.completeTransition(false)
+            DispatchQueue.main.async { [weak self] in self?.confirmDiscardChanges() }
+        }
     }
 
     private func confirmDiscardChanges() {

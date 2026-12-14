@@ -2678,6 +2678,7 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertFalse(editor.hasUnsavedChanges)
         navigation.popViewController(animated: true)
         try await waitForImportUI { navigation.topViewController === root && navigation.transitionCoordinator == nil }
+        XCTAssertNil(navigation.delegate, "真正离场后应归还原来的导航代理")
     }
 
     @MainActor
