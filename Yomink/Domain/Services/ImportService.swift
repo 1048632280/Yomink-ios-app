@@ -385,18 +385,26 @@ final class ImportService {
                 }
                 try Task.checkCancellation()
 
+                let chapters = chapterIndexer.indexChapters(for: candidate.decodedText.text)
+                var intro = candidate.sourceIntro
+                if intro == nil, let first = chapters.first {
+                    let text = candidate.decodedText.text
+                    let start = text.utf8.index(text.utf8.startIndex, offsetBy: first.startOffset)
+                    let end = text.utf8.index(text.utf8.startIndex, offsetBy: first.endOffset)
+                    intro = Self.generatedIntro(from: text[String.Index(start, within: text)!..<String.Index(end, within: text)!])
+                }
                 let importedAt = Date()
                 let draft = ImportedBookDraft(
                     id: candidate.bookID,
                     title: candidate.sourceTitle,
                     author: candidate.sourceAuthor,
-                    intro: candidate.sourceIntro,
+                    intro: intro,
                     fileName: candidate.sourceFileName,
                     fileSize: Int64(candidate.utf8Data.count),
                     encoding: candidate.decodedText.encodingName,
                     wordCount: Self.visibleCharacterCount(in: candidate.decodedText.text),
                     contentHash: candidate.contentHash,
-                    chapters: chapterIndexer.indexChapters(for: candidate.decodedText.text),
+                    chapters: chapters,
                     importedAt: importedAt,
                     importSourceDisplayPath: candidate.sourceDisplayPath,
                     sourcePath: candidate.contentPath,
@@ -586,6 +594,25 @@ final class ImportService {
             }
         }
         return fileName
+    }
+
+    // 只查看首章开头最多 161 个字符，不测量排版，也不处理阅读过滤规则。
+    static func generatedIntro(from text: Substring) -> String? {
+        let sample = Array(text.drop(while: { $0.isWhitespace }).prefix(161))
+        guard !sample.isEmpty else { return nil }
+        if sample.count <= 100 {
+            return String(sample).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let limit = min(160, sample.count)
+        var bestEnd: Int?
+        for index in 79..<limit where "。！？.!?".contains(sample[index]) || sample[index].isNewline {
+            var end = index + 1
+            if end < limit, "”’」』\"'".contains(sample[end]) { end += 1 }
+            if bestEnd == nil || abs(end - 100) < abs(bestEnd! - 100) { bestEnd = end }
+        }
+        let end = bestEnd ?? limit
+        let result = String(sample.prefix(end)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return result + (bestEnd == nil && sample.count > end ? "…" : "")
     }
 
     private static func normalizedTitle(_ title: String?, fallback: String) -> String {

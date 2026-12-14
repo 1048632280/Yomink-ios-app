@@ -12,6 +12,9 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     private let authorTextField = UITextField()
     private let tagsButton = UIButton(type: .system)
     private let introTextView = UITextView()
+    private let introPlaceholderLabel = UILabel()
+    private var introHeightConstraint: NSLayoutConstraint!
+    private var isSaving = false
     private var availableTagNames: [UUID: String] = [:]
     private var selectedTagIDs: Set<UUID> = []
     private var hasLoadedTags = false
@@ -58,6 +61,46 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
         }
     }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        updateIntroLayout()
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if isViewLoaded {
+            introPlaceholderLabel.font = .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
+            view.setNeedsLayout()
+        }
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        updateIntroLayout()
+    }
+
+    private func updateIntroLayout() {
+        introPlaceholderLabel.isHidden = !introTextView.text.isEmpty
+        guard introTextView.bounds.width > 0 else { return }
+        let width = introTextView.bounds.width
+        let padding = introTextView.textContainer.lineFragmentPadding
+        introPlaceholderLabel.frame = CGRect(x: 10 + padding, y: 12,
+            width: max(0, width - 20 - padding * 2), height: introPlaceholderLabel.font.lineHeight)
+        let fittingHeight = ceil(introTextView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+        let height = min(200, max(120, fittingHeight))
+        let scrolls = fittingHeight > 200
+        if introTextView.isScrollEnabled != scrolls { introTextView.isScrollEnabled = scrolls }
+        if introHeightConstraint.constant != height { introHeightConstraint.constant = height }
+    }
+
+    @objc private func titleTextChanged() {
+        updateSaveButton()
+    }
+
+    private func updateSaveButton() {
+        let title = titleTextField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        navigationItem.rightBarButtonItem?.isEnabled = hasLoadedTags && !isSaving && !title.isEmpty
+    }
+
     private func configureFields() {
         configureTextField(
             titleTextField,
@@ -65,6 +108,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
         )
         titleTextField.text = book.title
         titleTextField.returnKeyType = .next
+        titleTextField.addTarget(self, action: #selector(titleTextChanged), for: .editingChanged)
         titleTextField.addTarget(
             self,
             action: #selector(titleReturnTapped),
@@ -92,6 +136,15 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
         introTextView.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
         introTextView.delegate = self
         introTextView.translatesAutoresizingMaskIntoConstraints = false
+        introTextView.isScrollEnabled = false
+        introPlaceholderLabel.text = NSLocalizedString("reader.bookDetail.introPlaceholder", comment: "")
+        introPlaceholderLabel.font = .preferredFont(forTextStyle: .body)
+        introPlaceholderLabel.adjustsFontForContentSizeCategory = true
+        introPlaceholderLabel.textColor = .placeholderText
+        introPlaceholderLabel.isUserInteractionEnabled = false
+        introTextView.addSubview(introPlaceholderLabel)
+        introHeightConstraint = introTextView.heightAnchor.constraint(equalToConstant: 120)
+        introHeightConstraint.isActive = true
     }
 
     private func configureTextField(
@@ -108,6 +161,13 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     }
 
     private func configureTagsButton() {
+        var configuration = UIButton.Configuration.plain()
+        configuration.image = UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+        configuration.imagePlacement = .trailing
+        configuration.imagePadding = 8
+        configuration.contentInsets = .zero
+        configuration.baseForegroundColor = .secondaryLabel
+        tagsButton.configuration = configuration
         tagsButton.contentHorizontalAlignment = .right
         tagsButton.titleLabel?.font = .preferredFont(forTextStyle: .body)
         tagsButton.titleLabel?.adjustsFontForContentSizeCategory = true
@@ -160,9 +220,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
             stackView.leadingAnchor.constraint(equalTo: scrollView.frameLayoutGuide.leadingAnchor, constant: 16),
             stackView.trailingAnchor.constraint(equalTo: scrollView.frameLayoutGuide.trailingAnchor, constant: -16),
             stackView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 16),
-            stackView.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -16),
-
-            introTextView.heightAnchor.constraint(greaterThanOrEqualToConstant: 180)
+            stackView.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -16)
         ])
     }
 
@@ -177,6 +235,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
         titleLabel.textColor = .label
         titleLabel.setContentHuggingPriority(.required, for: .horizontal)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.numberOfLines = 0
         titleLabel.widthAnchor.constraint(equalToConstant: 64).isActive = true
 
         let row = UIStackView(arrangedSubviews: [titleLabel, content])
@@ -230,7 +289,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     }
 
     @objc private func tagsButtonTapped() {
-        guard hasLoadedTags else { return }
+        guard hasLoadedTags else { loadTags(); return }
         let navigationActions = BookTagPickerNavigationActions()
         let picker = ReaderBookTagPickerHostView(
             repository: repository,
@@ -264,10 +323,11 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     }
 
     @objc private func saveButtonTapped() {
-        guard hasLoadedTags, navigationItem.rightBarButtonItem?.isEnabled == true else { return }
+        let title = titleTextField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard hasLoadedTags, !isSaving, !title.isEmpty else { return }
         view.endEditing(true)
-        navigationItem.rightBarButtonItem?.isEnabled = false
-        let title = titleTextField.text ?? book.title
+        isSaving = true
+        updateSaveButton()
         let author = authorTextField.text
         let intro = introTextView.text
         let tagIDs = selectedTagIDs
@@ -291,7 +351,8 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
                 }
             } catch {
                 await MainActor.run {
-                    self.navigationItem.rightBarButtonItem?.isEnabled = true
+                    self.isSaving = false
+                    self.updateSaveButton()
                     self.showError(error)
                 }
             }
@@ -301,6 +362,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     private func loadTags() {
         guard !isLoadingTags, !hasLoadedTags else { return }
         isLoadingTags = true
+        tagsButton.isEnabled = false
         let bookID = book.id
         let repository = repository
         Task { [weak self] in
@@ -326,13 +388,16 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
                     self.isLoadingTags = false
                     self.hasLoadedTags = true
                     self.tagsButton.isEnabled = true
-                    self.navigationItem.rightBarButtonItem?.isEnabled = true
+                    self.updateSaveButton()
                     self.updateTagsButtonTitle()
                 }
             } catch {
                 await MainActor.run {
-                    self?.isLoadingTags = false
-                    self?.showError(error)
+                    guard let self else { return }
+                    self.isLoadingTags = false
+                    self.tagsButton.isEnabled = true
+                    self.tagsButton.setTitle(NSLocalizedString("reader.bookDetail.retryTags", comment: ""), for: .normal)
+                    self.showError(error, retry: { [weak self] in self?.loadTags() })
                 }
             }
         }
@@ -399,13 +464,18 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
         }
     }
 
-    private func showError(_ error: Error) {
+    private func showError(_ error: Error, retry: (() -> Void)? = nil) {
         let alert = UIAlertController(
             title: NSLocalizedString("reader.error.title", comment: ""),
             message: error.localizedDescription,
             preferredStyle: .alert
         )
-        alert.addAction(UIAlertAction(title: NSLocalizedString("common.ok", comment: ""), style: .default))
+        if let retry {
+            alert.addAction(UIAlertAction(title: NSLocalizedString("common.retry", comment: ""), style: .default) { _ in retry() })
+            alert.addAction(UIAlertAction(title: NSLocalizedString("common.cancel", comment: ""), style: .cancel))
+        } else {
+            alert.addAction(UIAlertAction(title: NSLocalizedString("common.ok", comment: ""), style: .default))
+        }
         present(alert, animated: true)
     }
 }

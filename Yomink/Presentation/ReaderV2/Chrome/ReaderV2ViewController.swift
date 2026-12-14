@@ -1767,7 +1767,6 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         let detailViewController = ReaderBookDetailViewController(
             book: book,
             repository: repository,
-            fileStore: fileStore,
             chapters: chapters,
             selectedChapterIndex: selectedChapterIndex(),
             onBookUpdated: { [weak self] updatedBook in

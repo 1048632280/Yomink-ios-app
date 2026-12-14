@@ -5,7 +5,6 @@ import UIKit
 final class ReaderBookDetailViewController: UIViewController {
     private var book: Book
     private let repository: any LibraryRepository
-    private let fileStore: AppFileStore
     private let chapters: [Chapter]
     private let selectedChapterIndex: Int
     private let onBookUpdated: (Book) -> Void
@@ -20,7 +19,6 @@ final class ReaderBookDetailViewController: UIViewController {
     init(
         book: Book,
         repository: any LibraryRepository,
-        fileStore: AppFileStore,
         chapters: [Chapter],
         selectedChapterIndex: Int,
         onBookUpdated: @escaping (Book) -> Void,
@@ -29,7 +27,6 @@ final class ReaderBookDetailViewController: UIViewController {
     ) {
         self.book = book
         self.repository = repository
-        self.fileStore = fileStore
         self.chapters = chapters
         self.selectedChapterIndex = selectedChapterIndex
         self.onBookUpdated = onBookUpdated
@@ -64,7 +61,12 @@ final class ReaderBookDetailViewController: UIViewController {
         configureLayout()
         render()
         loadTags()
-        loadIntroFallbackIfNeeded()
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory,
+           isViewLoaded { render() }
     }
 
     private func configureCloseButtonIfNeeded() {
@@ -120,7 +122,7 @@ final class ReaderBookDetailViewController: UIViewController {
 
         let titleLabel = UILabel()
         titleLabel.text = book.title
-        titleLabel.font = .preferredFont(forTextStyle: .headline)
+        titleLabel.font = .preferredFont(forTextStyle: .headline, compatibleWith: traitCollection)
         titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.numberOfLines = 2
 
@@ -128,7 +130,9 @@ final class ReaderBookDetailViewController: UIViewController {
         authorLabel.text = book.author?.isEmpty == false
             ? book.author
             : NSLocalizedString("reader.bookDetail.unknownAuthor", comment: "")
-        authorLabel.font = .preferredFont(forTextStyle: .subheadline)
+        authorLabel.font = .preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection)
+        authorLabel.adjustsFontForContentSizeCategory = true
+        authorLabel.numberOfLines = 0
         authorLabel.textColor = .secondaryLabel
 
         let wordCountLabel = UILabel()
@@ -136,7 +140,9 @@ final class ReaderBookDetailViewController: UIViewController {
             format: NSLocalizedString("reader.bookDetail.wordCount", comment: ""),
             book.wordCount
         )
-        wordCountLabel.font = .preferredFont(forTextStyle: .footnote)
+        wordCountLabel.font = .preferredFont(forTextStyle: .footnote, compatibleWith: traitCollection)
+        wordCountLabel.adjustsFontForContentSizeCategory = true
+        wordCountLabel.numberOfLines = 0
         wordCountLabel.textColor = .secondaryLabel
 
         let textStack = UIStackView(arrangedSubviews: [
@@ -150,7 +156,7 @@ final class ReaderBookDetailViewController: UIViewController {
 
         let row = UIStackView(arrangedSubviews: [cover, textStack])
         row.axis = .horizontal
-        row.alignment = .fill
+        row.alignment = .top
         row.spacing = 14
         NSLayoutConstraint.activate([
             cover.widthAnchor.constraint(equalToConstant: 86),
@@ -174,9 +180,10 @@ final class ReaderBookDetailViewController: UIViewController {
         let titleLabel = sectionTitle(NSLocalizedString("reader.bookDetail.intro", comment: ""))
         introLabel.text = displayedIntro
         introLabel.textColor = .secondaryLabel
-        introLabel.font = .preferredFont(forTextStyle: .body)
+        introLabel.font = .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
         introLabel.adjustsFontForContentSizeCategory = true
-        introLabel.numberOfLines = 0
+        introLabel.numberOfLines = max(1, Int(200 / introLabel.font.lineHeight))
+        introLabel.lineBreakMode = .byTruncatingTail
 
         let stack = UIStackView(arrangedSubviews: [titleLabel, introLabel])
         stack.axis = .vertical
@@ -210,7 +217,9 @@ final class ReaderBookDetailViewController: UIViewController {
         let allCatalogButton = UIButton(type: .system)
         allCatalogButton.setTitle(NSLocalizedString("reader.bookDetail.showAllCatalog", comment: ""), for: .normal)
         allCatalogButton.contentHorizontalAlignment = .leading
-        allCatalogButton.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        allCatalogButton.titleLabel?.font = .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
+        allCatalogButton.titleLabel?.adjustsFontForContentSizeCategory = true
+        allCatalogButton.titleLabel?.numberOfLines = 0
         allCatalogButton.addTarget(self, action: #selector(showCatalogButtonTapped), for: .touchUpInside)
 
         let stack = UIStackView(arrangedSubviews: [
@@ -242,7 +251,7 @@ final class ReaderBookDetailViewController: UIViewController {
     private func sectionTitle(_ text: String) -> UILabel {
         let label = UILabel()
         label.text = text
-        label.font = .preferredFont(forTextStyle: .headline)
+        label.font = .preferredFont(forTextStyle: .headline, compatibleWith: traitCollection)
         label.adjustsFontForContentSizeCategory = true
         return label
     }
@@ -250,7 +259,8 @@ final class ReaderBookDetailViewController: UIViewController {
     private func secondaryLabel(_ text: String) -> UILabel {
         let label = UILabel()
         label.text = text
-        label.font = .preferredFont(forTextStyle: .body)
+        label.font = .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
+        label.adjustsFontForContentSizeCategory = true
         label.textColor = .secondaryLabel
         label.numberOfLines = 0
         return label
@@ -258,53 +268,7 @@ final class ReaderBookDetailViewController: UIViewController {
 
     private var displayedIntro: String {
         let intro = book.intro?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if intro.isEmpty {
-            return chapters.isEmpty
-                ? NSLocalizedString("reader.bookDetail.emptyIntro", comment: "")
-                : NSLocalizedString("reader.bookDetail.loadingIntro", comment: "")
-        }
-        return intro
-    }
-
-    private func loadIntroFallbackIfNeeded() {
-        guard (book.intro ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let chapter = chapters.first
-        else {
-            return
-        }
-
-        let book = book
-        let fileStore = fileStore
-        Task { [weak self] in
-            let text: String
-            do {
-                text = try await ChapterTextReader.readTextAsync(
-                    book: book,
-                    chapter: chapter,
-                    fileStore: fileStore
-                )
-            } catch {
-                await MainActor.run {
-                    self?.showError(error)
-                }
-                return
-            }
-            let intro = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
-            await MainActor.run {
-                guard let self else {
-                    return
-                }
-                guard (self.book.intro ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    return
-                }
-                if intro.isEmpty {
-                    self.introLabel.text = NSLocalizedString("reader.bookDetail.emptyIntro", comment: "")
-                } else {
-                    self.book.intro = intro
-                    self.introLabel.text = intro
-                }
-            }
-        }
+        return intro.isEmpty ? NSLocalizedString("reader.bookDetail.emptyIntro", comment: "") : intro
     }
 
     private func loadTags() {
@@ -344,7 +308,6 @@ final class ReaderBookDetailViewController: UIViewController {
             self.onBookUpdated(updatedBook)
             self.render()
             self.loadTags()
-            self.loadIntroFallbackIfNeeded()
         }
         navigationController?.pushViewController(editViewController, animated: true)
     }
@@ -373,14 +336,16 @@ final class ReaderBookDetailViewController: UIViewController {
 
 }
 
-private final class ReaderTagBubbleWrapView: UIView {
+final class ReaderTagBubbleWrapView: UIView {
     private var arrangedViews: [UIView] = []
     private let itemSpacing: CGFloat = 8
     private let lineSpacing: CGFloat = 8
+    private var measuredWidth: CGFloat = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
+        tintColor = UIColor(named: "AccentColor")
     }
 
     @available(*, unavailable)
@@ -394,7 +359,7 @@ private final class ReaderTagBubbleWrapView: UIView {
         if tags.isEmpty {
             let label = UILabel()
             label.text = NSLocalizedString("tags.none", comment: "")
-            label.font = .preferredFont(forTextStyle: .body)
+            label.font = .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
             label.adjustsFontForContentSizeCategory = true
             label.textColor = .secondaryLabel
             arrangedViews = [label]
@@ -413,7 +378,19 @@ private final class ReaderTagBubbleWrapView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        if measuredWidth != bounds.width {
+            measuredWidth = bounds.width
+            invalidateIntrinsicContentSize()
+        }
         _ = layoutArrangedViews(maxWidth: bounds.width, shouldApplyFrames: true)
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
+            invalidateIntrinsicContentSize()
+            setNeedsLayout()
+        }
     }
 
     override var intrinsicContentSize: CGSize {
@@ -437,7 +414,8 @@ private final class ReaderTagBubbleWrapView: UIView {
         var rowHeight: CGFloat = 0
 
         for view in arrangedViews {
-            let size = view.intrinsicContentSize
+            let intrinsic = view.intrinsicContentSize
+            let size = CGSize(width: min(intrinsic.width, availableWidth), height: intrinsic.height)
             if x > 0,
                x + size.width > availableWidth {
                 x = 0
@@ -466,21 +444,31 @@ private final class ReaderTagBubbleLabel: UILabel {
     override init(frame: CGRect) {
         super.init(frame: frame)
         let baseFont = UIFont.systemFont(
-            ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize,
+            ofSize: 15,
             weight: .medium
         )
-        font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: baseFont)
+        font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: baseFont, compatibleWith: traitCollection)
         adjustsFontForContentSizeCategory = true
-        textColor = tintColor
-        backgroundColor = tintColor.withAlphaComponent(0.12)
+        updateColors()
         layer.cornerRadius = 8
         layer.masksToBounds = true
         numberOfLines = 1
+        lineBreakMode = .byTruncatingTail
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func tintColorDidChange() {
+        super.tintColorDidChange()
+        updateColors()
+    }
+
+    private func updateColors() {
+        textColor = tintColor
+        backgroundColor = tintColor.withAlphaComponent(0.12)
     }
 
     override func drawText(in rect: CGRect) {

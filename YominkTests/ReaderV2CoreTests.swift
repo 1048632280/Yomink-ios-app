@@ -2160,7 +2160,7 @@ final class ReaderV2CoreTests: XCTestCase {
             book: fixture.book, fileStore: fixture.fileStore, chapters: fixture.chapters,
             filterRules: [], initialKeyword: "目标", onSelect: { _ in }
         )
-        let window = makeTestWindow()
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = controller
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
@@ -2253,7 +2253,7 @@ final class ReaderV2CoreTests: XCTestCase {
             book: fixture.book, fileStore: fixture.fileStore, chapters: fixture.chapters,
             filterRules: [], initialKeyword: "不存在", onSelect: { _ in }
         )
-        let window = makeTestWindow()
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = controller
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
@@ -2302,7 +2302,7 @@ final class ReaderV2CoreTests: XCTestCase {
             book: fixture.book, fileStore: fixture.fileStore, chapters: fixture.chapters,
             filterRules: [], initialKeyword: "目标", onSelect: { _ in }
         )
-        let window = makeTestWindow()
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = controller
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
@@ -2384,6 +2384,178 @@ final class ReaderV2CoreTests: XCTestCase {
         }
         XCTAssertEqual(table.numberOfSections, 1)
         if table.numberOfSections > 0 { XCTAssertEqual(table.numberOfRows(inSection: 0), 1) }
+    }
+
+    func testGeneratedIntroUsesNaturalBoundaryAndOnlyBoundedPrefix() {
+        func intro(_ text: String) -> String? { ImportService.generatedIntro(from: text[...]) }
+        XCTAssertNil(intro(" \n　\r\n"))
+        XCTAssertEqual(intro("　\n短简介。  "), "短简介。")
+        let sentence = String(repeating: "文", count: 98) + "。”"
+        XCTAssertEqual(intro(sentence + String(repeating: "后", count: 200)), sentence)
+        let paragraph = String(repeating: "字", count: 99)
+        XCTAssertEqual(intro(paragraph + "\r\n" + String(repeating: "后", count: 100)), paragraph)
+        XCTAssertEqual(intro(String(repeating: "🙂", count: 200)), String(repeating: "🙂", count: 160) + "…")
+        XCTAssertEqual(intro(String(repeating: "e\u{301}", count: 120)), String(repeating: "e\u{301}", count: 120))
+    }
+
+    @MainActor
+    func testImportPersistsGeneratedIntroOnceAndPreservesUserIntro() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let text = "　\n" + String(repeating: "首", count: 99) + "。\n" + String(repeating: "后", count: 300)
+        let source = fixture.fileStore.contentURL(for: fixture.book.id)
+        try Data(text.utf8).write(to: source)
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        let imported = try await service.importBook(from: source)
+        XCTAssertEqual(imported.intro, String(repeating: "首", count: 99) + "。")
+        let loaded = try await repository.fetchBooks(scope: .all, sortOrder: .lastReadAt)
+        XCTAssertEqual(loaded.first?.intro, imported.intro)
+        let manualSource = source.deletingLastPathComponent().appendingPathComponent("manual.txt")
+        try Data((text + "不同正文").utf8).write(to: manualSource)
+        let manual = try await service.importBook(from: manualSource,
+            metadata: ImportBookMetadata(title: "手填", author: nil, intro: "我的完整简介"))
+        XCTAssertEqual(manual.intro, "我的完整简介")
+    }
+
+    @MainActor
+    func testDetailDoesNotFillEmptyIntroWhenEditingOtherMetadata() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let imported = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let book = try await repository.updateBookDetails(id: imported.id, title: imported.title, author: nil, intro: nil)
+        var saved: Book?
+        let page = ReaderBookDetailViewController(book: book, repository: repository,
+            chapters: fixture.chapters, selectedChapterIndex: 0,
+            onBookUpdated: { saved = $0 }, onBookmarksChanged: { _ in }, onSelectCatalogTarget: { _ in })
+        let navigation = UINavigationController(rootViewController: page)
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        page.view.layoutIfNeeded()
+        _ = page.perform(try XCTUnwrap(page.navigationItem.rightBarButtonItem?.action))
+        let editor = try XCTUnwrap(navigation.topViewController as? ReaderBookDetailEditViewController)
+        editor.loadViewIfNeeded()
+        func views(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { views($0) } }
+        let intro = try XCTUnwrap(views(editor.view).compactMap { $0 as? UITextView }.first)
+        XCTAssertTrue(intro.text.isEmpty)
+        let title = try XCTUnwrap(views(editor.view).compactMap { $0 as? UITextField }.first)
+        title.text = "只改书名"
+        title.sendActions(for: .editingChanged)
+        for _ in 0..<200 {
+            if editor.navigationItem.rightBarButtonItem?.isEnabled == true { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        _ = editor.perform(try XCTUnwrap(editor.navigationItem.rightBarButtonItem?.action))
+        for _ in 0..<200 {
+            if saved != nil { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(saved?.title, "只改书名")
+        XCTAssertNil(saved?.intro)
+    }
+
+    @MainActor
+    func testBookTagsFitCardAndReflowWhenContainerWidthChanges() throws {
+        let host = UIView(frame: CGRect(x: 0, y: 0, width: 400, height: 600))
+        let wrap = ReaderTagBubbleWrapView()
+        host.addSubview(wrap)
+        let width = wrap.widthAnchor.constraint(equalToConstant: 340)
+        NSLayoutConstraint.activate([wrap.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+                                     wrap.topAnchor.constraint(equalTo: host.topAnchor), width])
+        wrap.configure(tags: [String(repeating: "长标签🙂", count: 30), "玄幻", "修仙", "冒险", "奇幻"].map {
+            BookTag(id: UUID(), name: $0, createdAt: Date())
+        })
+        host.layoutIfNeeded()
+        let oldHeight = wrap.bounds.height
+        width.constant = 100
+        host.setNeedsLayout()
+        host.layoutIfNeeded()
+        host.layoutIfNeeded()
+        XCTAssertGreaterThan(wrap.bounds.height, oldHeight)
+        XCTAssertEqual(wrap.bounds.height, wrap.intrinsicContentSize.height)
+        for label in wrap.subviews.compactMap({ $0 as? UILabel }) {
+            XCTAssertLessThanOrEqual(label.frame.maxX, wrap.bounds.width)
+            XCTAssertLessThanOrEqual(label.frame.maxY, wrap.bounds.height)
+            XCTAssertEqual(label.lineBreakMode, .byTruncatingTail)
+            XCTAssertTrue(label.textColor.isEqual(try XCTUnwrap(UIColor(named: "AccentColor"))))
+        }
+        wrap.tintColor = .red
+        XCTAssertTrue(wrap.subviews.compactMap { $0 as? UILabel }.allSatisfy { $0.textColor.isEqual(UIColor.red) })
+    }
+
+    @MainActor
+    func testBookEditorRetriesTagsValidatesTitleAndBoundsIntroHeight() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let imported = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let book = try await repository.updateBookDetails(id: imported.id, title: imported.title, author: nil, intro: nil)
+        let tag = try await repository.createTag(name: "原有标签")
+        try await repository.setBookTags(bookID: book.id, tagIDs: [tag.id])
+        let attempts = TagLoadAttempts()
+        let delayed = ModuleReviewRepository(base: repository, tagLoadAttempts: attempts)
+        var saved: Book?
+        let editor = ReaderBookDetailEditViewController(book: book, repository: delayed) { saved = $0 }
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = editor
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        editor.view.layoutIfNeeded()
+        func views(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { views($0) } }
+        let intro = try XCTUnwrap(views(editor.view).compactMap { $0 as? UITextView }.first)
+        let placeholder = try XCTUnwrap(intro.subviews.compactMap { $0 as? UILabel }.first)
+        XCTAssertEqual(intro.bounds.height, 120)
+        XCTAssertFalse(placeholder.isHidden)
+        intro.text = String(repeating: "长简介正文。\n", count: 80)
+        editor.textViewDidChange(intro)
+        editor.view.layoutIfNeeded()
+        XCTAssertEqual(intro.bounds.height, 200)
+        XCTAssertTrue(intro.isScrollEnabled)
+        XCTAssertTrue(placeholder.isHidden)
+        intro.text = "短简介"
+        editor.textViewDidChange(intro)
+        editor.view.layoutIfNeeded()
+        XCTAssertEqual(intro.bounds.height, 120)
+        XCTAssertFalse(intro.isScrollEnabled)
+        for _ in 0..<200 {
+            if editor.presentedViewController is UIAlertController { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let alert = try XCTUnwrap(editor.presentedViewController as? UIAlertController)
+        XCTAssertTrue(alert.actions.contains { $0.title == NSLocalizedString("common.retry", comment: "") })
+        XCTAssertFalse(try XCTUnwrap(editor.navigationItem.rightBarButtonItem).isEnabled)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            editor.dismiss(animated: false) { continuation.resume() }
+        }
+        let tags = try XCTUnwrap(views(editor.view).compactMap { $0 as? UIButton }.first {
+            $0.title(for: .normal) == NSLocalizedString("reader.bookDetail.retryTags", comment: "")
+        })
+        XCTAssertNotNil(tags.configuration?.image)
+        tags.sendActions(for: .touchUpInside)
+        for _ in 0..<200 {
+            if editor.navigationItem.rightBarButtonItem?.isEnabled == true { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(try XCTUnwrap(editor.navigationItem.rightBarButtonItem).isEnabled)
+        let title = try XCTUnwrap(views(editor.view).compactMap { $0 as? UITextField }.first)
+        title.text = "　 \n"
+        title.sendActions(for: .editingChanged)
+        XCTAssertFalse(try XCTUnwrap(editor.navigationItem.rightBarButtonItem).isEnabled)
+        _ = editor.perform(try XCTUnwrap(editor.navigationItem.rightBarButtonItem?.action))
+        XCTAssertNil(saved)
+        title.text = "新书名"
+        title.sendActions(for: .editingChanged)
+        _ = editor.perform(try XCTUnwrap(editor.navigationItem.rightBarButtonItem?.action))
+        for _ in 0..<200 {
+            if saved != nil { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(saved?.title, "新书名")
+        XCTAssertEqual(saved?.intro, "短简介")
+        let tagsAfterSaving = try await repository.fetchTags(bookID: book.id)
+        XCTAssertEqual(tagsAfterSaving.map(\.id), [tag.id])
     }
 
     @MainActor
@@ -5794,6 +5966,7 @@ private actor ModuleReviewGate {
 private struct ModuleReviewRepository: LibraryRepository {
     let base: any LibraryRepository
     var tagsGate: ModuleReviewGate? = nil
+    var tagLoadAttempts: TagLoadAttempts? = nil
     var moveGate: ModuleReviewGate? = nil
     var favoriteGate: ModuleReviewGate? = nil
     var deletionGate: ModuleReviewGate? = nil
@@ -5836,6 +6009,7 @@ private struct ModuleReviewRepository: LibraryRepository {
 
     func fetchTags(bookID: UUID) async throws -> [BookTag] {
         if let tagsGate { await tagsGate.wait() }
+        if let tagLoadAttempts { try await tagLoadAttempts.read() }
         return try await base.fetchTags(bookID: bookID)
     }
 
@@ -6231,4 +6405,13 @@ private final class ReaderSelectionLongPressTestGesture: UILongPressGestureRecog
 private final class SearchPullTestScrollView: UIScrollView {
     var testDragging = false
     override var isDragging: Bool { testDragging }
+}
+
+/// 第一次标签读取失败，之后成功，验证页面内重试保留已有标签。
+private actor TagLoadAttempts {
+    private var count = 0
+    func read() throws {
+        count += 1
+        if count == 1 { throw NSError(domain: "标签读取测试", code: 1) }
+    }
 }

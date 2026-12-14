@@ -56,6 +56,7 @@
 "common.confirm" = "确定";
 "common.cancel" = "取消";
 "common.save" = "保存";
+"common.retry" = "重试";
 
 "add.import.file" = "从文件导入";
 "add.import.folder" = "从文件夹批量导入";
@@ -267,11 +268,12 @@
 "reader.bookDetail.unknownAuthor" = "未知作者";
 "reader.bookDetail.wordCount" = "%d 字";
 "reader.bookDetail.intro" = "简介";
+"reader.bookDetail.introPlaceholder" = "填写书籍简介";
+"reader.bookDetail.retryTags" = "重试加载标签";
 "reader.bookDetail.catalogCount" = "目录(%d章)";
 "reader.bookDetail.latestChapter" = "最新:%@";
 "reader.bookDetail.readingChapter" = "阅读至%@";
 "reader.bookDetail.showAllCatalog" = "查看所有目录";
-"reader.bookDetail.loadingIntro" = "正在读取简介...";
 "reader.bookDetail.emptyIntro" = "暂无简介";
 "reader.bookDetail.editTitle" = "编辑书籍详情";
 "reader.bookDetail.name" = "书名";
