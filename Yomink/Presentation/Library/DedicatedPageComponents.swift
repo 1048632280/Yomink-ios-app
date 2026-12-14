@@ -108,10 +108,13 @@ struct LibraryTextPrompt: UIViewControllerRepresentable {
             alert.addAction(UIAlertAction(title: NSLocalizedString("common.cancel", comment: ""), style: .cancel) { [weak self] _ in
                 self?.parent.cancelAction()
             })
-            let confirm = UIAlertAction(title: NSLocalizedString("common.save", comment: ""), style: .default) { [weak self] _ in
-                guard let self else { return }
-                self.parent.confirmAction()
-                self.parent.cancelAction()
+            let confirm = UIAlertAction(title: NSLocalizedString("common.save", comment: ""), style: .default) { [weak self, weak alert] _ in
+                guard let self, let alert else { return }
+                // 名称输入框完全离场后再执行保存，失败/重名提示不会与其争抢呈现。
+                alert.dismiss(animated: true) {
+                    self.parent.confirmAction()
+                    self.parent.cancelAction()
+                }
             }
             confirm.isEnabled = !parent.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             confirmButton = confirm

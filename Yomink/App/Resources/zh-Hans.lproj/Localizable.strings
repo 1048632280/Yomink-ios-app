@@ -92,6 +92,9 @@
 "tags.select.title" = "选择标签";
 "tags.field.title" = "标签";
 "tags.new" = "新建标签";
+"tags.rename" = "重命名标签";
+"tags.alreadyExists" = "标签已存在";
+"tags.error.emptyName" = "标签名称不能为空。";
 "tags.name.placeholder" = "标签名称";
 "tags.name.message" = "请输入标签名称。";
 "tags.empty.message" = "还没有标签。";

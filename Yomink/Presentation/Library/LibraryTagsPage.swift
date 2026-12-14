@@ -9,215 +9,185 @@ struct LibraryTagsPage: View {
 
     @State private var tagUsages: [BookTagUsage] = []
     @State private var selectedUsage: BookTagUsage?
-    @State private var tagNameEditorPresented = false
-    @State private var isEditingTags = false
-    @State private var tagPendingDeletion: BookTagUsage?
-    @State private var tagNameDraft = ""
-    @State private var errorMessage: String?
+    @State private var nameEditor: TagNameEditor?
+    @State private var editMode: EditMode = .inactive
+    @State private var nameDraft = ""
+    @State private var activeAlert: TagAlert?
     @State private var hasLoadedData = false
+    @State private var isLoading = false
+    @State private var loadError: String?
+    @State private var isSaving = false
+
+    private enum TagNameEditor {
+        case new
+        case rename(BookTag)
+        var titleKey: String {
+            switch self { case .new: return "tags.new"; case .rename: return "tags.rename" }
+        }
+    }
+
+    private enum TagAlert: Identifiable {
+        case delete(BookTagUsage)
+        case error(String)
+        case exists
+        var id: String {
+            switch self {
+            case .delete(let usage): return "delete-" + usage.id.uuidString
+            case .error(let message): return "error-" + message
+            case .exists: return "exists"
+            }
+        }
+    }
 
     var body: some View {
         ZStack {
-            LibraryPageStyle.background
-                .ignoresSafeArea()
-
-            LibraryPlainList {
+            LibraryPageStyle.background.ignoresSafeArea()
+            LibraryGroupedList {
                 if !hasLoadedData {
-                    EmptyView()
+                    Section {
+                        if let loadError {
+                            TagLoadFailureView(message: loadError, isLoading: isLoading) { Task { await reloadTags() } }
+                                .libraryGroupedRow()
+                        } else {
+                            ProgressView().frame(maxWidth: .infinity, minHeight: 120).libraryGroupedRow()
+                        }
+                    }
                 } else if tagUsages.isEmpty {
-                    emptyTagsView
-                        .listRowInsets(EdgeInsets(top: 20, leading: 16, bottom: 20, trailing: 16))
-                        .listRowBackground(LibraryPageStyle.background)
-                        .listRowSeparator(.hidden)
+                    Section { emptyTagsView.libraryGroupedRow() }
                 } else {
-                    tagCloudCard
-                        .listRowInsets(EdgeInsets(top: 20, leading: 16, bottom: 16, trailing: 16))
-                        .listRowBackground(LibraryPageStyle.background)
-                        .listRowSeparator(.hidden)
+                    Section {
+                        VStack(spacing: 10) {
+                            TagWordCloudView(tagUsages: tagUsages) { usage in
+                                guard !editMode.isEditing else { return }
+                                selectedUsage = usage
+                            }
+                            .frame(height: 200)
+                            .allowsHitTesting(!editMode.isEditing)
+                            .accessibilityHidden(editMode.isEditing)
+                            Text("tags.cloud.listHint").font(.footnote).foregroundColor(.secondary)
+                        }
+                        .padding(.vertical, 8)
+                        .libraryGroupedRow()
+                    } header: { Text("tags.cloud.title").textCase(nil) }
+                    .deleteDisabled(true)
+
                     Section {
                         ForEach(tagUsages) { usage in
-                            Button { selectedUsage = usage } label: {
-                                LibraryTagListRow(usage: usage, countText: countText(for: usage.bookCount))
-                                    .padding(.horizontal, LibraryPageStyle.horizontalInset)
-                            }
-                            .buttonStyle(.plain)
-                            .libraryListRow()
+                            tagRow(usage)
+                                .contextMenu { Button("tags.rename") { beginRenaming(usage.tag) } }
+                                .libraryGroupedRow()
                         }
                         .onDelete { offsets in
-                            if let index = offsets.first { tagPendingDeletion = tagUsages[index] }
+                            if let index = offsets.first { activeAlert = .delete(tagUsages[index]) }
                         }
-                    } header: {
-                        Text("tags.all.title").font(.headline).foregroundColor(.primary).textCase(nil)
-                    }
+                    } header: { Text("tags.all.title").textCase(nil) }
                 }
             }
-            .environment(\.editMode, .constant(isEditingTags ? .active : .inactive))
-
             tagRouteLink
-
-            if tagNameEditorPresented {
+            if let nameEditor {
                 LibraryTextPrompt(
-                    titleKey: "tags.new", messageKey: "tags.name.message", text: $tagNameDraft,
+                    titleKey: nameEditor.titleKey, messageKey: "tags.name.message", text: $nameDraft,
                     placeholder: NSLocalizedString("tags.name.placeholder", comment: ""),
-                    confirmAction: createTag, cancelAction: cancelCreatingTag
-                )
-                .frame(width: 0, height: 0)
+                    confirmAction: saveName, cancelAction: cancelNameEditor
+                ).frame(width: 0, height: 0)
             }
-
-
         }
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("tags.page.title")
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
-                Button("common.new") {
-                    beginCreatingTag()
-                }
+                Button("common.new") { nameDraft = ""; nameEditor = .new }.disabled(isSaving)
+                if !tagUsages.isEmpty { EditButton().disabled(isSaving) }
+            }
+        }
+        .environment(\.editMode, $editMode)
+        .task { await reloadTags() }
+        .alert(item: $activeAlert) { alert in
+            switch alert {
+            case .delete(let usage):
+                return Alert(title: Text("tags.delete.title"), message: Text("tags.delete.message"),
+                    primaryButton: .destructive(Text("tags.delete.action")) { deleteTag(usage) }, secondaryButton: .cancel())
+            case .error(let message):
+                return Alert(title: Text("tags.error.title"), message: Text(message), dismissButton: .default(Text("common.ok")))
+            case .exists:
+                return Alert(title: Text("tags.alreadyExists"), dismissButton: .default(Text("common.ok")))
+            }
+        }
+    }
 
-                if !tagUsages.isEmpty {
-                    Button(tagEditButtonTitle) {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            isEditingTags.toggle()
-                        }
-                    }
-                }
+    @ViewBuilder private func tagRow(_ usage: BookTagUsage) -> some View {
+        if editMode.isEditing {
+            LibraryTagListRow(usage: usage, countText: countText(for: usage.bookCount))
+        } else {
+            NavigationLink {
+                TaggedBooksPage(tag: usage.tag, repository: repository, sortOrder: sortOrder, onOpenBook: onOpenBook)
+            } label: {
+                LibraryTagListRow(usage: usage, countText: countText(for: usage.bookCount))
             }
-        }
-        .task {
-            await reloadTags()
-        }
-        .alert(item: $tagPendingDeletion) { usage in
-            Alert(
-                title: Text("tags.delete.title"), message: Text("tags.delete.message"),
-                primaryButton: .destructive(Text("tags.delete.action")) { deleteTag(usage) },
-                secondaryButton: .cancel()
-            )
-        }
-        .alert(
-            "tags.error.title",
-            isPresented: Binding(
-                get: { errorMessage != nil },
-                set: { isPresented in
-                    if !isPresented {
-                        errorMessage = nil
-                    }
-                }
-            )
-        ) {
-            Button("common.ok", role: .cancel) {
-                errorMessage = nil
-            }
-        } message: {
-            Text(errorMessage ?? "")
         }
     }
 
     private var emptyTagsView: some View {
         VStack(spacing: 12) {
-            Image(systemName: "tag")
-                .font(.system(size: 42))
-                .foregroundColor(.secondary)
-
-            Text("tags.empty.message")
-                .font(.subheadline)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-
-            Button("tags.new") {
-                beginCreatingTag()
-            }
-            .buttonStyle(.borderedProminent)
-        }
-        .frame(maxWidth: .infinity, minHeight: 260)
-        .libraryCardStyle()
-    }
-
-    private var tagCloudCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("tags.cloud.title")
-                .font(.headline)
-                .foregroundColor(.primary)
-
-            TagWordCloudView(tagUsages: tagUsages) { usage in
-                selectedUsage = usage
-            }
-            .frame(height: 260)
-            Text("tags.cloud.listHint")
-                .font(.footnote).foregroundColor(.secondary)
-        }
-        .libraryCardStyle()
-    }
-
-    private var tagEditButtonTitle: LocalizedStringKey {
-        isEditingTags ? "common.done" : "common.edit"
+            Image(systemName: "tag").font(.system(size: 36)).foregroundColor(.secondary)
+            Text("tags.empty.message").font(.subheadline).foregroundColor(.secondary)
+            Button("tags.new") { nameDraft = ""; nameEditor = .new }.buttonStyle(.borderedProminent)
+        }.frame(maxWidth: .infinity, minHeight: 180)
     }
 
     private var tagRouteLink: some View {
-        NavigationLink(
-            isActive: Binding(
-                get: { selectedUsage != nil },
-                set: { isActive in
-                    if !isActive {
-                        selectedUsage = nil
-                    }
-                }
-            )
-        ) {
+        NavigationLink(isActive: Binding(get: { selectedUsage != nil }, set: { if !$0 { selectedUsage = nil } })) {
             if let selectedUsage {
-                TaggedBooksPage(
-                    tag: selectedUsage.tag,
-                    repository: repository,
-                    sortOrder: sortOrder,
-                    onOpenBook: onOpenBook
-                )
-            } else {
-                EmptyView()
+                TaggedBooksPage(tag: selectedUsage.tag, repository: repository, sortOrder: sortOrder, onOpenBook: onOpenBook)
             }
-        } label: {
-            EmptyView()
-        }
-        .hidden()
-        .frame(width: 0, height: 0)
+        } label: { EmptyView() }.hidden().frame(width: 0, height: 0)
     }
 
     private func countText(for count: Int) -> String {
-        String(
-            format: NSLocalizedString("tags.count.format", comment: ""),
-            count
-        )
+        String(format: NSLocalizedString("tags.count.format", comment: ""), count)
     }
 
-    @MainActor
-    private func reloadTags() async {
+    @MainActor private func reloadTags() async {
+        guard !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
         do {
             tagUsages = try await repository.fetchTagsWithUsage()
             hasLoadedData = true
+            loadError = nil
+            if tagUsages.isEmpty { editMode = .inactive }
+        } catch is CancellationError {
         } catch {
-            errorMessage = error.localizedDescription
+            loadError = error.localizedDescription
+            if hasLoadedData { activeAlert = .error(error.localizedDescription) }
         }
     }
 
-    private func beginCreatingTag() {
-        tagNameDraft = ""
-        tagNameEditorPresented = true
+    private func beginRenaming(_ tag: BookTag) {
+        guard !isSaving else { return }
+        nameDraft = tag.name
+        nameEditor = .rename(tag)
     }
 
-    private func cancelCreatingTag() {
-        tagNameDraft = ""
-        tagNameEditorPresented = false
-    }
+    private func cancelNameEditor() { nameEditor = nil; nameDraft = "" }
 
-    private func createTag() {
-        let name = tagNameDraft
-
+    private func saveName() {
+        guard !isSaving, let editor = nameEditor else { return }
+        let name = nameDraft
+        isSaving = true
         Task {
+            defer { isSaving = false }
             do {
-                _ = try await repository.createTag(name: name)
-                cancelCreatingTag()
+                switch editor {
+                case .rename(let tag):
+                    try await repository.renameTag(id: tag.id, name: name)
+                case .new:
+                    let existing = try await repository.fetchTagsWithUsage()
+                    let tag = try await repository.createTag(name: name)
+                    if existing.contains(where: { $0.id == tag.id }) { activeAlert = .exists }
+                }
                 await reloadTags()
-            } catch {
-                errorMessage = error.localizedDescription
-            }
+            } catch { activeAlert = .error(error.localizedDescription) }
         }
     }
 
@@ -225,17 +195,9 @@ struct LibraryTagsPage: View {
         Task {
             do {
                 try await repository.deleteTag(id: usage.id)
-                if selectedUsage?.id == usage.id {
-                    selectedUsage = nil
-                }
-                tagPendingDeletion = nil
+                if selectedUsage?.id == usage.id { selectedUsage = nil }
                 await reloadTags()
-                if tagUsages.isEmpty {
-                    isEditingTags = false
-                }
-            } catch {
-                errorMessage = error.localizedDescription
-            }
+            } catch { activeAlert = .error(error.localizedDescription) }
         }
     }
 }

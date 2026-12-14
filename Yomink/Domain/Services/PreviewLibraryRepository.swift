@@ -97,6 +97,8 @@ struct PreviewLibraryRepository: LibraryRepository {
         )
     }
 
+    func renameTag(id: UUID, name: String) async throws {}
+
     func deleteTag(id: UUID) async throws {}
 
     func setBookTags(bookID: UUID, tagIDs: Set<UUID>) async throws {}

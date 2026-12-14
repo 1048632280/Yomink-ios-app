@@ -28,6 +28,8 @@ struct BookTagPickerPage: View {
     @State private var tagNameDraft = ""
     @State private var errorMessage: String?
     @State private var hasLoadedData = false
+    @State private var loadError: String?
+    @State private var isLoading = false
 
     init(
         repository: any LibraryRepository,
@@ -99,7 +101,11 @@ struct BookTagPickerPage: View {
             LibraryPageStyle.background
                 .ignoresSafeArea()
 
-            if hasLoadedData {
+            if !hasLoadedData {
+                if let loadError {
+                    TagLoadFailureView(message: loadError, isLoading: isLoading) { Task { await reloadTags() } }.padding(20)
+                } else { ProgressView() }
+            } else {
                 LibraryGroupedList {
                     Section {
                         if tagUsages.isEmpty {
@@ -143,11 +149,17 @@ struct BookTagPickerPage: View {
 
     @MainActor
     private func reloadTags() async {
+        guard !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
         do {
             tagUsages = try await repository.fetchTagsWithUsage()
             hasLoadedData = true
+            loadError = nil
+        } catch is CancellationError {
         } catch {
-            errorMessage = error.localizedDescription
+            loadError = error.localizedDescription
+            if hasLoadedData { errorMessage = error.localizedDescription }
         }
     }
 

@@ -1678,6 +1678,78 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testCloudUsesTopFortyTagsAndAdaptsPaletteWithoutRebuilding() throws {
+        let cloud = TagWordCloudUIKitView(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+        let tags = (0..<100).map { index in
+            BookTagUsage(tag: BookTag(id: UUID(), name: "标签\(index)", createdAt: Date()), bookCount: index)
+        }
+        cloud.configure(tagUsages: tags, onSelect: { _ in })
+        cloud.layoutIfNeeded()
+        let labels = cloud.subviews.compactMap { $0 as? UILabel }
+        XCTAssertEqual(labels.count, 40)
+        XCTAssertEqual(Set(labels.compactMap(\.text)), Set((60..<100).map { "标签\($0)" }))
+        let frames = labels.map(\.frame)
+        let identities = labels.map(ObjectIdentifier.init)
+        cloud.configure(tagUsages: Array(tags.reversed()), onSelect: { _ in })
+        cloud.layoutIfNeeded()
+        XCTAssertEqual(cloud.subviews.map(ObjectIdentifier.init), identities)
+        XCTAssertEqual(labels.map(\.frame), frames)
+        for label in labels {
+            var lightR: CGFloat = 0, lightG: CGFloat = 0, lightB: CGFloat = 0, lightA: CGFloat = 0
+            var darkR: CGFloat = 0, darkG: CGFloat = 0, darkB: CGFloat = 0, darkA: CGFloat = 0
+            label.textColor.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+                .getRed(&lightR, green: &lightG, blue: &lightB, alpha: &lightA)
+            label.textColor.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
+                .getRed(&darkR, green: &darkG, blue: &darkB, alpha: &darkA)
+            XCTAssertGreaterThan(darkR + darkG + darkB, lightR + lightG + lightB)
+        }
+    }
+
+    @MainActor
+    func testCloudSmallTagCanBeSelectedOutsideTextAndUsesNearestLabel() throws {
+        let cloud = TagWordCloudUIKitView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        let tag = BookTagUsage(tag: BookTag(id: UUID(), name: "书", createdAt: Date()), bookCount: 1)
+        var activated: UUID?
+        cloud.configure(tagUsages: [tag], onSelect: { activated = $0.id })
+        cloud.layoutIfNeeded()
+        let label = try XCTUnwrap(cloud.subviews.compactMap { $0 as? UILabel }.first)
+        let point = CGPoint(x: label.frame.minX - 6, y: label.frame.midY)
+        XCTAssertFalse(label.frame.contains(point))
+        XCTAssertEqual(cloud.usage(at: point)?.id, tag.id)
+        XCTAssertNil(cloud.usage(at: CGPoint(x: 0, y: 0)))
+        XCTAssertTrue(label.accessibilityActivate())
+        XCTAssertEqual(activated, tag.id)
+    }
+
+    @MainActor
+    func testTaggedBooksUsesSeparatePersistedGridPreferenceAndExistingShelfViews() async throws {
+        let suite = "TagViewMode-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        for grid in [false, true] {
+            defaults.set(grid, forKey: "tags.books.grid")
+            let tag = BookTag(id: PreviewLibraryRepository.sampleTagID, name: "标签书单", createdAt: Date())
+            let page = TaggedBooksPage(tag: tag, repository: PreviewLibraryRepository(), sortOrder: .lastReadAt, onOpenBook: { _ in })
+            let host = UIHostingController(rootView: page.defaultAppStorage(defaults))
+            let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            func views(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { views($0) } }
+            try await waitForImportUI {
+                host.view.layoutIfNeeded()
+                let list = views(host.view).contains { $0 is UITableView || $0 is UICollectionView }
+                let scroll = views(host.view).contains { $0 is UIScrollView }
+                return grid ? (scroll && !list) : list
+            }
+            let listViews = views(host.view).filter { $0 is UITableView || $0 is UICollectionView }
+            if grid { XCTAssertTrue(listViews.isEmpty) } else { XCTAssertFalse(listViews.isEmpty) }
+            XCTAssertEqual(defaults.bool(forKey: "tags.books.grid"), grid)
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+    }
+
+    @MainActor
     func testTagCloudOverflowKeepsVisibleLabelsSeparated() {
         let cloud = TagWordCloudUIKitView()
         cloud.frame = CGRect(x: 0, y: 0, width: 240, height: 160)
@@ -1688,7 +1760,7 @@ final class ReaderV2CoreTests: XCTestCase {
         cloud.layoutIfNeeded()
         let labels = cloud.subviews.compactMap { $0 as? UILabel }
         let visible = labels.filter { !$0.isHidden }
-        XCTAssertEqual(labels.count, tags.count)
+        XCTAssertEqual(labels.count, 40)
         XCTAssertGreaterThan(visible.count, 0)
         XCTAssertLessThan(visible.count, tags.count)
         for (index, label) in visible.enumerated() {
@@ -6083,6 +6155,10 @@ private struct ModuleReviewRepository: LibraryRepository {
 
     func createTag(name: String) async throws -> BookTag {
         return try await base.createTag(name: name)
+    }
+
+    func renameTag(id: UUID, name: String) async throws {
+        try await base.renameTag(id: id, name: name)
     }
 
     func deleteTag(id: UUID) async throws {

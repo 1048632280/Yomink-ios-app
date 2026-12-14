@@ -200,6 +200,18 @@ struct GRDBLibraryRepository: LibraryRepository {
         }
     }
 
+    func renameTag(id: UUID, name: String) async throws {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw LibraryRepositoryError.emptyTagName }
+        try await database.writer.write { db in
+            if let existing = try Self.fetchTag(db, name: name), existing.id != id {
+                throw LibraryRepositoryError.duplicateTagName
+            }
+            // 仅修改名称，保留标签 ID 与已有书籍关联。
+            try db.execute(sql: "UPDATE tags SET name = ? WHERE id = ?", arguments: [name, id.uuidString])
+        }
+    }
+
     func deleteTag(id: UUID) async throws {
         try await database.writer.write { db in
             try db.execute(

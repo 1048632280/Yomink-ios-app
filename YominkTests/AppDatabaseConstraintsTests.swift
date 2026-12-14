@@ -1331,6 +1331,34 @@ private actor ImportBatchProgressRecorder {
 }
 
 final class ModuleReviewPersistenceTests: XCTestCase {
+    func testTagRenamePreservesBookRelationsAndRejectsConflictingName() async throws {
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await repository.insertImportedBook(makeDraft())
+        let tag = try await repository.createTag(name: "原标签")
+        let other = try await repository.createTag(name: "Other")
+        try await repository.setBookTags(bookID: book.id, tagIDs: [tag.id])
+        let original = try await repository.fetchTags(bookID: book.id)
+        try await repository.renameTag(id: tag.id, name: "  新标签  ")
+        let tags = try await repository.fetchTags(bookID: book.id)
+        XCTAssertEqual(tags.first?.id, tag.id)
+        XCTAssertEqual(tags.first?.name, "新标签")
+        XCTAssertEqual(tags.first?.createdAt, original.first?.createdAt)
+        let books = try await repository.fetchBooks(scope: .tag(tag.id), sortOrder: .lastReadAt)
+        XCTAssertEqual(books.map(\.id), [book.id])
+        do {
+            try await repository.renameTag(id: tag.id, name: "other")
+            XCTFail("大小写等价的重名不能覆盖其他标签")
+        } catch LibraryRepositoryError.duplicateTagName { }
+        do {
+            try await repository.renameTag(id: tag.id, name: "　 ")
+            XCTFail("空标签名不能保存")
+        } catch LibraryRepositoryError.emptyTagName { }
+        let unchanged = try await repository.fetchTags(bookID: book.id)
+        XCTAssertEqual(unchanged.first?.name, "新标签")
+        let duplicate = try await repository.createTag(name: "OTHER")
+        XCTAssertEqual(duplicate.id, other.id, "选择器仍可复用并选中已有标签")
+    }
+
     func testMetadataAndTagsRollbackTogetherWhenTagWriteFails() async throws {
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await repository.insertImportedBook(makeDraft())

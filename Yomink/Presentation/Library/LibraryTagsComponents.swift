@@ -22,17 +22,27 @@ struct LibraryTagListRow: View {
                 .lineLimit(1)
                 .frame(minWidth: 44, alignment: .trailing)
 
-            ZStack {
-                Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundColor(Color(.tertiaryLabel))
-            }
-            .frame(width: 14)
         }
         .frame(maxWidth: .infinity, minHeight: LibraryPageStyle.rowHeight, alignment: .leading)
         .contentShape(Rectangle())
     }
 
+}
+
+struct TagLoadFailureView: View {
+    let message: String
+    let isLoading: Bool
+    let retry: () -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Text(message).font(.subheadline).foregroundColor(.secondary).multilineTextAlignment(.center)
+            if isLoading { ProgressView() } else {
+                Button("common.retry", action: retry).buttonStyle(.bordered)
+                    .accessibilityIdentifier("tags-load-retry")
+            }
+        }.frame(maxWidth: .infinity, minHeight: 140).padding(.vertical, 12)
+    }
 }
 
 struct TaggedBooksPage: View {
@@ -41,78 +51,67 @@ struct TaggedBooksPage: View {
     let sortOrder: LibrarySettings.SortOrder
     let onOpenBook: (Book) -> Void
 
+    @AppStorage("tags.books.grid") private var showsGrid = false
     @State private var books: [Book] = []
-    @State private var errorMessage: String?
+    @State private var loadError: String?
     @State private var hasLoadedData = false
+    @State private var isLoading = false
 
     var body: some View {
         ZStack {
-            LibraryPageStyle.background
-                .ignoresSafeArea()
-
-            if !hasLoadedData {
-                EmptyView()
+            LibraryPageStyle.background.ignoresSafeArea()
+            if let loadError {
+                TagLoadFailureView(message: loadError, isLoading: isLoading) { Task { await reloadBooks() } }
+            } else if !hasLoadedData {
+                ProgressView()
             } else if books.isEmpty {
-                Text("tags.books.empty")
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
+                Text("tags.books.empty").font(.subheadline).foregroundColor(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if showsGrid {
+                ScrollView {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: BookGridStyle.columnSpacing, alignment: .top), count: 3),
+                              spacing: BookGridStyle.rowSpacing) {
+                        ForEach(books) { book in
+                            Button { onOpenBook(book) } label: {
+                                BookGridItemView(book: book, isSelecting: false, isSelected: false)
+                            }.buttonStyle(.plain)
+                        }
+                    }.padding(.horizontal, 20).padding(.vertical, 24)
+                }.accessibilityIdentifier("tagged-books-grid")
             } else {
-                List(books) { book in
-                    Button {
-                        onOpenBook(book)
-                    } label: {
-                        BookRowView(
-                            book: book,
-                            isSelecting: false,
-                            isSelected: false
-                        )
+                LibraryPlainList {
+                    ForEach(books) { book in
+                        Button { onOpenBook(book) } label: {
+                            BookRowView(book: book, isSelecting: false, isSelected: false)
+                        }.buttonStyle(.plain).libraryListRow()
                     }
-                    .buttonStyle(.plain)
-                    .listRowBackground(LibraryPageStyle.background)
-                    .listRowInsets(
-                        EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
-                    )
-                }
-                .listStyle(.plain)
-                .background(LibraryPageStyle.background)
+                }.accessibilityIdentifier("tagged-books-list")
             }
         }
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle(tag.name)
-        .task {
-            await reloadBooks()
-        }
-        .alert(
-            "tags.error.title",
-            isPresented: Binding(
-                get: { errorMessage != nil },
-                set: { isPresented in
-                    if !isPresented {
-                        errorMessage = nil
-                    }
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button { showsGrid.toggle() } label: {
+                    Image(systemName: showsGrid ? "list.bullet" : "square.grid.2x2")
                 }
-            )
-        ) {
-            Button("common.ok", role: .cancel) {
-                errorMessage = nil
+                .accessibilityLabel(Text(LocalizedStringKey(showsGrid ? "settings.viewMode.listMode" : "settings.viewMode.gridMode")))
+                .accessibilityIdentifier("tagged-books-view-mode")
             }
-        } message: {
-            Text(errorMessage ?? "")
         }
+        .task { await reloadBooks() }
     }
 
-    @MainActor
-    private func reloadBooks() async {
+    @MainActor private func reloadBooks() async {
+        guard !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
         do {
-            books = try await repository.fetchBooks(
-                scope: .tag(tag.id),
-                sortOrder: sortOrder
-            )
+            books = try await repository.fetchBooks(scope: .tag(tag.id), sortOrder: sortOrder)
             hasLoadedData = true
-        } catch {
-            errorMessage = error.localizedDescription
-        }
+            loadError = nil
+        } catch is CancellationError {
+        } catch { loadError = error.localizedDescription }
     }
 }
 
@@ -148,15 +147,27 @@ final class TagWordCloudUIKitView: UIView {
     private var collisionCells: [CollisionCell: [CGRect]] = [:]
     private let collisionCellSize: CGFloat = 48
 
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(cloudTapped(_:))))
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
     func configure(
         tagUsages: [BookTagUsage],
         onSelect: @escaping (BookTagUsage) -> Void
     ) {
         self.onSelect = onSelect
-        guard self.tagUsages != tagUsages else { return }
-        self.tagUsages = tagUsages
-        minBookCount = tagUsages.map(\.bookCount).min() ?? 0
-        maxBookCount = tagUsages.map(\.bookCount).max() ?? 0
+        let displayed = Array(tagUsages.sorted {
+            if $0.bookCount != $1.bookCount { return $0.bookCount > $1.bookCount }
+            return $0.tag.name.localizedCaseInsensitiveCompare($1.tag.name) == .orderedAscending
+        }.prefix(40))
+        guard self.tagUsages != displayed else { return }
+        self.tagUsages = displayed
+        minBookCount = displayed.map(\.bookCount).min() ?? 0
+        maxBookCount = displayed.map(\.bookCount).max() ?? 0
         rebuildLabels()
         lastLayoutBounds = .null
         setNeedsLayout()
@@ -172,12 +183,6 @@ final class TagWordCloudUIKitView: UIView {
     private func rebuildLabels() {
         wordLabels.forEach { $0.removeFromSuperview() }
         wordLabels = tagUsages
-            .sorted { lhs, rhs in
-                if lhs.bookCount != rhs.bookCount {
-                    return lhs.bookCount > rhs.bookCount
-                }
-                return lhs.tag.name.localizedCaseInsensitiveCompare(rhs.tag.name) == .orderedAscending
-            }
             .map { usage in
                 let label = TagWordLabel()
                 label.usage = usage
@@ -192,13 +197,10 @@ final class TagWordCloudUIKitView: UIView {
                 label.adjustsFontForContentSizeCategory = false
                 label.adjustsFontSizeToFitWidth = true
                 label.minimumScaleFactor = 0.7
-                label.isUserInteractionEnabled = true
-                label.addGestureRecognizer(
-                    UITapGestureRecognizer(
-                        target: self,
-                        action: #selector(wordTapped(_:))
-                    )
-                )
+                label.isUserInteractionEnabled = false
+                label.isAccessibilityElement = true
+                label.accessibilityTraits = .button
+                label.onActivate = { [weak self] in self?.onSelect?(usage) }
                 addSubview(label)
                 return label
             }
@@ -468,18 +470,33 @@ final class TagWordCloudUIKitView: UIView {
         return 15 + progress * 20
     }
 
-    @objc private func wordTapped(_ recognizer: UITapGestureRecognizer) {
-        guard let label = recognizer.view as? TagWordLabel,
-              let usage = label.usage
-        else {
-            return
-        }
-        onSelect?(usage)
+    func usage(at point: CGPoint) -> BookTagUsage? {
+        let visible = wordLabels.filter { !$0.isHidden }
+        // 原文字区域优先；外围热区至少 44pt，重叠时取离文字矩形最近的一项。
+        if let direct = visible.first(where: { $0.frame.contains(point) }) { return direct.usage }
+        return visible.filter {
+            $0.frame.insetBy(dx: -max(8, (44 - $0.frame.width) / 2),
+                            dy: -max(8, (44 - $0.frame.height) / 2)).contains(point)
+        }.min { left, right in
+            func distance(_ rect: CGRect) -> CGFloat {
+                let dx = max(rect.minX - point.x, point.x - rect.maxX, 0)
+                let dy = max(rect.minY - point.y, point.y - rect.maxY, 0)
+                return dx * dx + dy * dy
+            }
+            return distance(left.frame) < distance(right.frame)
+        }?.usage
+    }
+
+    @objc private func cloudTapped(_ recognizer: UITapGestureRecognizer) {
+        if let usage = usage(at: recognizer.location(in: self)) { onSelect?(usage) }
     }
 
     private final class TagWordLabel: UILabel {
         var usage: BookTagUsage?
+        var onActivate: (() -> Void)?
+        override func accessibilityActivate() -> Bool { onActivate?(); return true }
     }
+
 }
 
 private enum TagWordCloudPalette {
@@ -505,12 +522,13 @@ private enum TagWordCloudPalette {
         green: CGFloat,
         blue: CGFloat
     ) -> UIColor {
-        UIColor(
-            red: red / 255.0,
-            green: green / 255.0,
-            blue: blue / 255.0,
-            alpha: 1
-        )
+        UIColor { traits in
+            // 深色保留原色相并提高亮度，避免低饱和暗色融入卡片背景。
+            let mix: CGFloat = traits.userInterfaceStyle == .dark ? 0.52 : 0
+            return UIColor(red: red / 255 * (1 - mix) + mix,
+                           green: green / 255 * (1 - mix) + mix,
+                           blue: blue / 255 * (1 - mix) + mix, alpha: 1)
+        }
     }
 
     static func stableHash(for id: UUID) -> UInt64 {

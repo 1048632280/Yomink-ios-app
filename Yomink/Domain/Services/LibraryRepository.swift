@@ -1,6 +1,8 @@
 import Foundation
 
 enum LibraryRepositoryError: LocalizedError, Sendable {
+    case emptyTagName
+    case duplicateTagName
     case emptyFilterSource
     case filterRuleNotFound
     case duplicateBookContent(Book)
@@ -8,6 +10,10 @@ enum LibraryRepositoryError: LocalizedError, Sendable {
 
     var errorDescription: String? {
         switch self {
+        case .emptyTagName:
+            return NSLocalizedString("tags.error.emptyName", comment: "")
+        case .duplicateTagName:
+            return NSLocalizedString("tags.alreadyExists", comment: "")
         case .emptyFilterSource:
             return NSLocalizedString("reader.filter.error.emptySource", comment: "")
         case .filterRuleNotFound:
@@ -30,6 +36,7 @@ protocol LibraryRepository: Sendable {
     func fetchTagsWithUsage() async throws -> [BookTagUsage]
     func fetchTags(bookID: UUID) async throws -> [BookTag]
     func createTag(name: String) async throws -> BookTag
+    func renameTag(id: UUID, name: String) async throws
     func deleteTag(id: UUID) async throws
     func setBookTags(bookID: UUID, tagIDs: Set<UUID>) async throws
     func fetchGroups() async throws -> [BookGroup]
