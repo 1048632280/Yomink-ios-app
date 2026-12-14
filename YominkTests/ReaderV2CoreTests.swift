@@ -3416,6 +3416,114 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testSelectionDragClampsMarginsAndLineGapsWithoutChangingLongPressHitTesting() throws {
+        let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 320, height: 500))
+        view.contentRectOverride = CGRect(x: 40, y: 40, width: 240, height: 420)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 40
+        let text = "第一行\n末行🙂"
+        view.setAttributedText(NSAttributedString(string: text, attributes: [
+            .font: UIFont.systemFont(ofSize: 24), .paragraphStyle: paragraph
+        ]))
+        view.layoutIfNeeded()
+        let first = try XCTUnwrap(view.textRects(for: NSRange(location: 0, length: 3)).first)
+        let last = try XCTUnwrap(view.textRects(for: NSRange(location: 4, length: 4)).last)
+        XCTAssertGreaterThan(last.minY, first.maxY)
+        // 严格长按仍拒绝空白和页边距；拖动在相同位置必须吸附当前行，而不是整页首尾。
+        for x in [CGFloat(-100), 300, 1000] {
+            XCTAssertNil(view.characterIndex(at: CGPoint(x: x, y: first.midY)))
+            XCTAssertEqual(view.selectionInsertionIndex(at: CGPoint(x: x, y: first.midY)), x < 0 ? 0 : 4)
+            XCTAssertEqual(view.selectionInsertionIndex(at: CGPoint(x: x, y: last.midY)), x < 0 ? 4 : 8)
+        }
+        let gap = last.minY - first.maxY
+        XCTAssertEqual(view.selectionInsertionIndex(at: CGPoint(x: -100, y: first.maxY + gap * 0.25)), 0)
+        XCTAssertEqual(view.selectionInsertionIndex(at: CGPoint(x: -100, y: first.maxY + gap * 0.75)), 4)
+        XCTAssertEqual(view.selectionInsertionIndex(at: CGPoint(x: 1000, y: first.minY - 30)), 0)
+        XCTAssertEqual(view.selectionInsertionIndex(at: CGPoint(x: -100, y: last.maxY + 30)), 8)
+        let range = try XCTUnwrap(view.normalizedSelectionRange(start: 4, end: 7))
+        XCTAssertEqual(view.selectedString(in: range), "末行🙂")
+    }
+
+    @MainActor
+    func testSelectionHandlesFollowTextHeightAndChooseNearestOverlappingTouchArea() throws {
+        let overlay = ReaderTextSelectionOverlayView(frame: CGRect(x: 0, y: 0, width: 320, height: 500))
+        for height in [CGFloat(18), 48, 72] {
+            let first = CGRect(x: 80, y: 100, width: 120, height: height)
+            let last = CGRect(x: 80, y: 260, width: 80, height: height)
+            overlay.update(rects: [first, last])
+            let start = try XCTUnwrap(overlay.subviews.first)
+            let end = try XCTUnwrap(overlay.subviews.last)
+            XCTAssertEqual(start.frame.midX, first.minX - 1)
+            XCTAssertEqual(start.frame.minY, first.minY - 11)
+            XCTAssertEqual(start.frame.maxY, first.maxY)
+            XCTAssertEqual(end.frame.midX, last.maxX + 1)
+            XCTAssertEqual(end.frame.minY, last.minY)
+            XCTAssertEqual(end.frame.maxY, last.maxY + 11)
+            XCTAssertEqual(overlay.handle(at: CGPoint(x: first.minX - 21, y: first.minY - 12)), .start)
+            XCTAssertEqual(overlay.handle(at: CGPoint(x: last.maxX + 21, y: last.maxY + 12)), .end)
+        }
+        overlay.update(rects: [CGRect(x: 80, y: 100, width: 8, height: 20)])
+        XCTAssertEqual(overlay.handle(at: CGPoint(x: 80, y: 110)), .start)
+        XCTAssertEqual(overlay.handle(at: CGPoint(x: 88, y: 110)), .end)
+        XCTAssertNil(overlay.handle(at: CGPoint(x: 200, y: 110)))
+        let pan = try XCTUnwrap(overlay.gestureRecognizers?.compactMap { $0 as? UIPanGestureRecognizer }.first)
+        let scroll = UIScrollView(frame: overlay.bounds)
+        scroll.addSubview(overlay)
+        XCTAssertTrue(overlay.gestureRecognizer(pan, shouldBeRequiredToFailBy: scroll.panGestureRecognizer))
+        overlay.update(rects: [])
+        XCTAssertNil(overlay.handle(at: CGPoint(x: 80, y: 110)))
+    }
+
+    @MainActor
+    func testSelectionMagnifierIncludesBlueSelectionAndHandleAndExcludesItself() throws {
+        let source = UIView(frame: CGRect(x: 0, y: 0, width: 400, height: 400))
+        source.backgroundColor = .white
+        source.overrideUserInterfaceStyle = .light
+        let overlay = ReaderTextSelectionOverlayView(frame: source.bounds)
+        source.addSubview(overlay)
+        overlay.update(rects: [CGRect(x: 150, y: 180, width: 40, height: 40)])
+        source.layer.displayIfNeeded()
+        overlay.layer.displayIfNeeded()
+        overlay.subviews.forEach { $0.layer.displayIfNeeded() }
+        let lens = ReaderSelectionMagnifierView()
+        lens.backgroundColor = .red
+        lens.center = CGPoint(x: 170, y: 200)
+        source.addSubview(lens)
+        lens.isHidden = true
+        lens.update(sourceView: source, sourcePoint: lens.center)
+        XCTAssertTrue(lens.isHidden)
+        XCTAssertFalse(overlay.isHidden)
+        lens.isHidden = false
+        // 放大镜位于采样范围内，连续更新也不能将自身红底或上一帧镜片拍进去。
+        for _ in 0..<2 { lens.update(sourceView: source, sourcePoint: lens.center) }
+        XCTAssertFalse(lens.isHidden)
+        lens.layer.displayIfNeeded()
+        let image = UIGraphicsImageRenderer(bounds: lens.bounds).image { lens.layer.render(in: $0.cgContext) }
+        let cgImage = try XCTUnwrap(image.cgImage)
+        func pixel(_ point: CGPoint) throws -> [UInt8] {
+            let cropped = try XCTUnwrap(cgImage.cropping(to: CGRect(
+                x: point.x * image.scale, y: point.y * image.scale, width: 1, height: 1
+            )))
+            var rgba = [UInt8](repeating: 0, count: 4)
+            try rgba.withUnsafeMutableBytes { bytes in
+                let context = try XCTUnwrap(CGContext(data: bytes.baseAddress, width: 1, height: 1,
+                    bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                context.draw(cropped, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            }
+            return rgba
+        }
+        let blue = try pixel(CGPoint(x: 56, y: 56))
+        XCTAssertGreaterThan(Int(blue[2]) - Int(blue[0]), 30)
+        let handle = try pixel(CGPoint(x: 24.5, y: 56))
+        XCTAssertGreaterThan(Int(handle[2]) - Int(handle[0]), 100)
+        let outside = try pixel(CGPoint(x: 91, y: 56))
+        XCTAssertGreaterThan(outside[0], 240)
+        XCTAssertGreaterThan(outside[1], 240)
+        XCTAssertGreaterThan(outside[2], 240)
+    }
+
+    @MainActor
     func testTextReadViewSelectionTextTrimsEdgesAndKeepsInternalWhitespace() {
         let text = "  first line\nsecond line  "
         let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))

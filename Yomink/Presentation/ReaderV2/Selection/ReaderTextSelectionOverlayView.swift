@@ -1,6 +1,6 @@
 import UIKit
 
-enum ReaderTextSelectionHandle {
+enum ReaderTextSelectionHandle: Equatable {
     case start
     case end
 }
@@ -10,11 +10,13 @@ final class ReaderTextSelectionOverlayView: UIView, UIGestureRecognizerDelegate 
     private let startHandleView = ReaderSelectionHandleView(kind: .start)
     private let endHandleView = ReaderSelectionHandleView(kind: .end)
     private var selectionRects: [CGRect] = []
+    private var draggedHandle: ReaderTextSelectionHandle?
+    private var dragOffset = CGPoint.zero
+    private lazy var handlePan = UIPanGestureRecognizer(target: self, action: #selector(handlePanned(_:)))
 
     var onClearRequested: (() -> Void)?
     var onMenuRequested: (() -> Void)?
     var onHandlePan: ((ReaderTextSelectionHandle, CGPoint, UIGestureRecognizer.State) -> Void)?
-    var onExternalPan: ((CGPoint, UIGestureRecognizer.State) -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -31,20 +33,12 @@ final class ReaderTextSelectionOverlayView: UIView, UIGestureRecognizerDelegate 
         fatalError("init(coder:) has not been implemented")
     }
 
-    func update(
-        rects: [CGRect],
-        startAnchor: CGPoint?,
-        endAnchor: CGPoint?
-    ) {
+    func update(rects: [CGRect]) {
         selectionRects = rects
-        startHandleView.isHidden = startAnchor == nil
-        endHandleView.isHidden = endAnchor == nil
-        if let startAnchor {
-            startHandleView.place(anchor: startAnchor)
-        }
-        if let endAnchor {
-            endHandleView.place(anchor: endAnchor)
-        }
+        startHandleView.isHidden = rects.isEmpty
+        endHandleView.isHidden = rects.isEmpty
+        if let first = rects.first { startHandleView.place(lineRect: first) }
+        if let last = rects.last { endHandleView.place(lineRect: last) }
         setNeedsDisplay()
     }
 
@@ -76,25 +70,10 @@ final class ReaderTextSelectionOverlayView: UIView, UIGestureRecognizerDelegate 
         )
         addGestureRecognizer(tapGesture)
 
-        let externalPan = ReaderImmediatePanGestureRecognizer(
-            target: self,
-            action: #selector(externalAreaPanned(_:))
-        )
-        externalPan.delegate = self
-        addGestureRecognizer(externalPan)
-        tapGesture.require(toFail: externalPan)
-
-        let startPan = UIPanGestureRecognizer(
-            target: self,
-            action: #selector(startHandlePanned(_:))
-        )
-        startHandleView.addGestureRecognizer(startPan)
-
-        let endPan = UIPanGestureRecognizer(
-            target: self,
-            action: #selector(endHandlePanned(_:))
-        )
-        endHandleView.addGestureRecognizer(endPan)
+        handlePan.delegate = self
+        handlePan.maximumNumberOfTouches = 1
+        addGestureRecognizer(handlePan)
+        tapGesture.require(toFail: handlePan)
     }
 
     @objc private func selectionOverlayTapped(_ recognizer: UITapGestureRecognizer) {
@@ -102,8 +81,7 @@ final class ReaderTextSelectionOverlayView: UIView, UIGestureRecognizerDelegate 
             return
         }
         let location = recognizer.location(in: self)
-        if startHandleView.frame.insetBy(dx: -8, dy: -8).contains(location)
-            || endHandleView.frame.insetBy(dx: -8, dy: -8).contains(location) {
+        if handle(at: location) != nil {
             return
         }
         if containsSelection(at: location) {
@@ -117,30 +95,62 @@ final class ReaderTextSelectionOverlayView: UIView, UIGestureRecognizerDelegate 
         }
     }
 
-    @objc private func startHandlePanned(_ recognizer: UIPanGestureRecognizer) {
-        onHandlePan?(.start, recognizer.location(in: self), recognizer.state)
+    @objc private func handlePanned(_ recognizer: UIPanGestureRecognizer) {
+        guard let draggedHandle else { return }
+        let location = recognizer.location(in: self)
+        let point = CGPoint(x: location.x + dragOffset.x, y: location.y + dragOffset.y)
+        onHandlePan?(draggedHandle, point, recognizer.state)
+        if recognizer.state == .ended || recognizer.state == .cancelled || recognizer.state == .failed {
+            self.draggedHandle = nil
+        }
     }
 
-    @objc private func endHandlePanned(_ recognizer: UIPanGestureRecognizer) {
-        onHandlePan?(.end, recognizer.location(in: self), recognizer.state)
-    }
-
-    @objc private func externalAreaPanned(_ recognizer: UIGestureRecognizer) {
-        onExternalPan?(recognizer.location(in: self), recognizer.state)
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer === handlePan else { return true }
+        guard gestureRecognizer.numberOfTouches == 0 else { return false }
+        let location = touch.location(in: self)
+        draggedHandle = handle(at: location)
+        guard let draggedHandle else { return false }
+        let anchor = handleView(for: draggedHandle).textAnchor
+        // 保留手指与文字落点的偏移，扩大热区后也不会在起拖时跳选。
+        dragOffset = CGPoint(x: anchor.x - location.x, y: anchor.y - location.y)
+        return true
     }
 
     func gestureRecognizer(
         _ gestureRecognizer: UIGestureRecognizer,
-        shouldReceive touch: UITouch
+        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
-        let location = touch.location(in: self)
-        return !containsHandle(at: location)
-            && !containsSelection(at: location)
+        // 手柄拖动优先于祖先的翻页、滚动手势；非手柄区域立即拒绝，不拦截正文滚动。
+        gestureRecognizer === handlePan
+            && otherGestureRecognizer is UIPanGestureRecognizer
+            && otherGestureRecognizer.view.map { isDescendant(of: $0) } == true
     }
 
-    private func containsHandle(at point: CGPoint) -> Bool {
-        startHandleView.frame.insetBy(dx: -8, dy: -8).contains(point)
-            || endHandleView.frame.insetBy(dx: -8, dy: -8).contains(point)
+    func handle(at point: CGPoint) -> ReaderTextSelectionHandle? {
+        let startHit = !startHandleView.isHidden && startHandleView.touchRect.contains(point)
+        let endHit = !endHandleView.isHidden && endHandleView.touchRect.contains(point)
+        if startHit && endHit {
+            let start = startHandleView.textAnchor
+            let end = endHandleView.textAnchor
+            let startDistance = hypot(point.x - start.x, point.y - start.y)
+            let endDistance = hypot(point.x - end.x, point.y - end.y)
+            return startDistance <= endDistance ? .start : .end
+        }
+        if startHit { return .start }
+        if endHit { return .end }
+        return nil
+    }
+
+    func textAnchor(for handle: ReaderTextSelectionHandle) -> CGPoint {
+        handleView(for: handle).textAnchor
+    }
+
+    private func handleView(for handle: ReaderTextSelectionHandle) -> ReaderSelectionHandleView {
+        switch handle {
+        case .start: return startHandleView
+        case .end: return endHandleView
+        }
     }
 
     private func containsSelection(at point: CGPoint) -> Bool {
@@ -179,77 +189,10 @@ final class ReaderTextSelectionOverlayView: UIView, UIGestureRecognizerDelegate 
     }
 }
 
-final class ReaderImmediatePanGestureRecognizer: UIGestureRecognizer {
-    private var initialPoint: CGPoint?
-    private let activationDistance: CGFloat = 2
-
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-        super.touchesBegan(touches, with: event)
-        guard touches.count == 1,
-              let touch = touches.first,
-              let view else {
-            state = .failed
-            return
-        }
-        initialPoint = touch.location(in: view)
-    }
-
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-        super.touchesMoved(touches, with: event)
-        guard let initialPoint,
-              let touch = touches.first,
-              let view else {
-            state = .failed
-            return
-        }
-
-        let point = touch.location(in: view)
-        let dx = point.x - initialPoint.x
-        let dy = point.y - initialPoint.y
-        let distance = sqrt(dx * dx + dy * dy)
-
-        switch state {
-        case .possible where distance >= activationDistance:
-            state = .began
-        case .began, .changed:
-            state = .changed
-        default:
-            break
-        }
-    }
-
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-        super.touchesEnded(touches, with: event)
-        switch state {
-        case .began, .changed:
-            state = .ended
-        default:
-            state = .failed
-        }
-    }
-
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
-        super.touchesCancelled(touches, with: event)
-        switch state {
-        case .began, .changed:
-            state = .cancelled
-        default:
-            state = .failed
-        }
-    }
-
-    override func reset() {
-        super.reset()
-        initialPoint = nil
-    }
-}
-
 @MainActor
 private final class ReaderSelectionHandleView: UIView {
     private enum Layout {
-        static let width: CGFloat = 28
-        static let height: CGFloat = 36
-        static let knobDiameter: CGFloat = 12
+        static let knobDiameter: CGFloat = 11
         static let stemWidth: CGFloat = 2
     }
 
@@ -257,15 +200,11 @@ private final class ReaderSelectionHandleView: UIView {
 
     init(kind: ReaderTextSelectionHandle) {
         self.kind = kind
-        super.init(frame: CGRect(
-            x: 0,
-            y: 0,
-            width: Layout.width,
-            height: Layout.height
-        ))
+        super.init(frame: .zero)
         backgroundColor = .clear
         isOpaque = false
-        isUserInteractionEnabled = true
+        isUserInteractionEnabled = false
+        contentMode = .redraw
         isHidden = true
     }
 
@@ -274,23 +213,27 @@ private final class ReaderSelectionHandleView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func place(anchor: CGPoint) {
+    private(set) var textAnchor = CGPoint.zero
+
+    var touchRect: CGRect {
+        frame.insetBy(dx: -max(10, (44 - frame.width) / 2),
+                      dy: -max(10, (44 - frame.height) / 2))
+    }
+
+    func place(lineRect: CGRect) {
+        let x: CGFloat
+        let y: CGFloat
         switch kind {
         case .start:
-            frame = CGRect(
-                x: anchor.x - Layout.width / 2,
-                y: anchor.y - Layout.knobDiameter / 2,
-                width: Layout.width,
-                height: Layout.height
-            ).integral
+            x = lineRect.minX - Layout.stemWidth / 2
+            y = lineRect.minY - Layout.knobDiameter
         case .end:
-            frame = CGRect(
-                x: anchor.x - Layout.width / 2,
-                y: anchor.y - Layout.height + Layout.knobDiameter / 2,
-                width: Layout.width,
-                height: Layout.height
-            ).integral
+            x = lineRect.maxX + Layout.stemWidth / 2
+            y = lineRect.minY
         }
+        textAnchor = CGPoint(x: x, y: lineRect.midY)
+        frame = CGRect(x: x - Layout.knobDiameter / 2, y: y,
+                       width: Layout.knobDiameter, height: lineRect.height + Layout.knobDiameter)
     }
 
     override func draw(_ rect: CGRect) {
@@ -309,9 +252,9 @@ private final class ReaderSelectionHandleView: UIView {
             )
             stemRect = CGRect(
                 x: stemX,
-                y: Layout.knobDiameter / 2,
+                y: Layout.knobDiameter,
                 width: Layout.stemWidth,
-                height: bounds.height - Layout.knobDiameter / 2
+                height: bounds.height - Layout.knobDiameter
             )
         case .end:
             knobRect = CGRect(
@@ -324,7 +267,7 @@ private final class ReaderSelectionHandleView: UIView {
                 x: stemX,
                 y: 0,
                 width: Layout.stemWidth,
-                height: bounds.height - Layout.knobDiameter / 2
+                height: bounds.height - Layout.knobDiameter
             )
         }
 

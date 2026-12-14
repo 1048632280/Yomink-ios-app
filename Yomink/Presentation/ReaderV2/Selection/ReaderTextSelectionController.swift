@@ -11,7 +11,6 @@ final class ReaderTextSelectionController: NSObject, UIGestureRecognizerDelegate
     private let menuItems: [UIMenuItem]
 
     private var longPressGesture: UILongPressGestureRecognizer?
-    private var externalDragGesture: ReaderImmediatePanGestureRecognizer?
     private weak var selectedTextView: TextReadView?
     private var overlayView: ReaderTextSelectionOverlayView?
     private var magnifierView: ReaderSelectionMagnifierView?
@@ -37,7 +36,6 @@ final class ReaderTextSelectionController: NSObject, UIGestureRecognizerDelegate
         self.menuItems = menuItems
         super.init()
         configureLongPressGesture(on: hostView)
-        configureExternalDragGesture(on: hostView)
     }
 
     func clearSelection(hidesMenu: Bool = true) {
@@ -46,7 +44,6 @@ final class ReaderTextSelectionController: NSObject, UIGestureRecognizerDelegate
         overlayView?.removeFromSuperview()
         overlayView = nil
         hideMagnifier()
-        externalDragGesture?.isEnabled = false
         isDraggingHandle = false
         restoresMenuAfterBlankLongPress = false
         if hidesMenu {
@@ -85,21 +82,11 @@ final class ReaderTextSelectionController: NSObject, UIGestureRecognizerDelegate
             target: self,
             action: #selector(longPressRecognized(_:))
         )
+        gesture.delegate = self
         gesture.minimumPressDuration = 0.42
         gesture.cancelsTouchesInView = false
         hostView.addGestureRecognizer(gesture)
         longPressGesture = gesture
-    }
-
-    private func configureExternalDragGesture(on hostView: UIView) {
-        let gesture = ReaderImmediatePanGestureRecognizer(
-            target: self,
-            action: #selector(externalDragRecognized(_:))
-        )
-        gesture.delegate = self
-        gesture.isEnabled = false
-        hostView.addGestureRecognizer(gesture)
-        externalDragGesture = gesture
     }
 
     @objc private func longPressRecognized(_ recognizer: UILongPressGestureRecognizer) {
@@ -152,7 +139,6 @@ final class ReaderTextSelectionController: NSObject, UIGestureRecognizerDelegate
 
         selectedTextView = textView
         selectedRange = normalizedRange
-        externalDragGesture?.isEnabled = true
         installOverlayIfNeeded(on: textView)
         updateOverlay(on: textView, range: normalizedRange)
         showMenu(animated: true)
@@ -175,16 +161,6 @@ final class ReaderTextSelectionController: NSObject, UIGestureRecognizerDelegate
         overlay.onHandlePan = { [weak self] handle, point, state in
             self?.handlePan(handle: handle, point: point, state: state)
         }
-        overlay.onExternalPan = { [weak self, weak overlay] point, state in
-            guard let overlay else {
-                return
-            }
-            self?.handleExternalPan(
-                point: point,
-                state: state,
-                coordinateView: overlay
-            )
-        }
         textView.addSubview(overlay)
         overlayView = overlay
     }
@@ -202,19 +178,7 @@ final class ReaderTextSelectionController: NSObject, UIGestureRecognizerDelegate
             }
             return $0.minX < $1.minX
         }
-        let startAnchor = CGPoint(
-            x: orderedRects[0].minX,
-            y: orderedRects[0].minY
-        )
-        let endAnchor = CGPoint(
-            x: orderedRects[orderedRects.count - 1].maxX,
-            y: orderedRects[orderedRects.count - 1].maxY
-        )
-        overlayView?.update(
-            rects: orderedRects,
-            startAnchor: startAnchor,
-            endAnchor: endAnchor
-        )
+        overlayView?.update(rects: orderedRects)
     }
 
     private func handlePan(
@@ -230,11 +194,10 @@ final class ReaderTextSelectionController: NSObject, UIGestureRecognizerDelegate
         switch state {
         case .began:
             isDraggingHandle = true
-            UIMenuController.shared.setMenuVisible(false, animated: true)
+            hideMenu(animated: false)
+            updateMagnifier(for: handle, at: point, in: textView)
         case .changed:
-            let proposedIndex = textView.insertionIndex(at: point)
-                ?? fallbackInsertionIndex(for: point, handle: handle, in: textView)
-            guard let insertionIndex = proposedIndex else {
+            guard let insertionIndex = textView.selectionInsertionIndex(at: point) else {
                 return
             }
             let currentStart = selectedRange.location
@@ -257,7 +220,9 @@ final class ReaderTextSelectionController: NSObject, UIGestureRecognizerDelegate
             }
             self.selectedRange = nextRange
             updateOverlay(on: textView, range: nextRange)
+            updateMagnifier(for: handle, at: point, in: textView)
         case .ended, .cancelled, .failed:
+            hideMagnifier()
             isDraggingHandle = false
             if hasSelection {
                 showMenu(animated: true)
@@ -267,58 +232,17 @@ final class ReaderTextSelectionController: NSObject, UIGestureRecognizerDelegate
         }
     }
 
-    private func handleExternalPan(
-        point: CGPoint,
-        state: UIGestureRecognizer.State,
-        coordinateView: UIView
-    ) {
-        guard let selectedTextView,
-              let hostView else {
-            return
-        }
-
-        let hostPoint = hostView.convert(point, from: coordinateView)
-        let sourceView = magnifierSourceView(for: selectedTextView)
-        let sourcePoint = sourceView.convert(hostPoint, from: hostView)
-        switch state {
-        case .began:
-            hideMenu(animated: true)
-            showMagnifier(
-                sourceView: sourceView,
-                sourcePoint: sourcePoint,
-                hostView: hostView,
-                anchorPoint: hostPoint
-            )
-        case .changed:
-            showMagnifier(
-                sourceView: sourceView,
-                sourcePoint: sourcePoint,
-                hostView: hostView,
-                anchorPoint: hostPoint
-            )
-        case .ended, .cancelled, .failed:
-            hideMagnifier()
-            if hasSelection {
-                showMenu(animated: true)
-            }
-        default:
-            break
-        }
-    }
-
-    private func magnifierSourceView(for textView: TextReadView) -> UIView {
-        textView.superview ?? textView
-    }
-
-    @objc private func externalDragRecognized(_ recognizer: ReaderImmediatePanGestureRecognizer) {
-        guard let hostView else {
-            return
-        }
-        handleExternalPan(
-            point: recognizer.location(in: hostView),
-            state: recognizer.state,
-            coordinateView: hostView
-        )
+    private func updateMagnifier(for handle: ReaderTextSelectionHandle, at point: CGPoint, in textView: TextReadView) {
+        guard let hostView else { return }
+        let sourceView = textView.superview ?? textView
+        // 采样实际选区端点，拖进空白或页边距时镜内仍能看到吸附后的手柄。
+        let sourcePoint = sourceView.convert(overlayView?.textAnchor(for: handle) ?? point, from: textView)
+        let hostPoint = hostView.convert(point, from: textView)
+        // 本次选区和手柄先绘制，再采样，避免放大镜显示上一帧的蓝底。
+        overlayView?.layer.displayIfNeeded()
+        overlayView?.subviews.forEach { $0.layer.displayIfNeeded() }
+        showMagnifier(sourceView: sourceView, sourcePoint: sourcePoint,
+                      hostView: hostView, anchorPoint: hostPoint)
     }
 
     private func hideMenuForBlankLongPressIfNeeded() {
@@ -369,15 +293,17 @@ final class ReaderTextSelectionController: NSObject, UIGestureRecognizerDelegate
         magnifierView = magnifier
         magnifier.update(
             sourceView: sourceView,
-            sourcePoint: sourcePoint,
-            hiddenView: overlayView
+            sourcePoint: sourcePoint
         )
 
         let x = min(
             max(anchorPoint.x, magnifier.bounds.width / 2 + 12),
             max(magnifier.bounds.width / 2 + 12, hostView.bounds.width - magnifier.bounds.width / 2 - 12)
         )
-        let y = max(magnifier.bounds.height / 2 + 12, anchorPoint.y - 82)
+        let y = min(
+            max(magnifier.bounds.height / 2 + 12, anchorPoint.y - magnifier.bounds.height * 0.83),
+            max(magnifier.bounds.height / 2 + 12, hostView.bounds.height - magnifier.bounds.height / 2 - 12)
+        )
         magnifier.center = CGPoint(x: x, y: y)
         magnifier.isHidden = false
     }
@@ -387,52 +313,10 @@ final class ReaderTextSelectionController: NSObject, UIGestureRecognizerDelegate
         magnifierView = nil
     }
 
-    func gestureRecognizer(
-        _ gestureRecognizer: UIGestureRecognizer,
-        shouldReceive touch: UITouch
-    ) -> Bool {
-        guard gestureRecognizer === externalDragGesture else {
-            return true
-        }
-        guard hasSelection else {
-            return false
-        }
-
-        var touchedView = touch.view
-        while let currentView = touchedView {
-            if currentView is UIControl
-                || currentView is ReaderTextSelectionOverlayView {
-                return false
-            }
-            touchedView = currentView.superview
-        }
-        return true
-    }
-
-    private func fallbackInsertionIndex(
-        for point: CGPoint,
-        handle: ReaderTextSelectionHandle,
-        in textView: TextReadView
-    ) -> Int? {
-        guard let selectableRange = textView.selectableTextRange else {
-            return nil
-        }
-
-        let selectableEnd = selectableRange.location + selectableRange.length
-        let contentRect = textView.activeContentRect
-        if point.y <= contentRect.minY {
-            return selectableRange.location
-        }
-        if point.y >= contentRect.maxY {
-            return selectableEnd
-        }
-        if point.x <= contentRect.minX {
-            return handle == .start ? selectableRange.location : nil
-        }
-        if point.x >= contentRect.maxX {
-            return handle == .end ? selectableEnd : nil
-        }
-        return nil
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard let overlayView else { return true }
+        // 抓住手柄后不再触发父视图的长按选段。
+        return overlayView.handle(at: touch.location(in: overlayView)) == nil
     }
 
     private func trimmedSelectedText() -> String {
@@ -445,9 +329,9 @@ final class ReaderTextSelectionController: NSObject, UIGestureRecognizerDelegate
 }
 
 @MainActor
-private final class ReaderSelectionMagnifierView: UIView {
+final class ReaderSelectionMagnifierView: UIView {
     private var snapshotImage: UIImage?
-    private let magnification: CGFloat = 1.9
+    private let magnification: CGFloat = 1.5
     private let lensInset: CGFloat = 4
 
     init() {
@@ -468,17 +352,11 @@ private final class ReaderSelectionMagnifierView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func update(
-        sourceView: UIView,
-        sourcePoint: CGPoint,
-        hiddenView: UIView?
-    ) {
-        let wasHidden = hiddenView?.isHidden
-        hiddenView?.isHidden = true
+    func update(sourceView: UIView, sourcePoint: CGPoint) {
+        let wasHidden = isHidden
+        isHidden = true
+        defer { isHidden = wasHidden }
         snapshotImage = renderSnapshot(sourceView: sourceView, sourcePoint: sourcePoint)
-        if let wasHidden = wasHidden {
-            hiddenView?.isHidden = wasHidden
-        }
         setNeedsDisplay()
     }
 
@@ -504,10 +382,7 @@ private final class ReaderSelectionMagnifierView: UIView {
         snapshotImage.draw(in: bounds)
         context.restoreGState()
 
-        UIColor.systemBackground.withAlphaComponent(0.95).setStroke()
-        clipPath.lineWidth = 3
-        clipPath.stroke()
-        UIColor.separator.withAlphaComponent(0.35).setStroke()
+        UIColor.separator.setStroke()
         clipPath.lineWidth = 1
         clipPath.stroke()
     }

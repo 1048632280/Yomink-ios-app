@@ -154,6 +154,40 @@ class TextReadViewBase: UIView {
         return nil
     }
 
+    // 手柄拖动只按垂直位置选择最近一行，横向越界吸附行首尾；长按仍走严格命中。
+    func selectionInsertionIndex(at point: CGPoint) -> Int? {
+        ensureFrameForCurrentLayout()
+        guard let selectableRange = selectableTextRange else { return nil }
+        let selectableEnd = NSMaxRange(selectableRange)
+        let lines = textLineInfos().filter {
+            $0.stringRange.location < selectableEnd && NSMaxRange($0.stringRange) > selectableRange.location
+        }
+        guard let first = lines.first, let last = lines.last else { return nil }
+        if point.y < first.viewRect.minY { return max(first.stringRange.location, selectableRange.location) }
+        if point.y > last.viewRect.maxY { return min(NSMaxRange(last.stringRange), selectableEnd) }
+        func verticalDistance(to rect: CGRect) -> CGFloat {
+            max(rect.minY - point.y, point.y - rect.maxY, 0)
+        }
+        guard let lineInfo = lines.min(by: {
+            let left = verticalDistance(to: $0.viewRect)
+            let right = verticalDistance(to: $1.viewRect)
+            return left == right
+                ? abs($0.viewRect.midY - point.y) < abs($1.viewRect.midY - point.y)
+                : left < right
+        }) else { return nil }
+        let lineStart = max(lineInfo.stringRange.location, selectableRange.location)
+        let lineEnd = min(NSMaxRange(lineInfo.stringRange), selectableEnd)
+        let startX = lineInfo.drawingOrigin.x + CTLineGetOffsetForStringIndex(lineInfo.line, lineStart, nil)
+        let endX = lineInfo.drawingOrigin.x + CTLineGetOffsetForStringIndex(lineInfo.line, lineEnd, nil)
+        if point.x <= min(startX, endX) { return startX <= endX ? lineStart : lineEnd }
+        if point.x >= max(startX, endX) { return startX <= endX ? lineEnd : lineStart }
+        let rawIndex = CTLineGetStringIndexForPosition(
+            lineInfo.line, CGPoint(x: point.x - lineInfo.drawingOrigin.x, y: 0)
+        )
+        guard rawIndex != kCFNotFound else { return nil }
+        return min(max(rawIndex, lineStart), lineEnd)
+    }
+
     func paragraphRange(containing index: Int) -> NSRange? {
         guard let selectableRange = selectableTextRange,
               selectableRange.length > 0 else {
