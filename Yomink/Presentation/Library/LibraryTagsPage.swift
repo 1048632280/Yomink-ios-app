@@ -74,7 +74,7 @@ struct LibraryTagsPage: View {
                                 }
                                 .libraryGroupedRow()
                         }
-                    }
+                    } header: { Text("tags.all.title").textCase(nil) }
                 }
             }
             tagRouteLink

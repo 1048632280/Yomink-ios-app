@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 @MainActor
-final class ReaderBookDetailEditViewController: UIViewController, UITextViewDelegate, UIGestureRecognizerDelegate {
+final class ReaderBookDetailEditViewController: UIViewController, UITextViewDelegate, UIGestureRecognizerDelegate, UINavigationControllerDelegate, UIViewControllerAnimatedTransitioning {
     private var book: Book
     private let repository: any LibraryRepository
     private let onSaved: (Book) -> Void
@@ -21,6 +21,8 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     private var isLoadingTags = false
     private var originalTagIDs: Set<UUID> = []
     private weak var previousPopDelegate: UIGestureRecognizerDelegate?
+    private weak var previousNavigationDelegate: UINavigationControllerDelegate?
+    private var discardsChanges = false
 
     init(
         book: Book,
@@ -33,6 +35,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
         super.init(nibName: nil, bundle: nil)
         navigationItem.largeTitleDisplayMode = .never
         title = NSLocalizedString("reader.bookDetail.editTitle", comment: "")
+        navigationItem.backButtonTitle = NSLocalizedString("common.back", comment: "")
     }
 
     @available(*, unavailable)
@@ -50,11 +53,6 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
             action: #selector(saveButtonTapped)
         )
         navigationItem.rightBarButtonItem?.isEnabled = false
-        navigationItem.leftBarButtonItem = UIBarButtonItem(
-            image: UIImage(systemName: "chevron.backward"), style: .plain,
-            target: self, action: #selector(backButtonTapped)
-        )
-        navigationItem.leftBarButtonItem?.accessibilityLabel = NSLocalizedString("common.back", comment: "")
         configureFields()
         tagsButton.isEnabled = false
         configureLayout()
@@ -63,6 +61,10 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        if let navigationController, navigationController.delegate !== self {
+            previousNavigationDelegate = navigationController.delegate
+            navigationController.delegate = self
+        }
         if let gesture = navigationController?.interactivePopGestureRecognizer {
             if gesture.delegate !== self { previousPopDelegate = gesture.delegate }
             gesture.delegate = self
@@ -77,6 +79,9 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        if let navigationController, navigationController.delegate === self {
+            navigationController.delegate = previousNavigationDelegate
+        }
         if let gesture = navigationController?.interactivePopGestureRecognizer, gesture.delegate === self {
             gesture.delegate = previousPopDelegate
         }
@@ -100,15 +105,6 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
             || (hasLoadedTags && selectedTagIDs != originalTagIDs)
     }
 
-    @objc private func backButtonTapped() {
-        guard !isSaving else { return }
-        guard hasUnsavedChanges else {
-            navigationController?.popViewController(animated: true)
-            return
-        }
-        confirmDiscardChanges()
-    }
-
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard let navigationController, navigationController.viewControllers.count > 1,
               navigationController.transitionCoordinator == nil, !isSaving else { return false }
@@ -117,6 +113,47 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
             return false
         }
         return true
+    }
+
+    func navigationController(_ navigationController: UINavigationController,
+                              animationControllerFor operation: UINavigationController.Operation,
+                              from fromVC: UIViewController, to toVC: UIViewController) -> UIViewControllerAnimatedTransitioning? {
+        if operation == .pop, fromVC === self, !isSaving, !discardsChanges, hasUnsavedChanges {
+            return self
+        }
+        return previousNavigationDelegate?.navigationController?(navigationController, animationControllerFor: operation, from: fromVC, to: toVC)
+    }
+
+    func navigationController(_ navigationController: UINavigationController,
+                              interactionControllerFor animationController: UIViewControllerAnimatedTransitioning) -> UIViewControllerInteractiveTransitioning? {
+        if animationController === self { return nil }
+        return previousNavigationDelegate?.navigationController?(navigationController, interactionControllerFor: animationController)
+    }
+
+    func navigationController(_ navigationController: UINavigationController, willShow viewController: UIViewController, animated: Bool) {
+        previousNavigationDelegate?.navigationController?(navigationController, willShow: viewController, animated: animated)
+    }
+
+    func navigationController(_ navigationController: UINavigationController, didShow viewController: UIViewController, animated: Bool) {
+        previousNavigationDelegate?.navigationController?(navigationController, didShow: viewController, animated: animated)
+    }
+
+    func navigationControllerSupportedInterfaceOrientations(_ navigationController: UINavigationController) -> UIInterfaceOrientationMask {
+        previousNavigationDelegate?.navigationControllerSupportedInterfaceOrientations?(navigationController)
+            ?? navigationController.topViewController?.supportedInterfaceOrientations ?? .all
+    }
+
+    func navigationControllerPreferredInterfaceOrientationForPresentation(_ navigationController: UINavigationController) -> UIInterfaceOrientation {
+        previousNavigationDelegate?.navigationControllerPreferredInterfaceOrientationForPresentation?(navigationController)
+            ?? navigationController.topViewController?.preferredInterfaceOrientationForPresentation ?? .portrait
+    }
+
+    func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval { 0 }
+
+    func animateTransition(using transitionContext: UIViewControllerContextTransitioning) {
+        // 原生返回按钮保持系统绘制；未保存时取消离场，落地后再显示确认框。
+        transitionContext.completeTransition(false)
+        DispatchQueue.main.async { [weak self] in self?.confirmDiscardChanges() }
     }
 
     private func confirmDiscardChanges() {
@@ -128,6 +165,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
         )
         alert.addAction(UIAlertAction(title: NSLocalizedString("reader.bookDetail.keepEditing", comment: ""), style: .cancel))
         alert.addAction(UIAlertAction(title: NSLocalizedString("reader.bookDetail.discardChanges", comment: ""), style: .destructive) { [weak self] _ in
+            self?.discardsChanges = true
             self?.navigationController?.popViewController(animated: true)
         })
         present(alert, animated: true)
@@ -154,9 +192,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
         introPlaceholderLabel.frame = CGRect(x: 10 + padding, y: 12,
             width: max(0, width - 20 - padding * 2), height: introPlaceholderLabel.font.lineHeight)
         let fittingHeight = ceil(introTextView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
-        let height = min(200, max(120, fittingHeight))
-        let scrolls = fittingHeight > 200
-        if introTextView.isScrollEnabled != scrolls { introTextView.isScrollEnabled = scrolls }
+        let height = max(120, fittingHeight)
         if introHeightConstraint.constant != height { introHeightConstraint.constant = height }
     }
 
@@ -197,7 +233,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
 
         configureTagsButton()
 
-        introTextView.isScrollEnabled = true
+        introTextView.isScrollEnabled = false
         introTextView.text = book.intro ?? ""
         introTextView.selectedRange = NSRange(location: 0, length: 0)
         introTextView.font = .preferredFont(forTextStyle: .body)
@@ -387,7 +423,6 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
             navigationActions: navigationActions
         )
         hostingController.title = NSLocalizedString("tags.select.title", comment: "")
-        hostingController.navigationItem.backButtonTitle = NSLocalizedString("common.back", comment: "")
         hostingController.navigationItem.largeTitleDisplayMode = .never
         hostingController.navigationItem.rightBarButtonItem = UIBarButtonItem(
             title: NSLocalizedString("common.new", comment: ""),

@@ -269,8 +269,6 @@
 "reader.bookDetail.unknownAuthor" = "未知作者";
 "reader.bookDetail.wordCount" = "%d 字";
 "reader.bookDetail.intro" = "简介";
-"reader.bookDetail.expandIntro" = "展开";
-"reader.bookDetail.collapseIntro" = "收起";
 "reader.bookDetail.introPlaceholder" = "填写书籍简介";
 "reader.bookDetail.retryTags" = "重试加载标签";
 "reader.bookDetail.catalogCount" = "目录(%d章)";
@@ -380,3 +378,5 @@
 "reader.bookDetail.unsavedMessage" = "返回将丢弃本次修改。";
 "reader.bookDetail.keepEditing" = "继续编辑";
 "reader.bookDetail.discardChanges" = "放弃修改";
+
+"tags.all.title" = "全部标签";

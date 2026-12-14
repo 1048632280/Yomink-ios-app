@@ -2502,11 +2502,10 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testLongBookIntroUsesInlineLinksAndKeepsFullTextWhenExpanded() throws {
+    func testBookDetailIntroUsesNativeTruncationWithin160Points() throws {
         let fixture = makeBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
-        let longIntro = String(repeating: "这是手填的完整简介，展开后每一段都应该保留。\n", count: 40)
-        func check(_ text: String, shouldExpand: Bool) throws {
+        for text in ["短简介。", String(repeating: "完整简介应保留，只有展示受高度限制。\n", count: 40)] {
             var book = fixture.book
             book.intro = text
             let page = ReaderBookDetailViewController(book: book, repository: repository, chapters: fixture.chapters,
@@ -2516,37 +2515,17 @@ final class ReaderV2CoreTests: XCTestCase {
             window.makeKeyAndVisible()
             defer { window.isHidden = true }
             page.view.layoutIfNeeded()
-            page.view.layoutIfNeeded()
             func views(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { views($0) } }
-            let intro = try XCTUnwrap(views(page.view).compactMap { $0 as? UITextView }.first { $0.accessibilityIdentifier == "book-detail-intro" })
-            XCTAssertLessThanOrEqual(intro.bounds.height, 200)
-            let expand = NSLocalizedString("reader.bookDetail.expandIntro", comment: "")
-            if shouldExpand {
-                XCTAssertTrue(intro.text.hasSuffix("…" + expand))
-                let linkRange = (intro.text as NSString).range(of: expand, options: .backwards)
-                let url = try XCTUnwrap(intro.attributedText.attribute(.link, at: linkRange.location, effectiveRange: nil) as? URL)
-                // 省略号与整个链接必须在同一行，且不依赖屏幕截图或动画中间帧。
-                let manager = intro.layoutManager
-                let glyph = manager.glyphIndexForCharacter(at: linkRange.location - 1)
-                let lastGlyph = manager.glyphIndexForCharacter(at: NSMaxRange(linkRange) - 1)
-                XCTAssertEqual(manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil),
-                               manager.lineFragmentRect(forGlyphAt: lastGlyph, effectiveRange: nil))
-                _ = page.textView(intro, shouldInteractWith: url, in: linkRange, interaction: .invokeDefaultAction)
-                page.view.layoutIfNeeded()
-                XCTAssertGreaterThan(intro.bounds.height, 200)
-                XCTAssertEqual(intro.text, text + " " + NSLocalizedString("reader.bookDetail.collapseIntro", comment: ""))
-                _ = page.textView(intro, shouldInteractWith: url, in: linkRange, interaction: .invokeDefaultAction)
-                page.view.layoutIfNeeded()
-                XCTAssertLessThanOrEqual(intro.bounds.height, 200)
-                XCTAssertTrue(intro.text.hasSuffix("…" + expand))
-            } else {
-                XCTAssertEqual(intro.text, text)
-                XCTAssertNil(intro.attributedText.attribute(.link, at: 0, effectiveRange: nil))
-            }
+            let label = try XCTUnwrap(views(page.view).compactMap { $0 as? UILabel }.first { $0.accessibilityIdentifier == "book-detail-intro" })
+            XCTAssertEqual(label.text, text.trimmingCharacters(in: .whitespacesAndNewlines))
+            XCTAssertLessThanOrEqual(label.bounds.height, 160)
+            XCTAssertEqual(label.lineBreakMode, .byTruncatingTail)
+            XCTAssertGreaterThan(label.numberOfLines, 0)
+            XCTAssertFalse(views(page.view).contains { $0.accessibilityIdentifier == "book-detail-intro-toggle" })
+            XCTAssertNil(page.navigationItem.leftBarButtonItem, "返回项应由系统导航栏生成")
+            XCTAssertEqual(page.navigationItem.backButtonTitle, NSLocalizedString("common.back", comment: ""))
             XCTAssertEqual(book.intro, text)
         }
-        try check("短简介。", shouldExpand: false)
-        try check(longIntro.trimmingCharacters(in: .whitespacesAndNewlines), shouldExpand: true)
     }
 
     func testGeneratedIntroUsesNaturalBoundaryAndOnlyBoundedPrefix() {
@@ -2664,15 +2643,17 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertFalse(editor.hasUnsavedChanges)
         func views(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { views($0) } }
         let intro = try XCTUnwrap(views(editor.view).compactMap { $0 as? UITextView }.first)
-        XCTAssertEqual(intro.bounds.height, 200)
-        XCTAssertTrue(intro.isScrollEnabled)
+        XCTAssertGreaterThan(intro.bounds.height, 200)
+        XCTAssertFalse(intro.isScrollEnabled)
         XCTAssertEqual(intro.contentOffset.y, 0, accuracy: 1)
+        XCTAssertNil(editor.navigationItem.leftBarButtonItem, "不得用自定义箭头替代系统返回")
+        XCTAssertEqual(editor.navigationItem.backButtonTitle, NSLocalizedString("common.back", comment: ""))
         let fields = views(editor.view).compactMap { $0 as? UITextField }
         let author = try XCTUnwrap(fields.last)
         author.text = "修改后的作者"
         XCTAssertTrue(editor.hasUnsavedChanges)
-        let back = try XCTUnwrap(editor.navigationItem.leftBarButtonItem?.action)
-        _ = editor.perform(back)
+        navigation.popViewController(animated: true)
+        try await waitForImportUI { editor.presentedViewController is UIAlertController && navigation.transitionCoordinator == nil }
         let alert = try XCTUnwrap(editor.presentedViewController as? UIAlertController)
         XCTAssertTrue(navigation.topViewController === editor)
         XCTAssertEqual(alert.title, NSLocalizedString("reader.bookDetail.unsavedTitle", comment: ""))
@@ -2688,7 +2669,7 @@ final class ReaderV2CoreTests: XCTestCase {
         }
         author.text = fixture.book.author ?? ""
         XCTAssertFalse(editor.hasUnsavedChanges)
-        _ = editor.perform(back)
+        navigation.popViewController(animated: true)
         try await waitForImportUI { navigation.topViewController === root && navigation.transitionCoordinator == nil }
     }
 
@@ -2753,8 +2734,8 @@ final class ReaderV2CoreTests: XCTestCase {
         intro.text = String(repeating: "长简介正文。\n", count: 80)
         editor.textViewDidChange(intro)
         editor.view.layoutIfNeeded()
-        XCTAssertEqual(intro.bounds.height, 200)
-        XCTAssertTrue(intro.isScrollEnabled)
+        XCTAssertGreaterThan(intro.bounds.height, 200)
+        XCTAssertFalse(intro.isScrollEnabled)
         XCTAssertTrue(placeholder.isHidden)
         intro.text = "短简介"
         editor.textViewDidChange(intro)
