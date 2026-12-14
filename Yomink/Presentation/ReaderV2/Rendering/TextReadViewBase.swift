@@ -243,6 +243,26 @@ class TextReadViewBase: UIView {
         )
     }
 
+    // 拖动端不能跨过固定端，最小选区是一个完整组合字符，不能按 UTF-16 减一截断 Emoji。
+    func selectionRange(
+        dragging handle: ReaderTextSelectionHandle,
+        to insertionIndex: Int,
+        fixedBoundary: Int
+    ) -> NSRange? {
+        switch handle {
+        case .start:
+            return normalizedSelectionRange(
+                start: min(insertionIndex, composedBoundary(before: fixedBoundary)),
+                end: fixedBoundary
+            )
+        case .end:
+            return normalizedSelectionRange(
+                start: fixedBoundary,
+                end: max(insertionIndex, composedBoundary(after: fixedBoundary))
+            )
+        }
+    }
+
     func trimmedVisibleRange(_ range: NSRange) -> NSRange? {
         guard let range = clampedRange(range) else {
             return nil

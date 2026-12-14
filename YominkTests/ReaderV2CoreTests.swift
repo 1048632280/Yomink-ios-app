@@ -3416,6 +3416,81 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testSelectionHandleCrossingStopsAtFixedEndAndCanMoveBack() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        let root = UIViewController()
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        let textView = TextReadView(frame: root.view.bounds)
+        textView.usesBoundsAsContentRect = true
+        textView.setAttributedText(NSAttributedString(string: "ABCDEFGH", attributes: [
+            .font: UIFont.monospacedSystemFont(ofSize: 24, weight: .regular)
+        ]))
+        root.view.addSubview(textView)
+        let controller = ReaderTextSelectionController(
+            hostView: root.view, menuResponder: root,
+            targetProvider: { _ in textView }, isSelectionEnabled: { true }, menuItems: []
+        )
+        defer { controller.clearSelection(); window.isHidden = true }
+        func point(at index: Int) throws -> CGPoint {
+            let rect = try XCTUnwrap(textView.textRects(for: NSRange(location: index, length: 1)).first)
+            let frame = try XCTUnwrap(textView.frameRef)
+            let lines = CTFrameGetLines(frame)
+            let line = unsafeBitCast(CFArrayGetValueAtIndex(lines, 0), to: CTLine.self)
+            // 使用实际字边界，避免选区矩形取整后把测试落点移到前一个字符。
+            return CGPoint(x: CTLineGetOffsetForStringIndex(line, index, nil) + 0.01, y: rect.midY)
+        }
+        // 注入长按起手，再通过真实覆盖层回调走控制器的拖动生命周期。
+        let press = ReaderSelectionLongPressTestGesture()
+        press.testPoint = try point(at: 0)
+        let selector = NSSelectorFromString("longPressRecognized:")
+        XCTAssertTrue(controller.responds(to: selector))
+        _ = controller.perform(selector, with: press)
+        let overlay = try XCTUnwrap(textView.subviews.compactMap { $0 as? ReaderTextSelectionOverlayView }.first)
+        XCTAssertEqual(controller.selectedTextForCopy(), "ABCDEFGH")
+        overlay.onHandlePan?(.end, try point(at: 7), .began)
+        overlay.onHandlePan?(.end, try point(at: 4), .changed)
+        overlay.onHandlePan?(.end, try point(at: 4), .ended)
+        XCTAssertEqual(controller.selectedTextForCopy(), "ABCD")
+        overlay.onHandlePan?(.start, try point(at: 0), .began)
+        for index in [4, 6, 7] {
+            overlay.onHandlePan?(.start, try point(at: index), .changed)
+            XCTAssertEqual(controller.selectedTextForCopy(), "D", "左端越界不能推着固定右端移动")
+        }
+        overlay.onHandlePan?(.start, try point(at: 1), .changed)
+        XCTAssertEqual(controller.selectedTextForCopy(), "BCD")
+        overlay.onHandlePan?(.start, try point(at: 1), .cancelled)
+        // 新一次拖动必须固定当前的左端 1，不能沿用上次固定的右端 4。
+        overlay.onHandlePan?(.end, try point(at: 4), .began)
+        for index in [1, 0, 0] {
+            overlay.onHandlePan?(.end, try point(at: index), .changed)
+            XCTAssertEqual(controller.selectedTextForCopy(), "B")
+        }
+        overlay.onHandlePan?(.end, try point(at: 5), .changed)
+        XCTAssertEqual(controller.selectedTextForCopy(), "BCDE")
+        overlay.onHandlePan?(.end, try point(at: 5), .ended)
+    }
+
+    @MainActor
+    func testSelectionHandleMinimumRangePreservesEmojiAndCombiningCharactersOnDisplayedPage() throws {
+        for character in ["🙂", "e\u{301}", "👨‍👩‍👧‍👦"] {
+            let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+            let range = NSRange(location: 1, length: character.utf16.count)
+            view.setAttributedText(NSAttributedString(string: "A" + character + "Z"), displayRange: range)
+            for index in [NSMaxRange(range), NSMaxRange(range) + 1, 100] {
+                let actual = try XCTUnwrap(view.selectionRange(dragging: .start, to: index, fixedBoundary: NSMaxRange(range)))
+                XCTAssertEqual(actual, range)
+                XCTAssertEqual(view.selectedString(in: actual), character)
+            }
+            for index in [-100, 0, range.location] {
+                let actual = try XCTUnwrap(view.selectionRange(dragging: .end, to: index, fixedBoundary: range.location))
+                XCTAssertEqual(actual, range)
+                XCTAssertEqual(view.selectedString(in: actual), character)
+            }
+        }
+    }
+
+    @MainActor
     func testSelectionDragClampsMarginsAndLineGapsWithoutChangingLongPressHitTesting() throws {
         let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 320, height: 500))
         view.contentRectOverride = CGRect(x: 40, y: 40, width: 240, height: 420)
@@ -5812,4 +5887,17 @@ private struct LocalTextImportRouteTestPage: View {
             else { isActive = false }
         }
     }
+}
+
+/// 仅为长按入口提供确定的起手事件，拖动仍调用实际覆盖层绑定的回调。
+@MainActor
+private final class ReaderSelectionLongPressTestGesture: UILongPressGestureRecognizer {
+    var testPoint = CGPoint.zero
+
+    override var state: UIGestureRecognizer.State {
+        get { .began }
+        set { }
+    }
+
+    override func location(in view: UIView?) -> CGPoint { testPoint }
 }

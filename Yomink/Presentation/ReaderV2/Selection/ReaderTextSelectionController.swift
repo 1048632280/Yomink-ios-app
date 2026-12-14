@@ -15,7 +15,7 @@ final class ReaderTextSelectionController: NSObject, UIGestureRecognizerDelegate
     private var overlayView: ReaderTextSelectionOverlayView?
     private var magnifierView: ReaderSelectionMagnifierView?
     private var selectedRange: NSRange?
-    private var isDraggingHandle = false
+    private var fixedSelectionBoundary: Int?
     private var restoresMenuAfterBlankLongPress = false
 
     var hasSelection: Bool {
@@ -44,7 +44,7 @@ final class ReaderTextSelectionController: NSObject, UIGestureRecognizerDelegate
         overlayView?.removeFromSuperview()
         overlayView = nil
         hideMagnifier()
-        isDraggingHandle = false
+        fixedSelectionBoundary = nil
         restoresMenuAfterBlankLongPress = false
         if hidesMenu {
             UIMenuController.shared.setMenuVisible(false, animated: false)
@@ -193,37 +193,24 @@ final class ReaderTextSelectionController: NSObject, UIGestureRecognizerDelegate
 
         switch state {
         case .began:
-            isDraggingHandle = true
+            // 一次拖动只改变一端，另一端在开始时固定，不能随归一化后的选区漂移。
+            fixedSelectionBoundary = handle == .start ? NSMaxRange(selectedRange) : selectedRange.location
             hideMenu(animated: false)
             updateMagnifier(for: handle, at: point, in: textView)
         case .changed:
             guard let insertionIndex = textView.selectionInsertionIndex(at: point) else {
                 return
             }
-            let currentStart = selectedRange.location
-            let currentEnd = selectedRange.location + selectedRange.length
-            let nextRange: NSRange?
-            switch handle {
-            case .start:
-                nextRange = textView.normalizedSelectionRange(
-                    start: insertionIndex,
-                    end: currentEnd
-                )
-            case .end:
-                nextRange = textView.normalizedSelectionRange(
-                    start: currentStart,
-                    end: insertionIndex
-                )
-            }
-            guard let nextRange else {
-                return
-            }
+            guard let fixedSelectionBoundary,
+                  let nextRange = textView.selectionRange(
+                    dragging: handle, to: insertionIndex, fixedBoundary: fixedSelectionBoundary
+                  ) else { return }
             self.selectedRange = nextRange
             updateOverlay(on: textView, range: nextRange)
             updateMagnifier(for: handle, at: point, in: textView)
         case .ended, .cancelled, .failed:
             hideMagnifier()
-            isDraggingHandle = false
+            fixedSelectionBoundary = nil
             if hasSelection {
                 showMenu(animated: true)
             }
@@ -254,7 +241,7 @@ final class ReaderTextSelectionController: NSObject, UIGestureRecognizerDelegate
     }
 
     private func showMenu(animated: Bool) {
-        guard !isDraggingHandle,
+        guard fixedSelectionBoundary == nil,
               let selectedTextView,
               let selectedRange,
               let menuResponder else {
