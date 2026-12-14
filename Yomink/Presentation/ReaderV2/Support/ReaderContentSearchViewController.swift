@@ -20,6 +20,14 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
     private let tableView = UITableView(frame: .zero, style: .plain)
     private let footerButton = UIButton(type: .system)
     private let footerHeight: CGFloat = 52
+    private let footerLabel = UILabel()
+    private let footerSpinner = UIActivityIndicatorView(style: .medium)
+    private let footerArrow = UIImageView(image: UIImage(systemName: "arrow.up"))
+    private enum PullState { case resting, pulling, armed, settling }
+    private var pullState: PullState = .resting
+    private var pullAllowedForDrag = false
+    private var pullInteraction = 0
+    private let pullThreshold: CGFloat = 50
     private lazy var emptyResultsLabel: UILabel = {
         let label = UILabel()
         label.textColor = .secondaryLabel
@@ -125,11 +133,34 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         tableView.dataSource = self
         tableView.delegate = self
         tableView.keyboardDismissMode = .onDrag
+        tableView.alwaysBounceVertical = true
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 72
         tableView.sectionHeaderTopPadding = 0
         tableView.translatesAutoresizingMaskIntoConstraints = false
 
+        footerLabel.font = .preferredFont(forTextStyle: .subheadline)
+        footerLabel.adjustsFontForContentSizeCategory = true
+        footerLabel.textColor = .secondaryLabel
+        footerLabel.numberOfLines = 2
+        footerLabel.accessibilityIdentifier = "reader-search-footer-label"
+        footerSpinner.hidesWhenStopped = true
+        footerArrow.tintColor = .secondaryLabel
+        footerArrow.contentMode = .scaleAspectFit
+        footerArrow.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 16)
+        let footerContent = UIStackView(arrangedSubviews: [footerSpinner, footerArrow, footerLabel])
+        footerContent.axis = .horizontal
+        footerContent.alignment = .center
+        footerContent.spacing = 8
+        footerContent.isUserInteractionEnabled = false
+        footerContent.translatesAutoresizingMaskIntoConstraints = false
+        footerButton.addSubview(footerContent)
+        NSLayoutConstraint.activate([
+            footerContent.centerXAnchor.constraint(equalTo: footerButton.centerXAnchor),
+            footerContent.centerYAnchor.constraint(equalTo: footerButton.centerYAnchor),
+            footerContent.leadingAnchor.constraint(greaterThanOrEqualTo: footerButton.leadingAnchor, constant: 16),
+            footerContent.trailingAnchor.constraint(lessThanOrEqualTo: footerButton.trailingAnchor, constant: -16)
+        ])
         footerButton.addTarget(self, action: #selector(loadMoreButtonTapped), for: .touchUpInside)
         footerButton.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 0)
         tableView.tableFooterView = footerButton
@@ -207,7 +238,17 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         label.translatesAutoresizingMaskIntoConstraints = false
 
         let container = UIView()
-        container.backgroundColor = .systemBackground
+        container.backgroundColor = .secondarySystemBackground
+        let separator = UIView()
+        separator.backgroundColor = .separator
+        separator.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(separator)
+        NSLayoutConstraint.activate([
+            separator.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            separator.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            separator.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            separator.heightAnchor.constraint(equalToConstant: 1 / max(1, tableView.traitCollection.displayScale))
+        ])
         container.directionalLayoutMargins = NSDirectionalEdgeInsets(
             top: 0,
             leading: ReaderSearchResultCell.textHorizontalInset,
@@ -238,22 +279,55 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         36
     }
 
-    func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        guard state == .canLoadMore,
-              scrollView.isDragging
-        else {
-            return
-        }
-        guard scrollView.contentSize.height > scrollView.bounds.height else {
-            return
-        }
+    private func bottomOffset(in scrollView: UIScrollView) -> CGFloat {
+        max(-scrollView.adjustedContentInset.top,
+            scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
+    }
 
-        let bottomOffset = scrollView.contentSize.height
-            - scrollView.bounds.height
-            + scrollView.adjustedContentInset.bottom
-        if scrollView.contentOffset.y > bottomOffset + 24 {
-            loadNextBatch()
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        resetPull()
+        pullAllowedForDrag = state == .canLoadMore
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard state == .canLoadMore, pullAllowedForDrag, scrollView.isDragging else { return }
+        let distance = scrollView.contentOffset.y - bottomOffset(in: scrollView)
+        let next: PullState = distance >= pullThreshold ? .armed : (distance > 0 ? .pulling : .resting)
+        if next != pullState { pullState = next; updateFooter() }
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        pullAllowedForDrag = false
+        guard state == .canLoadMore, pullState == .armed else { resetPull(); return }
+        pullState = .settling
+        updateFooter()
+        // 松手后先回弹，只有回弹完成才开始下一批；惯性越过底部不会进入 armed。
+        if !decelerate {
+            let interaction = pullInteraction
+            UIView.animate(withDuration: 0.22, animations: {
+                scrollView.contentOffset.y = self.bottomOffset(in: scrollView)
+            }, completion: { [weak self] finished in
+                guard finished, let self, self.pullInteraction == interaction else { return }
+                self.finishPull()
+            })
         }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        finishPull()
+    }
+
+    private func finishPull() {
+        guard pullState == .settling, state == .canLoadMore else { return }
+        resetPull()
+        loadNextBatch()
+    }
+
+    private func resetPull() {
+        pullInteraction += 1
+        pullState = .resting
+        pullAllowedForDrag = false
+        updateFooter()
     }
 
     func searchBarTextDidBeginEditing(_ searchBar: UISearchBar) {
@@ -285,6 +359,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         isClearingSearchTextForCancel = false
         searchBar.resignFirstResponder()
         state = .idle
+        resetPull()
         updateSearchCancelButton(animated: true)
         updateFooter()
         updateBackgroundView()
@@ -304,6 +379,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         lastSearchError = nil
         nextScanPosition = .start
         state = .idle
+        resetPull()
         tableView.reloadData()
         guard !keyword.isEmpty else {
             resultHighlightKeyword = ""
@@ -320,6 +396,8 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         searchGeneration += 1
         searchDebounceTask?.cancel()
         searchTask?.cancel()
+        state = .idle
+        resetPull()
         let keyword = keyword
         searchDebounceTask = Task { [weak self] in
             do {
@@ -354,6 +432,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         }
 
         state = .scanning
+        resetPull()
         updateFooter()
         updateBackgroundView()
         let generation = searchGeneration
@@ -367,16 +446,19 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         searchTask?.cancel()
         searchTask = Task { [weak self] in
             do {
-                let batch = try await Self.scanBatch(
-                    book: book,
-                    chapters: chapters,
-                    startPosition: startPosition,
-                    limit: 20,
-                    keyword: keyword,
-                    filterRules: filterRules,
-                    cachedChapter: cachedChapter,
-                    fileStore: fileStore
-                )
+                try Task.checkCancellation()
+                let worker = Task.detached(priority: .userInitiated) {
+                    try Self.scanBatch(
+                        book: book, chapters: chapters, startPosition: startPosition,
+                        limit: 20, keyword: keyword, filterRules: filterRules,
+                        cachedChapter: cachedChapter, fileStore: fileStore
+                    )
+                }
+                let batch = try await withTaskCancellationHandler {
+                    try await worker.value
+                } onCancel: {
+                    worker.cancel()
+                }
                 await MainActor.run {
                     guard !Task.isCancelled,
                           let self,
@@ -442,20 +524,27 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
     }
 
     private func updateFooter() {
+        let loading = state == .scanning || (state == .canLoadMore && pullState == .settling)
+        if loading { footerSpinner.startAnimating() } else { footerSpinner.stopAnimating() }
+        footerArrow.isHidden = state != .canLoadMore || (pullState != .pulling && pullState != .armed)
+        footerArrow.transform = pullState == .armed ? CGAffineTransform(rotationAngle: .pi) : .identity
+        let key: String
         switch state {
-        case .idle:
-            footerButton.setTitle(nil, for: .normal)
-            footerButton.isHidden = true
-        case .scanning:
-            footerButton.setTitle(NSLocalizedString("reader.search.loadingMore", comment: ""), for: .normal)
-            footerButton.isHidden = false
+        case .idle: key = ""
+        case .scanning: key = "reader.search.loadingMore"
         case .canLoadMore:
-            footerButton.setTitle(NSLocalizedString("reader.search.loadMore", comment: ""), for: .normal)
-            footerButton.isHidden = false
-        case .finished:
-            footerButton.setTitle(NSLocalizedString("reader.search.allLoaded", comment: ""), for: .normal)
-            footerButton.isHidden = keyword.isEmpty
+            switch pullState {
+            case .resting: key = "reader.search.loadMore"
+            case .pulling: key = "reader.search.pullMore"
+            case .armed: key = "reader.search.releaseMore"
+            case .settling: key = "reader.search.loadingMore"
+            }
+        case .finished: key = "reader.search.allLoaded"
         }
+        footerLabel.text = key.isEmpty ? nil : NSLocalizedString(key, comment: "")
+        footerButton.accessibilityLabel = footerLabel.text
+        footerButton.isEnabled = state == .canLoadMore && pullState != .settling
+        footerButton.isHidden = state == .idle || (state == .finished && keyword.isEmpty)
         layoutFooter()
     }
 
@@ -508,7 +597,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         present(alert, animated: true)
     }
 
-    private nonisolated static func scanBatch(
+    nonisolated static func scanBatch(
         book: Book,
         chapters: [Chapter],
         startPosition: SearchPosition,
@@ -517,32 +606,35 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         filterRules: [TextFilterRule],
         cachedChapter: SearchChapterCache?,
         fileStore: AppFileStore
-    ) async throws -> (
+    ) throws -> (
         results: [ReaderSearchResult],
         nextPosition: SearchPosition,
         cachedChapter: SearchChapterCache?
     ) {
+        try Task.checkCancellation()
+        let url = try fileStore.url(forRelativePath: book.sourcePath)
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
         var results: [ReaderSearchResult] = []
         var position = startPosition
         var cachedChapter = cachedChapter
         while position.chapterIndex < chapters.count,
-              results.count < limit,
-              !Task.isCancelled {
+              results.count < limit {
             try Task.checkCancellation()
             let chapter = chapters[position.chapterIndex]
-            let loadedChapter = try await filteredChapter(
+            let loadedChapter = try filteredChapter(
                 at: position.chapterIndex,
-                book: book,
                 chapter: chapter,
+                keyword: keyword,
                 filterRules: filterRules,
-                fileStore: fileStore,
+                handle: handle,
                 cache: cachedChapter
             )
             cachedChapter = loadedChapter.cachedChapter
 
             if let filtered = loadedChapter.filtered {
                 try Task.checkCancellation()
-                let matchBatch = matches(
+                let matchBatch = try matches(
                     keyword: keyword,
                     filtered: filtered,
                     chapter: chapter,
@@ -573,34 +665,27 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
 
     private nonisolated static func filteredChapter(
         at index: Int,
-        book: Book,
         chapter: Chapter,
+        keyword: String,
         filterRules: [TextFilterRule],
-        fileStore: AppFileStore,
+        handle: FileHandle,
         cache: SearchChapterCache?
-    ) async throws -> (
+    ) throws -> (
         filtered: FilteredReaderText?,
         cachedChapter: SearchChapterCache?
     ) {
-        if let cache,
-           cache.chapterIndex == index {
-            return (cache.filtered, cache)
-        }
-
-        let text = try await ChapterTextReader.readTextAsync(
-            book: book,
-            chapter: chapter,
-            fileStore: fileStore
-        )
+        if let cache, cache.chapterIndex == index { return (cache.filtered, cache) }
+        let text = try ChapterTextReader.readText(chapter: chapter, using: handle)
         try Task.checkCancellation()
-
+        // 只有无规则时才能安全粗筛；删除也可能把原本不相邻的文字拼成关键词。
+        if filterRules.isEmpty,
+           text.range(of: keyword, options: [.caseInsensitive, .diacriticInsensitive]) == nil {
+            return (nil, nil)
+        }
         let filtered = filterRules.isEmpty
             ? ReaderTextFilter.identityFilteredText(for: text)
             : ReaderTextFilter.apply(rules: filterRules, to: text)
-        let cache = SearchChapterCache(
-            chapterIndex: index,
-            filtered: filtered
-        )
+        let cache = SearchChapterCache(chapterIndex: index, filtered: filtered)
         return (filtered, cache)
     }
 
@@ -610,7 +695,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         chapter: Chapter,
         startDisplayUTF16Index: Int,
         remainingLimit: Int
-    ) -> SearchMatchBatch {
+    ) throws -> SearchMatchBatch {
         guard remainingLimit > 0,
               !keyword.isEmpty
         else {
@@ -629,6 +714,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         var results: [ReaderSearchResult] = []
         while searchStart < text.endIndex,
               results.count < remainingLimit {
+            try Task.checkCancellation()
             guard let range = text.range(
                 of: keyword,
                 options: [.caseInsensitive, .diacriticInsensitive],
@@ -678,15 +764,30 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         return text.endIndex
     }
 
-    private nonisolated static func snippet(
-        in text: String,
-        around range: Range<String.Index>
-    ) -> String {
-        let start = text.index(range.lowerBound, offsetBy: -36, limitedBy: text.startIndex) ?? text.startIndex
-        let end = text.index(range.upperBound, offsetBy: 72, limitedBy: text.endIndex) ?? text.endIndex
-        return text[start..<end]
-            .replacingOccurrences(of: "\n", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+    nonisolated static func snippet(in text: String, around range: Range<String.Index>) -> String {
+        let prefixLimit = min(12, max(4, 14 - text[range].count / 2))
+        var start = range.lowerBound
+        var end = range.upperBound
+        for _ in 0..<prefixLimit {
+            guard start > text.startIndex else { break }
+            let previous = text.index(before: start)
+            guard !text[previous].isNewline else { break }
+            start = previous
+        }
+        for _ in 0..<56 {
+            guard end < text.endIndex, !text[end].isNewline else { break }
+            end = text.index(after: end)
+        }
+        // 只判断同段前文是否被截断，段首全角缩进不算被省略的内容。
+        var prefix = start
+        while prefix > text.startIndex {
+            let previous = text.index(before: prefix)
+            guard text[previous].isWhitespace, !text[previous].isNewline else { break }
+            prefix = previous
+        }
+        let truncated = prefix > text.startIndex && !text[text.index(before: prefix)].isNewline
+        let body = text[start..<end].trimmingCharacters(in: .whitespacesAndNewlines)
+        return (truncated ? "…" : "") + body
     }
 
     static func highlightedSnippet(
@@ -735,7 +836,7 @@ struct ReaderSearchResult: Sendable {
     let snippet: String
 }
 
-private struct SearchChapterCache: Sendable {
+struct SearchChapterCache: Sendable {
     let chapterIndex: Int
     let filtered: FilteredReaderText
 }
@@ -799,7 +900,7 @@ private final class ReaderSearchResultCell: UITableViewCell {
     }
 }
 
-private struct SearchPosition: Sendable {
+struct SearchPosition: Sendable {
     var chapterIndex: Int
     var displayUTF16Index: Int
 

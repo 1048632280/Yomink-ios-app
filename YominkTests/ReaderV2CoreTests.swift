@@ -2056,6 +2056,190 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testSearchBatchResumesInsideChapterWithoutDuplicatesAndKeepsOriginalByteOffsets() throws {
+        let first = String(repeating: "前🙂目标e\u{301}。", count: 43)
+        let second = "下一章目标。"
+        let fixture = try makeSearchFixture(texts: [first, "没有匹配的章节", second])
+        var position = SearchPosition.start
+        var cache: SearchChapterCache?
+        var found: [ReaderSearchResult] = []
+        var counts: [Int] = []
+        repeat {
+            let batch = try ReaderContentSearchViewController.scanBatch(
+                book: fixture.book, chapters: fixture.chapters, startPosition: position, limit: 20,
+                keyword: "目标", filterRules: [], cachedChapter: cache, fileStore: fixture.fileStore
+            )
+            counts.append(batch.results.count)
+            found.append(contentsOf: batch.results)
+            position = batch.nextPosition
+            cache = batch.cachedChapter
+        } while position.chapterIndex < fixture.chapters.count
+        XCTAssertEqual(counts, [20, 20, 4])
+        let unitLength = "前🙂目标e\u{301}。".utf8.count
+        XCTAssertEqual(Array(found.prefix(43)).map(\.offset), (0..<43).map { $0 * unitLength + "前🙂".utf8.count })
+        XCTAssertTrue(found.prefix(43).allSatisfy { $0.chapterID == fixture.chapters[0].id })
+        XCTAssertEqual(found.last?.chapterID, fixture.chapters[2].id)
+        XCTAssertEqual(found.last?.offset, "下一章".utf8.count)
+    }
+
+    @MainActor
+    func testSearchSkipsUnmatchedUnfilteredChaptersButStillFindsFilteredJoinsAndReplacements() throws {
+        let fixture = try makeSearchFixture(texts: ["青广告冥剑 提示", "CAFE café cafe\u{301} 🙂"])
+        let miss = try ReaderContentSearchViewController.scanBatch(
+            book: fixture.book, chapters: fixture.chapters, startPosition: .start, limit: 20,
+            keyword: "不存在", filterRules: [], cachedChapter: nil, fileStore: fixture.fileStore
+        )
+        XCTAssertTrue(miss.results.isEmpty)
+        XCTAssertNil(miss.cachedChapter, "未命中章不构建或缓存偏移映射")
+        XCTAssertEqual(miss.nextPosition.chapterIndex, 2)
+        let insensitive = try ReaderContentSearchViewController.scanBatch(
+            book: fixture.book, chapters: fixture.chapters, startPosition: .start, limit: 20,
+            keyword: "cafe", filterRules: [], cachedChapter: nil, fileStore: fixture.fileStore
+        )
+        XCTAssertEqual(insensitive.results.map(\.offset), [0, "CAFE ".utf8.count, "CAFE café ".utf8.count])
+        let rules = [("广告", Optional<String>.none), ("提示", "通知")].map {
+            TextFilterRule(id: UUID(), bookID: fixture.book.id, source: $0.0, replacement: $0.1, createdAt: Date())
+        }
+        for (keyword, offset) in [("青冥剑", 0), ("通知", "青广告冥剑 ".utf8.count)] {
+            let batch = try ReaderContentSearchViewController.scanBatch(
+                book: fixture.book, chapters: fixture.chapters, startPosition: .start, limit: 20,
+                keyword: keyword, filterRules: rules, cachedChapter: nil, fileStore: fixture.fileStore
+            )
+            XCTAssertEqual(batch.results.count, 1)
+            XCTAssertEqual(batch.results.first?.offset, offset)
+            XCTAssertTrue(batch.results.first?.snippet.contains(keyword) == true)
+        }
+        let handle = try FileHandle(forReadingFrom: fixture.fileStore.contentURL(for: fixture.book.id))
+        defer { try? handle.close() }
+        // 共用句柄支持任意章节顺序，不关闭调用方的句柄。
+        for index in [1, 0, 1] {
+            let text = try ChapterTextReader.readText(chapter: fixture.chapters[index], using: handle)
+            XCTAssertEqual(text, index == 0 ? "青广告冥剑 提示" : "CAFE café cafe\u{301} 🙂")
+        }
+    }
+
+    @MainActor
+    func testSearchBatchCancellationStopsBeforeReadingFile() async throws {
+        let fixture = try makeSearchFixture(texts: ["正文目标"])
+        let worker = Task.detached {
+            while !Task.isCancelled { await Task.yield() }
+            return try ReaderContentSearchViewController.scanBatch(
+                book: fixture.book, chapters: fixture.chapters, startPosition: .start, limit: 20,
+                keyword: "目标", filterRules: [], cachedChapter: nil, fileStore: fixture.fileStore
+            )
+        }
+        worker.cancel()
+        do {
+            _ = try await worker.value
+            XCTFail("已取消的扫描不应继续返回结果")
+        } catch is CancellationError {
+        }
+    }
+
+    func testSearchSnippetKeepsKeywordNearFrontAndDoesNotBorrowOtherParagraphs() throws {
+        for newline in ["\n", "\r\n", "\r", "\u{2028}"] {
+            let text = "上一段无关内容" + newline + "　　萧炎深吸一口气。" + newline + "下一段不应该显示"
+            let range = try XCTUnwrap(text.range(of: "萧炎"))
+            XCTAssertEqual(ReaderContentSearchViewController.snippet(in: text, around: range), "萧炎深吸一口气。")
+        }
+        for keyword in ["青冥剑", "太古星辰引气诀", "👨‍👩‍👧‍👦", "e\u{301}"] {
+            let text = String(repeating: "前", count: 80) + keyword + String(repeating: "后", count: 80)
+            let range = try XCTUnwrap(text.range(of: keyword))
+            let snippet = ReaderContentSearchViewController.snippet(in: text, around: range)
+            XCTAssertTrue(snippet.hasPrefix("…"))
+            let match = try XCTUnwrap(snippet.range(of: keyword))
+            XCTAssertLessThanOrEqual(snippet.distance(from: snippet.startIndex, to: match.lowerBound), 13)
+            XCTAssertEqual(snippet.distance(from: match.upperBound, to: snippet.endIndex), 56)
+        }
+    }
+
+    @MainActor
+    func testSearchPullWaitsForReleaseAndReboundAndCoexistsWithClickLoading() async throws {
+        let fixture = try makeSearchFixture(texts: [String(repeating: "目标。", count: 75)])
+        let controller = ReaderContentSearchViewController(
+            book: fixture.book, fileStore: fixture.fileStore, chapters: fixture.chapters,
+            filterRules: [], initialKeyword: "目标", onSelect: { _ in }
+        )
+        controller.loadViewIfNeeded()
+        let table = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UITableView }.first)
+        let footer = try XCTUnwrap(table.tableFooterView as? UIButton)
+        let stack = try XCTUnwrap(footer.subviews.compactMap { $0 as? UIStackView }.first)
+        let label = try XCTUnwrap(stack.arrangedSubviews.compactMap { $0 as? UILabel }.first)
+        let spinner = try XCTUnwrap(stack.arrangedSubviews.compactMap { $0 as? UIActivityIndicatorView }.first)
+        func waitForCount(_ count: Int) async throws {
+            for _ in 0..<200 {
+                if table.numberOfSections == 1 && table.numberOfRows(inSection: 0) == count && footer.isEnabled { return }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTFail("搜索批次未按期显示 \(count) 条结果")
+        }
+        try await waitForCount(20)
+        XCTAssertFalse(spinner.isAnimating)
+        let scroll = SearchPullTestScrollView(frame: CGRect(x: 0, y: 0, width: 320, height: 300))
+        scroll.contentSize = CGSize(width: 320, height: 2000)
+        scroll.contentInsetAdjustmentBehavior = .never
+        // 惯性到达底部不能触发；实际手指上拉期间只更新提示，松手前不扫描。
+        scroll.testDragging = true
+        controller.scrollViewWillBeginDragging(scroll)
+        scroll.contentOffset.y = 1720
+        controller.scrollViewDidScroll(scroll)
+        XCTAssertEqual(label.text, NSLocalizedString("reader.search.pullMore", comment: ""))
+        scroll.testDragging = false
+        controller.scrollViewDidEndDragging(scroll, willDecelerate: true)
+        scroll.contentOffset.y = 1800
+        controller.scrollViewDidScroll(scroll)
+        controller.scrollViewDidEndDecelerating(scroll)
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 20)
+        scroll.testDragging = true
+        controller.scrollViewWillBeginDragging(scroll)
+        controller.scrollViewDidScroll(scroll)
+        XCTAssertEqual(label.text, NSLocalizedString("reader.search.releaseMore", comment: ""))
+        // 拉够后又收回到阈值内，松手不能加载。
+        scroll.contentOffset.y = 1730
+        controller.scrollViewDidScroll(scroll)
+        scroll.testDragging = false
+        controller.scrollViewDidEndDragging(scroll, willDecelerate: true)
+        controller.scrollViewDidEndDecelerating(scroll)
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 20)
+        scroll.testDragging = true
+        controller.scrollViewWillBeginDragging(scroll)
+        scroll.contentOffset.y = 1800
+        controller.scrollViewDidScroll(scroll)
+        XCTAssertEqual(label.text, NSLocalizedString("reader.search.releaseMore", comment: ""))
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 20)
+        scroll.testDragging = false
+        controller.scrollViewDidEndDragging(scroll, willDecelerate: true)
+        XCTAssertTrue(spinner.isAnimating)
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 20, "回弹结束前不扫描")
+        scroll.contentOffset.y = 1700
+        controller.scrollViewDidEndDecelerating(scroll)
+        try await waitForCount(40)
+        controller.scrollViewDidScroll(scroll)
+        controller.scrollViewDidEndDecelerating(scroll)
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 40, "同一轮回弹不能连续加载")
+        footer.sendActions(for: .touchUpInside)
+        XCTAssertTrue(spinner.isAnimating)
+        try await waitForCount(60)
+        // 不产生减速的松手也在回弹动画完成后继续加载。
+        scroll.testDragging = true
+        controller.scrollViewWillBeginDragging(scroll)
+        scroll.contentOffset.y = 1760
+        controller.scrollViewDidScroll(scroll)
+        scroll.testDragging = false
+        controller.scrollViewDidEndDragging(scroll, willDecelerate: false)
+        for _ in 0..<200 {
+            if table.numberOfRows(inSection: 0) == 75 { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 75)
+        XCTAssertFalse(spinner.isAnimating)
+        XCTAssertFalse(footer.isEnabled)
+        let header = try XCTUnwrap(controller.tableView(table, viewForHeaderInSection: 0))
+        XCTAssertEqual(header.backgroundColor, .secondarySystemBackground)
+        XCTAssertEqual(header.subviews.filter { $0.backgroundColor == .separator }.count, 1)
+    }
+
+    @MainActor
     func testSearchRestartsWhenKeywordChangesBeforeInitialScanCompletes() async throws {
         let fixture = try makeFileBackedBookFixture()
         let controller = ReaderContentSearchViewController(
@@ -5380,6 +5564,19 @@ final class ReaderV2CoreTests: XCTestCase {
         UIWindow(frame: frame)
     }
 
+    private func makeSearchFixture(texts: [String]) throws -> (book: Book, chapters: [Chapter], fileStore: AppFileStore) {
+        let fixture = try makeFileBackedBookFixture()
+        try Data(texts.joined().utf8).write(to: fixture.fileStore.contentURL(for: fixture.book.id))
+        var offset = 0
+        let chapters = texts.enumerated().map { index, text in
+            let start = offset
+            offset += text.utf8.count
+            return Chapter(id: UUID(), bookID: fixture.book.id, title: "第\(index + 1)章",
+                           startOffset: start, endOffset: offset, sortOrder: index, source: .regex)
+        }
+        return (fixture.book, chapters, fixture.fileStore)
+    }
+
     private func makeFileBackedBookFixture() throws -> (
         book: Book,
         chapters: [Chapter],
@@ -5900,4 +6097,11 @@ private final class ReaderSelectionLongPressTestGesture: UILongPressGestureRecog
     }
 
     override func location(in view: UIView?) -> CGPoint { testPoint }
+}
+
+/// 用确定的拖动状态驱动列表委托，区分手动上拉与惯性回弹。
+@MainActor
+private final class SearchPullTestScrollView: UIScrollView {
+    var testDragging = false
+    override var isDragging: Bool { testDragging }
 }
