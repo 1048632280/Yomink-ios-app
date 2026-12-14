@@ -22,14 +22,6 @@ extension GRDBLibraryRepository {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    static func likePattern(for keyword: String) -> String {
-        let escaped = keyword
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "%", with: "\\%")
-            .replacingOccurrences(of: "_", with: "\\_")
-        return "%\(escaped)%"
-    }
-
     static func fetchTag(_ db: Database, name: String) throws -> BookTag? {
         guard let row = try Row.fetchOne(
             db,

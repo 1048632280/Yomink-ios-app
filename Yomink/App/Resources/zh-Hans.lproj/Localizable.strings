@@ -36,7 +36,7 @@
 "library.cover.fallbackInitial" = "书";
 
 "search.title" = "搜索";
-"search.field.placeholder" = "搜索书名";
+"search.field.placeholder" = "搜索书名 / 拼音";
 "search.clearInput" = "清空输入";
 "search.history.title" = "搜索历史";
 "search.history.clear" = "清空";

@@ -61,6 +61,7 @@
 		6B3A34F5F32A4F6D9B390101 /* GRDBLibraryRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B3A34F5F32A4F6D9B390100 /* GRDBLibraryRepository.swift */; };
 		C0DE40000000000000000101 /* GRDBRecordMappings.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE40000000000000000100 /* GRDBRecordMappings.swift */; };
 		C0DE40000000000000000201 /* GRDBLibraryRepositoryQuery.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE40000000000000000200 /* GRDBLibraryRepositoryQuery.swift */; };
+		7B21FCDF9DBF47B2B7EEB2AE /* BookTitleSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = C91DC7B02C264F2CBED0966F /* BookTitleSearch.swift */; };
 		C0DE40000000000000000301 /* GRDBLibraryRepositoryHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE40000000000000000300 /* GRDBLibraryRepositoryHelpers.swift */; };
 		79E0FD2A01A443B2A7E70101 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = 79E0FD2A01A443B2A7E70102 /* Localizable.strings */; };
 		30D7C7B0C8EF4E1BAA23AC01 /* ReadingProgressRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30D7C7B0C8EF4E1BAA23AC00 /* ReadingProgressRecord.swift */; };
@@ -169,6 +170,7 @@
 		6B3A34F5F32A4F6D9B390100 /* GRDBLibraryRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GRDBLibraryRepository.swift; sourceTree = "<group>"; };
 		C0DE40000000000000000100 /* GRDBRecordMappings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GRDBRecordMappings.swift; sourceTree = "<group>"; };
 		C0DE40000000000000000200 /* GRDBLibraryRepositoryQuery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GRDBLibraryRepositoryQuery.swift; sourceTree = "<group>"; };
+		C91DC7B02C264F2CBED0966F /* BookTitleSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookTitleSearch.swift; sourceTree = "<group>"; };
 		C0DE40000000000000000300 /* GRDBLibraryRepositoryHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GRDBLibraryRepositoryHelpers.swift; sourceTree = "<group>"; };
 		79E0FD2A01A443B2A7E70100 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = Resources/zh-Hans.lproj/Localizable.strings; sourceTree = "<group>"; };
 		30D7C7B0C8EF4E1BAA23AC00 /* ReadingProgressRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingProgressRecord.swift; sourceTree = "<group>"; };
@@ -367,6 +369,7 @@
 		C2EC4E39A53746F9A8F4E100 /* Services */ = {
 			isa = PBXGroup;
 			children = (
+				C91DC7B02C264F2CBED0966F /* BookTitleSearch.swift */,
 				1355AB9E42B44F6C84F4A100 /* LibraryRepository.swift */,
 				5C91D62936DB4A23B5099400 /* ImportService.swift */,
 				828B3F46E2654A7AAFE29500 /* BookDeletionService.swift */,
@@ -625,6 +628,7 @@
 				6B3A34F5F32A4F6D9B390101 /* GRDBLibraryRepository.swift in Sources */,
 				C0DE40000000000000000101 /* GRDBRecordMappings.swift in Sources */,
 				C0DE40000000000000000201 /* GRDBLibraryRepositoryQuery.swift in Sources */,
+				7B21FCDF9DBF47B2B7EEB2AE /* BookTitleSearch.swift in Sources */,
 				C0DE40000000000000000301 /* GRDBLibraryRepositoryHelpers.swift in Sources */,
 				25FE22A19C594380B5A78901 /* BookRecord.swift in Sources */,
 				F6D9017460644F18AA576C01 /* BookGroupRecord.swift in Sources */,
@@ -882,7 +886,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.0.0;
+				MARKETING_VERSION = 2.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.yomink.reader;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -917,7 +921,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.0.0;
+				MARKETING_VERSION = 2.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.yomink.reader;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -942,7 +946,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.0.0;
+				MARKETING_VERSION = 2.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.yomink.reader.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -967,7 +971,7 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.0.0;
+				MARKETING_VERSION = 2.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.yomink.reader.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

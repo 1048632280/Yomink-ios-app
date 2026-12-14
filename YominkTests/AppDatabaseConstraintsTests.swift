@@ -798,6 +798,73 @@ final class BookSearchEscapingTests: XCTestCase {
         XCTAssertEqual(underscoreResults.map(\.title), ["Under_score"])
     }
 
+    func testBookTitleSearchSupportsFullPinyinInitialsAndLiteralQueries() {
+        for query in ["斗罗", "douluo", "dldl", "dl", "luo", "DOULUO", "  Dou Luo  ", "dǒu luó", "ｄｏｕｌｕｏ"] {
+            XCTAssertTrue(BookTitleSearch(keyword: query).matches("斗罗大陆"), query)
+        }
+        for query in ["", "  ", "不存在", "xyz", "%", "_", "dou%", "d_l"] {
+            XCTAssertFalse(BookTitleSearch(keyword: query).matches("斗罗大陆"), query)
+        }
+        XCTAssertTrue(BookTitleSearch(keyword: "100%").matches("100% Real"))
+        XCTAssertFalse(BookTitleSearch(keyword: "100%").matches("100x Real"))
+        XCTAssertTrue(BookTitleSearch(keyword: "under_").matches("Under_score"))
+        XCTAssertFalse(BookTitleSearch(keyword: "under_").matches("UnderXscore"))
+        XCTAssertTrue(BookTitleSearch(keyword: "\\").matches("A\\B"))
+        XCTAssertFalse(BookTitleSearch(keyword: "\\").matches("AB"))
+        XCTAssertTrue(BookTitleSearch(keyword: "vip").matches("斗罗 VIP 2"))
+    }
+
+    func testBookTitleSearchUsesPhraseReadingsAndKnownAmbiguousReadings() {
+        let fixtures: [(String, [String])] = [
+            ("长安十二时辰", ["changan", "ca"]),
+            ("長安十二時辰", ["changan", "ca"]),
+            ("重庆往事", ["chongqing", "cq"]),
+            ("重慶往事", ["chongqing", "cq"]),
+            ("重生之音乐人生", ["chongsheng", "yin yue", "cszyyrs"]),
+            ("快乐成长", ["kuaile", "chengzhang", "klcz"]),
+            ("長生傳記", ["changsheng", "zhuanji", "cszj"]),
+            ("朝阳", ["zhaoyang", "chaoyang", "zy", "cy"])
+        ]
+        for (title, queries) in fixtures {
+            for query in queries { XCTAssertTrue(BookTitleSearch(keyword: query).matches(title), "\(title): \(query)") }
+        }
+        XCTAssertFalse(BookTitleSearch(keyword: "zhongan").matches("长安"))
+        XCTAssertFalse(BookTitleSearch(keyword: "zhongqing").matches("重庆"))
+        XCTAssertFalse(BookTitleSearch(keyword: "yinle").matches("音乐"))
+    }
+
+    func testPinyinRepositorySearchPreservesOrderAndUpdatesAfterRename() async throws {
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let first = try await insertBook(title: "斗罗大陆", contentHash: "pinyin-first", repository: repository)
+        let second = try await insertBook(title: "斗罗外传", contentHash: "pinyin-second", repository: repository)
+        _ = try await insertBook(title: "无关书名", contentHash: "pinyin-other", repository: repository)
+        try await repository.markBookOpened(id: first.id, at: Date(timeIntervalSince1970: 10))
+        try await repository.markBookOpened(id: second.id, at: Date(timeIntervalSince1970: 20))
+        for query in ["斗罗", "douluo", "DL", "luo"] {
+            let books = try await repository.searchBooks(keyword: query, sortOrder: .lastReadAt)
+            XCTAssertEqual(books.map(\.id), [second.id, first.id], query)
+        }
+        let initialResults = try await repository.searchBooks(keyword: "dldl", sortOrder: .importedAt)
+        XCTAssertEqual(initialResults.map(\.id), [first.id])
+        _ = try await repository.updateBookDetails(id: first.id, title: "长安音乐", author: "斗罗大陆", intro: "douluo")
+        let oldTitle = try await repository.searchBooks(keyword: "dldl", sortOrder: .lastReadAt)
+        let renamed = try await repository.searchBooks(keyword: "cayy", sortOrder: .lastReadAt)
+        let authorOnly = try await repository.searchBooks(keyword: "douluo", sortOrder: .lastReadAt)
+        XCTAssertTrue(oldTitle.isEmpty, "旧书名缓存不能令改名后的书继续命中")
+        XCTAssertEqual(renamed.map(\.id), [first.id])
+        XCTAssertEqual(authorOnly.map(\.id), [second.id], "只匹配书名，不匹配作者或简介")
+        let empty = try await repository.searchBooks(keyword: "  ", sortOrder: .lastReadAt)
+        XCTAssertTrue(empty.isEmpty)
+    }
+
+    func testPreviewRepositoryUsesSamePinyinSearch() async throws {
+        let repository = PreviewLibraryRepository()
+        let matches = try await repository.searchBooks(keyword: "slxs", sortOrder: .importedAt)
+        let blank = try await repository.searchBooks(keyword: " ", sortOrder: .importedAt)
+        XCTAssertEqual(matches.map(\.title), ["示例小说"])
+        XCTAssertTrue(blank.isEmpty)
+    }
+
     func testBookTagsCanBeCreatedAssignedAndQueried() async throws {
         let database = try AppDatabase.inMemory()
         let repository = GRDBLibraryRepository(database: database)

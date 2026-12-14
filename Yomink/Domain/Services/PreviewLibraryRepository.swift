@@ -44,8 +44,9 @@ struct PreviewLibraryRepository: LibraryRepository {
         keyword: String,
         sortOrder: LibrarySettings.SortOrder
     ) async throws -> [Book] {
-        try await fetchBooks(scope: .all, sortOrder: sortOrder)
-            .filter { $0.title.localizedCaseInsensitiveContains(keyword) }
+        let search = BookTitleSearch(keyword: keyword)
+        return try await fetchBooks(scope: .all, sortOrder: sortOrder)
+            .filter { search.matches($0.title) }
     }
 
     func findBook(contentHash: String) async throws -> Book? {

@@ -68,21 +68,17 @@ struct GRDBLibraryRepository: LibraryRepository {
         keyword: String,
         sortOrder: LibrarySettings.SortOrder
     ) async throws -> [Book] {
-        let normalizedKeyword = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalizedKeyword.isEmpty else {
-            return []
-        }
-
+        guard !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        let search = BookTitleSearch(keyword: keyword)
         return try await database.writer.read { db in
-            let rows = try Row.fetchAll(
-                db,
-                sql: BookQuery.booksSQL(
-                    where: #"books.title LIKE ? ESCAPE '\'"#,
-                    sortOrder: sortOrder
-                ),
-                arguments: [Self.likePattern(for: normalizedKeyword)]
-            )
-            return rows.compactMap(Book.init(row:))
+            // 数据库保留原有排序，读队列只匹配书名元数据，拼音结果与中文结果不会重复。
+            let rows = try Row.fetchAll(db, sql: BookQuery.booksSQL(sortOrder: sortOrder))
+            return try rows.compactMap { row -> Book? in
+                try Task.checkCancellation()
+                let title: String = row["title"]
+                guard search.matches(title) else { return nil }
+                return Book(row: row)
+            }
         }
     }
 
