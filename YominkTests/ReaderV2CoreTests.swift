@@ -2505,7 +2505,8 @@ final class ReaderV2CoreTests: XCTestCase {
     func testBookDetailIntroUsesNativeTruncationWithin160Points() throws {
         let fixture = makeBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
-        for text in ["短简介。", String(repeating: "完整简介应保留，只有展示受高度限制。\n", count: 40)] {
+        for text in ["短简介。", String(repeating: "完整简介应保留，只有展示受高度限制。\n", count: 40),
+                     String(repeating: "🙂e\u{301}中文混排不会突破简介高度。", count: 80)] {
             var book = fixture.book
             book.intro = text
             let page = ReaderBookDetailViewController(book: book, repository: repository, chapters: fixture.chapters,
@@ -2639,7 +2640,11 @@ final class ReaderV2CoreTests: XCTestCase {
         var book = fixture.book
         book.intro = String(repeating: "长简介内容。\n", count: 80)
         let editor = ReaderBookDetailEditViewController(book: book, repository: PreviewLibraryRepository(), onSaved: { _ in })
+        XCTAssertFalse(editor.isViewLoaded)
+        XCTAssertFalse(editor.hasUnsavedChanges, "尚未加载的输入控件不代表用户清空了正文")
         navigation.pushViewController(editor, animated: false)
+        try await waitForImportUI { editor.viewIfLoaded?.window != nil && navigation.transitionCoordinator == nil }
+        editor.view.layoutIfNeeded()
         XCTAssertFalse(editor.hasUnsavedChanges)
         func views(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { views($0) } }
         let intro = try XCTUnwrap(views(editor.view).compactMap { $0 as? UITextView }.first)

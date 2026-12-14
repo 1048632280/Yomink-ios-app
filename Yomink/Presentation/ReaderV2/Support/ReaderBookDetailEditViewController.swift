@@ -99,7 +99,9 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     }
 
     var hasUnsavedChanges: Bool {
-        (titleTextField.text ?? "") != book.title
+        // 输入控件尚未装载原值时，不把它们的初始空值当成用户修改。
+        guard isViewLoaded else { return false }
+        return (titleTextField.text ?? "") != book.title
             || (authorTextField.text ?? "") != (book.author ?? "")
             || introTextView.text != (book.intro ?? "")
             || (hasLoadedTags && selectedTagIDs != originalTagIDs)

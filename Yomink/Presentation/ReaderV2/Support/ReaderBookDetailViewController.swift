@@ -60,6 +60,7 @@ final class ReaderBookDetailViewController: UIViewController {
             action: #selector(editButtonTapped)
         )
         configureLayout()
+        introLabel.heightAnchor.constraint(lessThanOrEqualToConstant: 160).isActive = true
         render()
         loadTags()
     }
