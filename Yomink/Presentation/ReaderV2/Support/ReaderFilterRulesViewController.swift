@@ -6,6 +6,7 @@ final class ReaderFilterRulesViewController: UITableViewController {
     private let bookID: UUID
     private let repository: any LibraryRepository
     private let initialSource: String?
+    // 页面按新到旧展示；交回阅读器时恢复旧到新的执行顺序。
     private var rules: [TextFilterRule]
     private let onRulesChanged: ([TextFilterRule]) -> Void
     private var didShowInitialRuleEditor = false
@@ -20,7 +21,7 @@ final class ReaderFilterRulesViewController: UITableViewController {
         self.bookID = bookID
         self.repository = repository
         self.initialSource = initialSource?.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.rules = rules
+        self.rules = Array(rules.reversed())
         self.onRulesChanged = onRulesChanged
         super.init(style: .plain)
         navigationItem.largeTitleDisplayMode = .never
@@ -128,7 +129,7 @@ final class ReaderFilterRulesViewController: UITableViewController {
                             with: .automatic
                         )
                         self.updateEmptyState()
-                        self.onRulesChanged(self.rules)
+                        self.onRulesChanged(Array(self.rules.reversed()))
                         completion(true)
                     }
                 } catch {
@@ -220,13 +221,13 @@ final class ReaderFilterRulesViewController: UITableViewController {
                     replacement: replacement
                 )
                 await MainActor.run {
-                    self.rules.append(rule)
+                    self.rules.insert(rule, at: 0)
                     self.tableView.insertRows(
-                        at: [IndexPath(row: self.rules.count - 1, section: 0)],
+                        at: [IndexPath(row: 0, section: 0)],
                         with: .automatic
                     )
                     self.updateEmptyState()
-                    self.onRulesChanged(self.rules)
+                    self.onRulesChanged(Array(self.rules.reversed()))
                 }
             } catch {
                 await MainActor.run {
@@ -261,7 +262,7 @@ final class ReaderFilterRulesViewController: UITableViewController {
                         at: [IndexPath(row: index, section: 0)],
                         with: .automatic
                     )
-                    self.onRulesChanged(self.rules)
+                    self.onRulesChanged(Array(self.rules.reversed()))
                 }
             } catch {
                 await MainActor.run {
