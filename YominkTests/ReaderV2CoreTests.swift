@@ -2386,8 +2386,74 @@ final class ReaderV2CoreTests: XCTestCase {
         if table.numberOfSections > 0 { XCTAssertEqual(table.numberOfRows(inSection: 0), 1) }
     }
 
+    func testGeneratedIntroSkipsOnlyMatchingChapterTitleAndAvoidsDecimalAndDotRuns() {
+        let body = String(repeating: "文", count: 99) + "。后文继续。"
+        let titled = "　第一章　重逢\r\n　\n" + body
+        XCTAssertEqual(ImportService.generatedIntro(from: titled[...], chapterTitle: "第一章 重逢"), String(repeating: "文", count: 99) + "。")
+        let notTitle = "正文首行\n" + body
+        XCTAssertTrue(ImportService.generatedIntro(from: notTitle[...], chapterTitle: "第一章 重逢")?.hasPrefix("正文首行") == true)
+        for punctuation in ["3.14", "......"] {
+            let prefix = String(repeating: "字", count: 96) + punctuation + String(repeating: "后", count: 12) + "。"
+            let text = prefix + String(repeating: "余", count: 100)
+            XCTAssertEqual(ImportService.generatedIntro(from: text[...], chapterTitle: "伪章节"), prefix)
+        }
+        let english = String(repeating: "a", count: 99) + "." + String(repeating: "b", count: 80)
+        XCTAssertEqual(ImportService.generatedIntro(from: english[...], chapterTitle: "伪章节"), String(repeating: "a", count: 99) + ".")
+    }
+
+    func testGeneratedIntroSafelyHandlesInvalidUTF8OffsetsAndValidEmojiChapter() {
+        let text = "🙂正文\r\n"
+        func chapter(_ start: Int, _ end: Int) -> ImportedChapterDraft {
+            ImportedChapterDraft(id: UUID(), title: "伪章节", startOffset: start, endOffset: end, sortOrder: 0, source: .pseudo)
+        }
+        XCTAssertNil(ImportService.generatedIntro(from: text, chapter: chapter(1, text.utf8.count)))
+        XCTAssertNil(ImportService.generatedIntro(from: text, chapter: chapter(0, 2)))
+        XCTAssertNil(ImportService.generatedIntro(from: text, chapter: chapter(0, text.utf8.count + 10)))
+        XCTAssertEqual(ImportService.generatedIntro(from: text, chapter: chapter(0, text.utf8.count)), "🙂正文")
+    }
+
+    @MainActor
+    func testLongBookIntroExpandsAndCollapsesWithoutChangingStoredText() throws {
+        let fixture = makeBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let longIntro = String(repeating: "这是手填的完整简介，展开后每一段都应该保留。\n", count: 40)
+        func check(_ text: String, shouldExpand: Bool) throws {
+            var book = fixture.book
+            book.intro = text
+            let page = ReaderBookDetailViewController(book: book, repository: repository, chapters: fixture.chapters,
+                selectedChapterIndex: 0, onBookUpdated: { _ in }, onBookmarksChanged: { _ in }, onSelectCatalogTarget: { _ in })
+            let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            window.rootViewController = page
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true }
+            page.view.layoutIfNeeded()
+            page.view.layoutIfNeeded()
+            func views(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { views($0) } }
+            let label = try XCTUnwrap(views(page.view).compactMap { $0 as? UILabel }.first { $0.accessibilityIdentifier == "book-detail-intro" })
+            let button = try XCTUnwrap(views(page.view).compactMap { $0 as? UIButton }.first { $0.accessibilityIdentifier == "book-detail-intro-toggle" })
+            XCTAssertEqual(label.text, text)
+            XCTAssertEqual(button.isHidden, !shouldExpand)
+            XCTAssertLessThanOrEqual(label.bounds.height, 200)
+            if shouldExpand {
+                let collapsedLines = label.numberOfLines
+                button.sendActions(for: .touchUpInside)
+                page.view.layoutIfNeeded()
+                XCTAssertEqual(label.numberOfLines, 0)
+                XCTAssertEqual(button.title(for: .normal), NSLocalizedString("reader.bookDetail.collapseIntro", comment: ""))
+                XCTAssertGreaterThan(label.bounds.height, 200)
+                XCTAssertEqual(label.text, longIntro.trimmingCharacters(in: .whitespacesAndNewlines))
+                button.sendActions(for: .touchUpInside)
+                page.view.layoutIfNeeded()
+                XCTAssertEqual(label.numberOfLines, collapsedLines)
+                XCTAssertEqual(button.title(for: .normal), NSLocalizedString("reader.bookDetail.expandIntro", comment: ""))
+            }
+        }
+        try check("短简介。", shouldExpand: false)
+        try check(longIntro.trimmingCharacters(in: .whitespacesAndNewlines), shouldExpand: true)
+    }
+
     func testGeneratedIntroUsesNaturalBoundaryAndOnlyBoundedPrefix() {
-        func intro(_ text: String) -> String? { ImportService.generatedIntro(from: text[...]) }
+        func intro(_ text: String) -> String? { ImportService.generatedIntro(from: text[...], chapterTitle: "章节名") }
         XCTAssertNil(intro(" \n　\r\n"))
         XCTAssertEqual(intro("　\n短简介。  "), "短简介。")
         let sentence = String(repeating: "文", count: 98) + "。”"
@@ -2530,9 +2596,11 @@ final class ReaderV2CoreTests: XCTestCase {
             editor.dismiss(animated: false) { continuation.resume() }
         }
         let tags = try XCTUnwrap(views(editor.view).compactMap { $0 as? UIButton }.first {
-            $0.title(for: .normal) == NSLocalizedString("reader.bookDetail.retryTags", comment: "")
+            $0.configuration?.title == NSLocalizedString("reader.bookDetail.retryTags", comment: "")
         })
         XCTAssertNotNil(tags.configuration?.image)
+        XCTAssertEqual(tags.configuration?.titleLineBreakMode, .byTruncatingTail)
+        XCTAssertNotNil(tags.configuration?.titleTextAttributesTransformer)
         tags.sendActions(for: .touchUpInside)
         for _ in 0..<200 {
             if editor.navigationItem.rightBarButtonItem?.isEnabled == true { break }

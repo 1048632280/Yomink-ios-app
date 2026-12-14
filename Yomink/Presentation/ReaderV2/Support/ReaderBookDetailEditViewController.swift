@@ -70,6 +70,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
         super.traitCollectionDidChange(previousTraitCollection)
         if isViewLoaded {
             introPlaceholderLabel.font = .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
+            configureTagsButtonTypography()
             view.setNeedsLayout()
         }
     }
@@ -167,12 +168,10 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
         configuration.imagePadding = 8
         configuration.contentInsets = .zero
         configuration.baseForegroundColor = .secondaryLabel
+        configuration.titleLineBreakMode = .byTruncatingTail
         tagsButton.configuration = configuration
+        configureTagsButtonTypography()
         tagsButton.contentHorizontalAlignment = .right
-        tagsButton.titleLabel?.font = .preferredFont(forTextStyle: .body)
-        tagsButton.titleLabel?.adjustsFontForContentSizeCategory = true
-        tagsButton.titleLabel?.lineBreakMode = .byTruncatingTail
-        tagsButton.setTitleColor(.secondaryLabel, for: .normal)
         tagsButton.addTarget(
             self,
             action: #selector(tagsButtonTapped),
@@ -181,6 +180,15 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
         tagsButton.translatesAutoresizingMaskIntoConstraints = false
         tagsButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
         updateTagsButtonTitle()
+    }
+
+    private func configureTagsButtonTypography() {
+        let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
+        tagsButton.configuration?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var result = attributes
+            result.font = font
+            return result
+        }
     }
 
     private func configureLayout() {
@@ -396,7 +404,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
                     guard let self else { return }
                     self.isLoadingTags = false
                     self.tagsButton.isEnabled = true
-                    self.tagsButton.setTitle(NSLocalizedString("reader.bookDetail.retryTags", comment: ""), for: .normal)
+                    self.tagsButton.configuration?.title = NSLocalizedString("reader.bookDetail.retryTags", comment: "")
                     self.showError(error, retry: { [weak self] in self?.loadTags() })
                 }
             }
@@ -428,40 +436,21 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     }
 
     private func updateTagsButtonTitle() {
-        guard !selectedTagIDs.isEmpty else {
-            tagsButton.setTitle(NSLocalizedString("tags.none", comment: ""), for: .normal)
-            return
+        let title: String
+        let names = selectedTagIDs.compactMap { availableTagNames[$0] }.sorted {
+            $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
         }
-
-        let names = selectedTagIDs
-            .compactMap { availableTagNames[$0] }
-            .sorted { lhs, rhs in
-                lhs.localizedCaseInsensitiveCompare(rhs) == .orderedAscending
-            }
-        guard !names.isEmpty else {
-            tagsButton.setTitle(
-                String(
-                    format: NSLocalizedString("tags.selected.count", comment: ""),
-                    selectedTagIDs.count
-                ),
-                for: .normal
-            )
-            return
-        }
-
-        let visibleNames = names.prefix(3).joined(separator: ", ")
-        if names.count <= 3 {
-            tagsButton.setTitle(visibleNames, for: .normal)
+        if selectedTagIDs.isEmpty {
+            title = NSLocalizedString("tags.none", comment: "")
+        } else if names.isEmpty {
+            title = String(format: NSLocalizedString("tags.selected.count", comment: ""), selectedTagIDs.count)
         } else {
-            tagsButton.setTitle(
-                String(
-                    format: NSLocalizedString("tags.summary.more", comment: ""),
-                    visibleNames,
-                    names.count - 3
-                ),
-                for: .normal
+            let visibleNames = names.prefix(3).joined(separator: ", ")
+            title = names.count <= 3 ? visibleNames : String(
+                format: NSLocalizedString("tags.summary.more", comment: ""), visibleNames, names.count - 3
             )
         }
+        tagsButton.configuration?.title = title
     }
 
     private func showError(_ error: Error, retry: (() -> Void)? = nil) {

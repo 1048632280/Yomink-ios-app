@@ -388,10 +388,7 @@ final class ImportService {
                 let chapters = chapterIndexer.indexChapters(for: candidate.decodedText.text)
                 var intro = candidate.sourceIntro
                 if intro == nil, let first = chapters.first {
-                    let text = candidate.decodedText.text
-                    let start = text.utf8.index(text.utf8.startIndex, offsetBy: first.startOffset)
-                    let end = text.utf8.index(text.utf8.startIndex, offsetBy: first.endOffset)
-                    intro = Self.generatedIntro(from: text[String.Index(start, within: text)!..<String.Index(end, within: text)!])
+                    intro = Self.generatedIntro(from: candidate.decodedText.text, chapter: first)
                 }
                 let importedAt = Date()
                 let draft = ImportedBookDraft(
@@ -596,9 +593,26 @@ final class ImportService {
         return fileName
     }
 
-    // 只查看首章开头最多 161 个字符，不测量排版，也不处理阅读过滤规则。
-    static func generatedIntro(from text: Substring) -> String? {
-        let sample = Array(text.drop(while: { $0.isWhitespace }).prefix(161))
+    static func generatedIntro(from text: String, chapter: ImportedChapterDraft) -> String? {
+        guard let utf8Start = text.utf8.index(text.utf8.startIndex, offsetBy: chapter.startOffset, limitedBy: text.utf8.endIndex),
+              let utf8End = text.utf8.index(text.utf8.startIndex, offsetBy: chapter.endOffset, limitedBy: text.utf8.endIndex),
+              let start = String.Index(utf8Start, within: text),
+              let end = String.Index(utf8End, within: text), start <= end else { return nil }
+        return generatedIntro(from: text[start..<end], chapterTitle: chapter.title)
+    }
+
+    // 标题识别与正文截取各最多查看 161 个字符，不扫描整章寻找换行。
+    static func generatedIntro(from text: Substring, chapterTitle: String) -> String? {
+        var content = text.drop(while: { $0.isWhitespace })
+        let head = content.prefix(161)
+        let firstLine = head.prefix(while: { !$0.isNewline })
+        let title = chapterTitle.unicodeScalars.filter { !$0.properties.isWhitespace }
+        if !title.isEmpty,
+           firstLine.endIndex == content.endIndex || (firstLine.endIndex < head.endIndex && content[firstLine.endIndex].isNewline),
+           firstLine.unicodeScalars.filter({ !$0.properties.isWhitespace }).elementsEqual(title) {
+            content = content[firstLine.endIndex...].drop(while: { $0.isWhitespace })
+        }
+        let sample = Array(content.prefix(161))
         guard !sample.isEmpty else { return nil }
         if sample.count <= 100 {
             return String(sample).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -606,9 +620,15 @@ final class ImportService {
         let limit = min(160, sample.count)
         var bestEnd: Int?
         for index in 79..<limit where "。！？.!?".contains(sample[index]) || sample[index].isNewline {
+            if sample[index] == "." {
+                let previous = sample[index - 1]
+                let next = index + 1 < sample.count ? sample[index + 1] : nil
+                // 小数和连续句点不作为自然句尾候选，避免从数字或省略号中间切断。
+                if previous == "." || next == "." || (previous.isNumber && next?.isNumber == true) { continue }
+            }
             var end = index + 1
             if end < limit, "”’」』\"'".contains(sample[end]) { end += 1 }
-            if bestEnd == nil || abs(end - 100) < abs(bestEnd! - 100) { bestEnd = end }
+            if bestEnd.map({ abs(end - 100) < abs($0 - 100) }) ?? true { bestEnd = end }
         }
         let end = bestEnd ?? limit
         let result = String(sample.prefix(end)).trimmingCharacters(in: .whitespacesAndNewlines)

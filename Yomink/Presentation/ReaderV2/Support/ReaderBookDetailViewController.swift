@@ -13,6 +13,9 @@ final class ReaderBookDetailViewController: UIViewController {
     private let scrollView = UIScrollView()
     private let stackView = UIStackView()
     private let introLabel = UILabel()
+    private let introToggleButton = UIButton(type: .system)
+    private var isIntroExpanded = false
+    private var introMeasuredWidth: CGFloat = 0
     private let tagBubbleWrapView = ReaderTagBubbleWrapView()
     private var tags: [BookTag] = []
 
@@ -61,6 +64,11 @@ final class ReaderBookDetailViewController: UIViewController {
         configureLayout()
         render()
         loadTags()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        updateIntroExpansion()
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -182,13 +190,55 @@ final class ReaderBookDetailViewController: UIViewController {
         introLabel.textColor = .secondaryLabel
         introLabel.font = .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
         introLabel.adjustsFontForContentSizeCategory = true
-        introLabel.numberOfLines = max(1, Int(200 / introLabel.font.lineHeight))
+        introLabel.numberOfLines = collapsedIntroLines
         introLabel.lineBreakMode = .byTruncatingTail
 
-        let stack = UIStackView(arrangedSubviews: [titleLabel, introLabel])
+        introMeasuredWidth = 0
+        introLabel.accessibilityIdentifier = "book-detail-intro"
+        introToggleButton.accessibilityIdentifier = "book-detail-intro-toggle"
+        introToggleButton.contentHorizontalAlignment = .leading
+        introToggleButton.titleLabel?.font = .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
+        introToggleButton.titleLabel?.adjustsFontForContentSizeCategory = true
+        introToggleButton.removeTarget(self, action: #selector(toggleIntro), for: .touchUpInside)
+        introToggleButton.addTarget(self, action: #selector(toggleIntro), for: .touchUpInside)
+        introToggleButton.isHidden = true
+        applyIntroExpansion()
+        let stack = UIStackView(arrangedSubviews: [titleLabel, introLabel, introToggleButton])
         stack.axis = .vertical
         stack.spacing = 8
         return card(containing: stack)
+    }
+
+    private var collapsedIntroLines: Int {
+        max(1, Int(200 / introLabel.font.lineHeight))
+    }
+
+    private func updateIntroExpansion() {
+        let width = introLabel.bounds.width
+        guard width > 0, width != introMeasuredWidth, let font = introLabel.font else { return }
+        introMeasuredWidth = width
+        // 仅正文或排版宽度变化时测量，展开/收起和滚动不重复计算长简介。
+        let rect = (displayedIntro as NSString).boundingRect(
+            with: CGSize(width: width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: font], context: nil
+        )
+        let needsExpansion = ceil(rect.height) > ceil(CGFloat(collapsedIntroLines) * font.lineHeight)
+        if !needsExpansion { isIntroExpanded = false }
+        introToggleButton.isHidden = !needsExpansion
+        applyIntroExpansion()
+    }
+
+    private func applyIntroExpansion() {
+        introLabel.numberOfLines = isIntroExpanded ? 0 : collapsedIntroLines
+        introToggleButton.setTitle(NSLocalizedString(
+            isIntroExpanded ? "reader.bookDetail.collapseIntro" : "reader.bookDetail.expandIntro", comment: ""
+        ), for: .normal)
+    }
+
+    @objc private func toggleIntro() {
+        isIntroExpanded.toggle()
+        applyIntroExpansion()
     }
 
     private func catalogCard() -> UIView {
@@ -305,6 +355,7 @@ final class ReaderBookDetailViewController: UIViewController {
                 return
             }
             self.book = updatedBook
+            self.isIntroExpanded = false
             self.onBookUpdated(updatedBook)
             self.render()
             self.loadTags()
