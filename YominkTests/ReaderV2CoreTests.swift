@@ -286,7 +286,7 @@ final class ReaderV2CoreTests: XCTestCase {
         model.delete(item)
         try await waitForReviewGate(deleteGate)
         XCTAssertTrue(model.isMutating)
-        XCTAssertEqual(model.items.count, 1, "写入完成前不手动删除第二份界面数组")
+        XCTAssertTrue(model.items.isEmpty, "模型立即删除，表无需等待写库才能完成左滑")
         model.clear()
         model.clear()
         await deleteGate.release()
@@ -302,6 +302,62 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertFalse(model.isMutating)
         XCTAssertTrue(model.items.isEmpty)
         XCTAssertTrue(model.hasLoadedData)
+    }
+
+    @MainActor
+    func testHistoryNativeSwipeCapturesBookAndKeepsTableWhenLastRowIsDeleted() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        try await repository.markBookOpened(id: book.id, at: Date())
+        let model = ReadingHistoryModel(repository: repository)
+        await model.reload()
+        let controller = ReadingHistoryTableController()
+        func render() {
+            UIView.performWithoutAnimation {
+                controller.render(items: model.items, isClearing: model.isClearing, onOpenBook: { _ in }, onDelete: { model.delete($0) })
+                controller.tableView.layoutIfNeeded()
+            }
+        }
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        render()
+        let table = try XCTUnwrap(controller.tableView)
+        let configuration = try XCTUnwrap(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: IndexPath(row: 0, section: 0)))
+        XCTAssertTrue(configuration.performsFirstActionWithFullSwipe)
+        let action = try XCTUnwrap(configuration.actions.first)
+        XCTAssertEqual(action.style, .normal)
+        XCTAssertEqual(action.backgroundColor, .systemRed)
+        action.handler(action, UIView()) { XCTAssertTrue($0) }
+        XCTAssertTrue(model.items.isEmpty, "无需等待数据库即可完成滑动删除")
+        render()
+        XCTAssertTrue(controller.tableView === table)
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 0)
+        await model.waitForPendingMutations()
+        render()
+        action.handler(action, UIView()) { XCTAssertFalse($0) }
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 0)
+    }
+
+    @MainActor
+    func testHistoryOptimisticDeleteFailureRestoresOnlyDatabaseState() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        try await repository.markBookOpened(id: book.id, at: Date())
+        let model = ReadingHistoryModel(repository: ModuleReviewRepository(base: repository, failsHistoryDelete: true))
+        await model.reload()
+        let item = try XCTUnwrap(model.items.first)
+        model.delete(item)
+        XCTAssertTrue(model.items.isEmpty)
+        await model.waitForPendingMutations()
+        XCTAssertEqual(model.items.map(\.book.id), [book.id])
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertFalse(model.isMutating)
     }
 
     @MainActor
@@ -3012,7 +3068,6 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(model.pickerState.drawCounts[book.id], 1)
         XCTAssertEqual(model.pickerState.recentBookIDs, [book.id])
         model.startDraw()
-        XCTAssertFalse(model.showsCooldownResetMessage, "单本书不提示冷却重置")
         model.skipAnimation()
         await model.loadPickerData()
         XCTAssertEqual(model.pickerState.drawCounts[book.id], 2)
@@ -3043,7 +3098,6 @@ final class ReaderV2CoreTests: XCTestCase {
         }
         XCTAssertEqual(Set(model.pickerState.recentBookIDs), Set(books.map(\.id)))
         model.startDraw()
-        XCTAssertTrue(model.showsCooldownResetMessage)
         XCTAssertEqual(model.recentBooks.count, 3, "重置冷却不能清掉抽取记录")
         model.skipAnimation()
         let fourth = try XCTUnwrap(model.resultBook)
@@ -3209,13 +3263,13 @@ final class ReaderV2CoreTests: XCTestCase {
         await reopened.loadPickerData()
         XCTAssertEqual(reopened.carouselBooks.first?.id, finalWinner)
         XCTAssertEqual(reopened.carouselOffset, 0)
-        XCTAssertEqual(reopened.scopeSelectionSymbol, "checkmark.circle.fill")
+        XCTAssertTrue(reopened.allScopesSelected)
         reopened.toggleAllScopes()
-        XCTAssertEqual(reopened.scopeSelectionSymbol, "circle")
+        XCTAssertTrue(reopened.selectedScopes.isEmpty)
         let group = try await repository.createGroup(name: "三态测试")
         await reopened.loadPickerData()
         reopened.toggleScope(.ungrouped)
-        XCTAssertEqual(reopened.scopeSelectionSymbol, "minus.circle.fill")
+        XCTAssertFalse(reopened.allScopesSelected)
         reopened.toggleAllScopes()
         XCTAssertTrue(reopened.allScopesSelected, "半选点击必须变为全选")
         XCTAssertTrue(reopened.selectedScopes.contains(.group(group.id)))

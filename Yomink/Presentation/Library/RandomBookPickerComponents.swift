@@ -262,6 +262,8 @@ struct RandomPickerCarousel: View, Animatable {
             .fixedSize(horizontal: true, vertical: false)
             .offset(x: offset + (proxy.size.width - cardWidth) / 2)
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
+            // offset 已由外层 Animatable 插值，内部禁止再次隐式插值，避免反向追赶。
+            .transaction { $0.animation = nil }
         }
         // 上下留出投影空间，渐隐只发生在两侧，不切掉封面阴影。
         .padding(.vertical, 16)
@@ -295,22 +297,6 @@ struct RandomPickerBookCard: View {
     }
 }
 
-struct RandomPickerPlaceholderCard: View {
-    let textKey: LocalizedStringKey
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .fill(Color(.systemGray5))
-            .overlay {
-                Text(textKey)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundColor(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(14)
-            }
-    }
-}
-
 struct RandomPickerHistoryCard: View {
     let book: Book
 
@@ -332,5 +318,60 @@ struct RandomPickerHistoryCard: View {
     private var displayTitle: String {
         let trimmed = book.title.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? NSLocalizedString("library.untitledBook", comment: "") : trimmed
+    }
+}
+
+/// 最近记录分两步抽出旧卡、推入首位，所有过渡都裁剪在白卡内部。
+struct RandomPickerHistoryStrip: View {
+    let books: [Book]
+    let drawCount: Int
+    let onOpenBook: (Book) -> Void
+    @State private var displayed: [Book] = []
+    @State private var initialized = false
+    @State private var lastDrawCount = 0
+    private struct Update: Hashable {
+        let ids: [UUID]
+        let count: Int
+    }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 14) {
+                    if books.isEmpty {
+                        Text("randomPicker.history.empty").font(.subheadline).foregroundColor(.secondary)
+                            .frame(minHeight: 90)
+                    }
+                    ForEach(displayed) { book in
+                        Button { onOpenBook(book) } label: { RandomPickerHistoryCard(book: book) }
+                            .buttonStyle(.plain).id(book.id)
+                            .transition(.asymmetric(insertion: .move(edge: .leading).combined(with: .opacity),
+                                removal: .offset(y: -36).combined(with: .opacity)))
+                    }
+                }.padding(14).frame(minHeight: 118, alignment: .topLeading)
+            }
+            .task(id: Update(ids: books.map(\.id), count: drawCount)) {
+                guard initialized else { displayed = books; lastDrawCount = drawCount; initialized = true; return }
+                let newDraw = lastDrawCount != drawCount
+                lastDrawCount = drawCount
+                let target = books
+                guard let first = target.first else { displayed = []; return }
+                guard newDraw || displayed.map(\.id) != target.map(\.id) else { displayed = target; return }
+                if reduceMotion { displayed = target; return }
+                // 不让同一本书横穿其他卡片：先移出旧位置，再从白卡左侧推入。
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    displayed.removeAll { old in old.id == first.id || !target.contains(where: { $0.id == old.id }) }
+                }
+                do { try await Task.sleep(nanoseconds: 190_000_000) } catch { return }
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.24)) {
+                    displayed = target
+                    proxy.scrollTo(first.id, anchor: .leading)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 118, alignment: .leading)
+        .clipped()
     }
 }

@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 struct ReadingHistoryPage: View {
     let onOpenBook: (Book) -> Void
@@ -34,37 +35,16 @@ struct ReadingHistoryPage: View {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else {
-                LibraryPlainList {
+                VStack(spacing: 0) {
                     if let message = model.loadError {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(message).foregroundColor(.secondary)
                             if model.isLoading { ProgressView() }
                             else { Button("common.retry") { Task { await model.reload() } } }
-                        }.libraryListRow()
+                        }.padding()
                     }
-                    ForEach(model.items, id: \.book.id) { item in
-                        Button { onOpenBook(item.book) } label: {
-                            HStack(spacing: 12) {
-                                Text(verbatim: item.book.title).foregroundColor(.primary).lineLimit(1)
-                                Spacer(minLength: 0)
-                                Text(verbatim: Self.dateFormatter.localizedString(for: item.readAt, relativeTo: Date()))
-                                    .font(.subheadline).foregroundColor(.secondary).lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
-                            .padding(.horizontal, 16).padding(.vertical, 13)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .libraryListRow()
-                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                            // 普通红色动作只交付模型操作，列表统一负责实际删行与末行过渡。
-                            Button { model.delete(item) } label: {
-                                Label("library.delete", systemImage: "trash")
-                            }
-                            .tint(.red)
-                            .disabled(model.isClearing || model.deletingBookIDs.contains(item.book.id))
-                        }
-                    }
+                    ReadingHistoryTable(items: model.items, isClearing: model.isClearing,
+                        onOpenBook: onOpenBook, onDelete: { model.delete($0) })
                 }
                 if model.items.isEmpty && model.loadError == nil {
                     Text("history.empty.message").font(.subheadline).foregroundColor(.secondary)
@@ -97,15 +77,9 @@ struct ReadingHistoryPage: View {
             }
         }
     }
-
-    private static let dateFormatter: RelativeDateTimeFormatter = {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .short
-        return formatter
-    }()
 }
 
-/// 写操作串行，最后一项完成后刷新；界面只有一份模型快照，不再手动删 UIKit 行。
+/// 模型按 ID 乐观删除并串行写入，失败后重查数据库，不回滚过期的整组快照。
 @MainActor
 final class ReadingHistoryModel: ObservableObject {
     @Published private(set) var items: [ReadingHistoryItem] = []
@@ -135,7 +109,7 @@ final class ReadingHistoryModel: ObservableObject {
             let loaded = try await repository.fetchReadingHistory(limit: 30)
             try Task.checkCancellation()
             guard revision == expectedRevision, generation == loadGeneration else { return }
-            withAnimation { items = loaded }
+            items = loaded
             hasLoadedData = true
             loadError = nil
         } catch is CancellationError {
@@ -146,7 +120,7 @@ final class ReadingHistoryModel: ObservableObject {
     }
 
     func clear() {
-        guard hasLoadedData, !isClearing, !items.isEmpty else { return }
+        guard hasLoadedData, !isClearing, (!items.isEmpty || !deletingBookIDs.isEmpty) else { return }
         isClearing = true
         mutate(deleting: nil)
     }
@@ -154,6 +128,7 @@ final class ReadingHistoryModel: ObservableObject {
     func delete(_ item: ReadingHistoryItem) {
         guard !isClearing, !deletingBookIDs.contains(item.book.id), items.contains(where: { $0.book.id == item.book.id }) else { return }
         deletingBookIDs.insert(item.book.id)
+        items.removeAll { $0.book.id == item.book.id }
         mutate(deleting: item.book.id)
     }
 
@@ -178,4 +153,98 @@ final class ReadingHistoryModel: ObservableObject {
     }
 
     func waitForPendingMutations() async { await mutationTask?.value }
+}
+
+/// 始终保留同一张原生表，完整左滑与删行动画由 UIKit 协调，末行删除不卸载表。
+private struct ReadingHistoryTable: UIViewControllerRepresentable {
+    let items: [ReadingHistoryItem]
+    let isClearing: Bool
+    let onOpenBook: (Book) -> Void
+    let onDelete: (ReadingHistoryItem) -> Void
+    func makeUIViewController(context: Context) -> ReadingHistoryTableController { ReadingHistoryTableController() }
+    func updateUIViewController(_ controller: ReadingHistoryTableController, context: Context) {
+        controller.render(items: items, isClearing: isClearing, onOpenBook: onOpenBook, onDelete: onDelete)
+    }
+}
+
+@MainActor
+final class ReadingHistoryTableController: UITableViewController {
+    private var items: [ReadingHistoryItem] = []
+    private var isClearing = false
+    private var onOpenBook: (Book) -> Void = { _ in }
+    private var onDelete: (ReadingHistoryItem) -> Void = { _ in }
+    init() { super.init(style: .plain) }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        tableView.backgroundColor = .systemGray6
+        tableView.separatorColor = .separator
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 50
+        tableView.tableFooterView = UIView()
+    }
+    func render(items next: [ReadingHistoryItem], isClearing: Bool,
+                onOpenBook: @escaping (Book) -> Void, onDelete: @escaping (ReadingHistoryItem) -> Void) {
+        loadViewIfNeeded()
+        self.isClearing = isClearing
+        self.onOpenBook = onOpenBook
+        self.onDelete = onDelete
+        guard items != next else { return }
+        let oldIDs = items.map(\.book.id)
+        let newIDs = next.map(\.book.id)
+        items = next
+        if oldIDs.isEmpty || newIDs.contains(where: { !oldIDs.contains($0) }) || oldIDs.filter({ newIDs.contains($0) }) != newIDs {
+            tableView.reloadData()
+        } else {
+            let deleted = oldIDs.enumerated().compactMap { newIDs.contains($0.element) ? nil : IndexPath(row: $0.offset, section: 0) }
+            if !deleted.isEmpty {
+                tableView.deleteRows(at: deleted, with: UIAccessibility.isReduceMotionEnabled ? .none : .automatic)
+            }
+            for cell in tableView.visibleCells {
+                if let path = tableView.indexPath(for: cell), items.indices.contains(path.row) { configure(cell, item: items[path.row]) }
+            }
+        }
+    }
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { items.count }
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "history") ?? UITableViewCell(style: .value1, reuseIdentifier: "history")
+        configure(cell, item: items[indexPath.row])
+        return cell
+    }
+    private func configure(_ cell: UITableViewCell, item: ReadingHistoryItem) {
+        cell.backgroundColor = .secondarySystemGroupedBackground
+        cell.textLabel?.text = item.book.title
+        cell.textLabel?.font = .preferredFont(forTextStyle: .body)
+        cell.textLabel?.adjustsFontForContentSizeCategory = true
+        cell.textLabel?.lineBreakMode = .byTruncatingTail
+        cell.detailTextLabel?.text = Self.dateFormatter.localizedString(for: item.readAt, relativeTo: Date())
+        cell.detailTextLabel?.font = .preferredFont(forTextStyle: .subheadline)
+        cell.detailTextLabel?.adjustsFontForContentSizeCategory = true
+        cell.detailTextLabel?.textColor = .secondaryLabel
+        cell.detailTextLabel?.setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        if items.indices.contains(indexPath.row) { onOpenBook(items[indexPath.row].book) }
+    }
+    override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard !isClearing, items.indices.contains(indexPath.row) else { return nil }
+        let item = items[indexPath.row]
+        let action = UIContextualAction(style: .normal, title: NSLocalizedString("library.delete", comment: "")) { [weak self] _, _, completion in
+            guard let self, !isClearing, items.contains(where: { $0.book.id == item.book.id }) else { completion(false); return }
+            // 先交还原生左滑状态，再由模型变化统一删行，不在回调里禁用或拉扯动作按钮。
+            completion(true)
+            onDelete(item)
+        }
+        action.backgroundColor = .systemRed
+        let configuration = UISwipeActionsConfiguration(actions: [action])
+        configuration.performsFirstActionWithFullSwipe = true
+        return configuration
+    }
+    private static let dateFormatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return formatter
+    }()
 }

@@ -83,7 +83,6 @@
 "randomPicker.result.placeholder" = "选择范围后开始抽取";
 "randomPicker.history.title" = "抽取记录";
 "randomPicker.history.empty" = "还没有抽中过书";
-"randomPicker.cooldownReset" = "书籍太少，已重置抽取池";
 "randomPicker.error.title" = "随机抽取失败";
 "randomPicker.stats.title" = "统计";
 "randomPicker.stats.empty" = "还没有抽取统计";
@@ -91,10 +90,8 @@
 "randomPicker.stats.more" = "更多排行";
 "randomPicker.loading" = "正在加载书籍…";
 "randomPicker.load.error" = "书籍加载失败";
-"randomPicker.scope.toggleAll" = "切换全部范围";
-"randomPicker.scope.all" = "已全选";
-"randomPicker.scope.none" = "未选择";
-"randomPicker.scope.partial" = "已选择部分";
+"randomPicker.scope.selectAll" = "全选";
+"randomPicker.scope.clear" = "清空";
 
 "tags.page.title" = "标签";
 "tags.select.title" = "选择标签";

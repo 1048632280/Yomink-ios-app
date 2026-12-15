@@ -12,7 +12,6 @@ final class RandomBookPickerModel: ObservableObject {
     @Published private(set) var carouselOpacity: Double = 1
     @Published private(set) var resultBook: Book?
     @Published private(set) var highlightedIndex: Int?
-    @Published private(set) var showsCooldownResetMessage = false
     @Published var errorMessage: String?
     @Published private(set) var hasLoadedData = false
     @Published private(set) var isLoading = false
@@ -35,7 +34,6 @@ final class RandomBookPickerModel: ObservableObject {
     private var loadGeneration = 0
     private var saveTask: Task<Void, Never>?
     private var saveID = UUID()
-    private var cooldownMessageTask: Task<Void, Never>?
 
     var isDrawing: Bool { activeDraw != nil }
     var pendingWinner: Book? { activeDraw?.winner }
@@ -46,7 +44,6 @@ final class RandomBookPickerModel: ObservableObject {
 
     deinit {
         drawTask?.cancel()
-        cooldownMessageTask?.cancel()
     }
 
     var scopeOptions: [RandomPickerScope] {
@@ -171,7 +168,6 @@ final class RandomBookPickerModel: ObservableObject {
         } else {
             selectedScopes.insert(scope)
         }
-        clearCooldownMessage()
         resultBook = nil
         highlightedIndex = nil
         refreshCarouselSeed()
@@ -179,14 +175,9 @@ final class RandomBookPickerModel: ObservableObject {
     }
 
     var allScopesSelected: Bool { !scopeOptions.isEmpty && selectedScopes == Set(scopeOptions) }
-    var scopeSelectionSymbol: String {
-        allScopesSelected ? "checkmark.circle.fill" : selectedScopes.isEmpty ? "circle" : "minus.circle.fill"
-    }
-
     func toggleAllScopes() {
         guard hasLoadedData, !isLoading, !isDrawing else { return }
         selectedScopes = allScopesSelected ? [] : Set(scopeOptions)
-        clearCooldownMessage()
         resultBook = nil
         highlightedIndex = nil
         refreshCarouselSeed()
@@ -221,14 +212,12 @@ final class RandomBookPickerModel: ObservableObject {
             return
         }
 
-        clearCooldownMessage()
         var state = pickerState.normalized
         let candidateIDs = Set(candidates.map(\.id))
         var availableBooks = candidates.filter { !state.cooldownBookIDs.contains($0.id) }
         if availableBooks.isEmpty {
             state.cooldownBookIDs.removeAll { candidateIDs.contains($0) }
             availableBooks = candidates
-            if candidates.count > 1 { showCooldownResetMessage() }
         }
 
         guard let winner = availableBooks.randomElement() else {
@@ -297,10 +286,10 @@ final class RandomBookPickerModel: ObservableObject {
                 try await Task.sleep(nanoseconds: 120_000_000)
             } else if carouselOffset != target {
                 // 单调减速，目标就是中心点，不再越线或弹簧回退。
-                withAnimation(.timingCurve(0.18, 0.65, 0.24, 1.0, duration: 2.72)) {
+                withAnimation(.timingCurve(0.42, 0.0, 0.24, 1.0, duration: 2.2)) {
                     carouselOffset = target
                 }
-                try await Task.sleep(nanoseconds: 2_720_000_000)
+                try await Task.sleep(nanoseconds: 2_200_000_000)
             }
             guard shouldContinueDraw(draw.id) else { return }
             withAnimation(.easeOut(duration: 0.18)) { highlightedIndex = draw.targetIndex }
@@ -315,7 +304,6 @@ final class RandomBookPickerModel: ObservableObject {
         drawTask?.cancel()
         drawTask = nil
         activeDraw = nil
-        clearCooldownMessage()
         refreshCarouselSeed()
     }
 
@@ -373,35 +361,12 @@ final class RandomBookPickerModel: ObservableObject {
         guard candidates.count > 1 else { return [winner] }
         // 从中奖卡往前生成，连最终两张也不会重复，且不会改变已选定的中奖书。
         var reversed = [winner]
-        let spinCount = max(18, min(30, candidates.count * 6))
+        let spinCount = max(6, min(12, candidates.count * 3))
         for _ in 0..<spinCount {
             let alternatives = candidates.filter { $0.id != reversed.last?.id }
             if let next = alternatives.randomElement() { reversed.append(next) }
         }
         return Array(reversed.reversed())
-    }
-
-    private func clearCooldownMessage() {
-        cooldownMessageTask?.cancel()
-        cooldownMessageTask = nil
-        showsCooldownResetMessage = false
-    }
-
-    private func showCooldownResetMessage() {
-        cooldownMessageTask?.cancel()
-        withAnimation(.easeInOut(duration: 0.18)) {
-            showsCooldownResetMessage = true
-        }
-        cooldownMessageTask = Task { [weak self] in
-            do {
-                try await Task.sleep(nanoseconds: 2_300_000_000)
-                guard let self else { return }
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    self.showsCooldownResetMessage = false
-                }
-                self.cooldownMessageTask = nil
-            } catch {}
-        }
     }
 
     private func persistPickerState() {
