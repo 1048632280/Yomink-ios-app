@@ -778,7 +778,8 @@ struct LibraryView: View {
                         BookRowView(
                             book: book,
                             isSelecting: viewModel.isSelecting,
-                            isSelected: viewModel.selectedBookIDs.contains(book.id)
+                            isSelected: viewModel.selectedBookIDs.contains(book.id),
+                            hasSelection: !viewModel.selectedBookIDs.isEmpty
                         )
                     },
                     action: {
@@ -844,7 +845,8 @@ struct LibraryView: View {
                                 BookGridItemView(
                                     book: book,
                                     isSelecting: viewModel.isSelecting,
-                                    isSelected: viewModel.selectedBookIDs.contains(book.id)
+                                    isSelected: viewModel.selectedBookIDs.contains(book.id),
+                                    hasSelection: !viewModel.selectedBookIDs.isEmpty
                                 )
                             },
                             action: {

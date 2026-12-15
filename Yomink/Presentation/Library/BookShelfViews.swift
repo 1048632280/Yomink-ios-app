@@ -54,14 +54,32 @@ struct BookRowView: View {
     private let book: Book
     private let isSelecting: Bool
     private let isSelected: Bool
+    private let hasSelection: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
-    init(book: Book, isSelecting: Bool, isSelected: Bool) {
+    init(book: Book, isSelecting: Bool, isSelected: Bool, hasSelection: Bool = false) {
         self.book = book
         self.isSelecting = isSelecting
         self.isSelected = isSelected
+        self.hasSelection = hasSelection
     }
 
+    private var contentOpacity: Double { isSelecting && !isSelected && hasSelection ? 0.62 : 1 }
+
     var body: some View {
+        HStack(alignment: .center, spacing: BookListStyle.coverTrailingSpacing) {
+            if isSelecting { SelectionCheckmark(isSelected: isSelected, onCover: false) }
+            bookContent.opacity(contentOpacity)
+        }
+        .padding(.horizontal, LibraryPageStyle.horizontalInset)
+        .padding(.vertical, BookListStyle.verticalPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(isSelecting && isSelected ? Color.accentColor.opacity(colorScheme == .dark ? 0.18 : 0.08) : Color.clear)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    private var bookContent: some View {
         HStack(alignment: .top, spacing: BookListStyle.coverTrailingSpacing) {
             thumbnailView
 
@@ -90,20 +108,12 @@ struct BookRowView: View {
             .frame(maxWidth: .infinity, minHeight: BookListStyle.coverHeight, alignment: .topLeading)
             .padding(.top, BookListStyle.textTopOffset)
         }
-        .padding(.horizontal, LibraryPageStyle.horizontalInset)
-        .padding(.vertical, BookListStyle.verticalPadding)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
     }
 
     private var thumbnailView: some View {
         BookCoverPlaceholder(
             title: book.title,
-            isSelecting: isSelecting,
-            isSelected: isSelected,
-            initialFontSize: BookListStyle.coverInitialFontSize,
-            selectionPadding: 5
+            initialFontSize: BookListStyle.coverInitialFontSize
         )
         .frame(
             width: BookListStyle.coverWidth,
@@ -130,12 +140,17 @@ struct BookGridItemView: View {
     private let book: Book
     private let isSelecting: Bool
     private let isSelected: Bool
+    private let hasSelection: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
-    init(book: Book, isSelecting: Bool, isSelected: Bool) {
+    init(book: Book, isSelecting: Bool, isSelected: Bool, hasSelection: Bool = false) {
         self.book = book
         self.isSelecting = isSelecting
         self.isSelected = isSelected
+        self.hasSelection = hasSelection
     }
+
+    private var contentOpacity: Double { isSelecting && !isSelected && hasSelection ? 0.62 : 1 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -147,6 +162,7 @@ struct BookGridItemView: View {
                 .lineLimit(2)
                 .truncationMode(.tail)
                 .fixedSize(horizontal: false, vertical: true)
+                .opacity(contentOpacity)
 
             Text(progressText)
                 .font(.caption)
@@ -154,6 +170,7 @@ struct BookGridItemView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .monospacedDigit()
+                .opacity(contentOpacity)
         }
         .padding(.horizontal, BookGridStyle.coverHorizontalInset)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -164,12 +181,22 @@ struct BookGridItemView: View {
     private var coverView: some View {
         BookCoverPlaceholder(
             title: book.title,
-            isSelecting: isSelecting,
-            isSelected: isSelected,
-            initialFontSize: BookGridStyle.coverInitialFontSize,
-            selectionPadding: 6
+            initialFontSize: BookGridStyle.coverInitialFontSize
         )
         .aspectRatio(BookCoverStyle.aspectRatio, contentMode: .fit)
+        .overlay {
+            if isSelecting && isSelected {
+                RoundedRectangle(cornerRadius: BookCoverStyle.cornerRadius)
+                    .fill(Color.accentColor.opacity(colorScheme == .dark ? 0.18 : 0.10))
+                    .allowsHitTesting(false)
+            }
+        }
+        .opacity(contentOpacity)
+        .overlay(alignment: .bottomTrailing) {
+            if isSelecting {
+                SelectionCheckmark(isSelected: isSelected, onCover: true).padding(6)
+            }
+        }
     }
 
     private var displayTitle: String {
@@ -190,50 +217,52 @@ struct BookGridItemView: View {
     }
 }
 
+/// 共用封面只呈现书籍外观，多选装饰由列表和网格自己定位。
 struct BookCoverPlaceholder: View {
     let title: String
-    var isSelecting = false
-    var isSelected = false
     let initialFontSize: CGFloat
-    var selectionPadding: CGFloat = 0
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            RoundedRectangle(cornerRadius: BookCoverStyle.cornerRadius)
-                .fill(BookCoverStyle.background)
-                .overlay {
-                    Text(verbatim: coverInitial)
-                        .font(.system(size: initialFontSize, weight: .semibold))
-                        .foregroundColor(BookCoverStyle.coverText)
-                        .minimumScaleFactor(0.7)
-                        .lineLimit(1)
-                }
-                .overlay {
-                    if isSelected {
-                        RoundedRectangle(cornerRadius: BookCoverStyle.cornerRadius)
-                            .stroke(Color.accentColor, lineWidth: 2)
-                    }
-                }
-                .brightness(isSelecting && !isSelected ? -0.18 : 0)
-
-            if isSelecting {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.title3)
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(
-                        isSelected ? Color.accentColor : Color(.systemGray),
-                        Color.white
-                    )
-                    .padding(selectionPadding)
+        RoundedRectangle(cornerRadius: BookCoverStyle.cornerRadius)
+            .fill(BookCoverStyle.background)
+            .overlay {
+                Text(verbatim: coverInitial)
+                    .font(.system(size: initialFontSize, weight: .semibold))
+                    .foregroundColor(BookCoverStyle.coverText)
+                    .minimumScaleFactor(0.7)
+                    .lineLimit(1)
             }
-        }
     }
 
     private var coverInitial: String {
-        title
-            .firstBookCoverCharacter
-            .map(String.init)
+        title.firstBookCoverCharacter.map(String.init)
             ?? NSLocalizedString("library.cover.fallbackInitial", comment: "")
+    }
+}
+
+private struct SelectionCheckmark: View {
+    let isSelected: Bool
+    let onCover: Bool
+
+    var body: some View {
+        Group {
+            if isSelected {
+                Image(systemName: "checkmark.circle.fill")
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(Color.white, Color.accentColor)
+                    .background(Circle().fill(Color.accentColor))
+                    .overlay {
+                        if onCover { Circle().strokeBorder(Color(uiColor: .systemBackground), lineWidth: 1.5) }
+                    }
+                    .shadow(color: onCover ? .black.opacity(0.1) : .clear, radius: 1, y: 1)
+            } else {
+                Image(systemName: "circle")
+                    .foregroundColor(Color(uiColor: onCover ? .secondaryLabel : .tertiaryLabel))
+            }
+        }
+        .font(.title3)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
