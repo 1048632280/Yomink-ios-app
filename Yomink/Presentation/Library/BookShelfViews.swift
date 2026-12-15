@@ -2,6 +2,11 @@ import Foundation
 import SwiftUI
 import UIKit
 
+enum BookShelfInteraction {
+    static let selectionPressDuration: TimeInterval = 0.3
+    static let reorderAnimation = Animation.easeInOut(duration: 0.32)
+}
+
 struct BookShelfItemButton<Content: View>: View {
     private let isSelected: Bool
     @State private var suppressNextTap = false
@@ -24,7 +29,7 @@ struct BookShelfItemButton<Content: View>: View {
     var body: some View {
         if let longPressAction {
             tappableContent
-                .onLongPressGesture(minimumDuration: 0.4) {
+                .onLongPressGesture(minimumDuration: BookShelfInteraction.selectionPressDuration) {
                     suppressNextTap = true
                     longPressAction()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
@@ -52,11 +57,11 @@ struct BookShelfItemButton<Content: View>: View {
 }
 
 struct BookRowView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let book: Book
     private let isSelecting: Bool
     private let isSelected: Bool
     private let hasSelection: Bool
-    @Environment(\.colorScheme) private var colorScheme
 
     init(book: Book, isSelecting: Bool, isSelected: Bool, hasSelection: Bool = false) {
         self.book = book
@@ -73,7 +78,6 @@ struct BookRowView: View {
         .padding(.horizontal, LibraryPageStyle.horizontalInset)
         .padding(.vertical, BookListStyle.verticalPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(isSelecting && isSelected ? Color.accentColor.opacity(colorScheme == .dark ? 0.10 : 0.05) : Color.clear)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
@@ -83,18 +87,12 @@ struct BookRowView: View {
             thumbnailView
 
             VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if book.pinnedAt != nil {
-                        Image(systemName: "pin.fill").font(.caption).foregroundColor(.secondary)
-                            .accessibilityLabel(Text("library.pin"))
-                    }
-                    Text(displayTitle)
-                        .font(.body)
-                        .foregroundColor(.primary)
-                        .lineLimit(2)
-                        .truncationMode(.tail)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                Text(displayTitle)
+                    .font(.body)
+                    .foregroundColor(.primary)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 Spacer(minLength: 8)
 
@@ -112,6 +110,15 @@ struct BookRowView: View {
             }
             .frame(maxWidth: .infinity, minHeight: BookListStyle.coverHeight, alignment: .topLeading)
             .padding(.top, BookListStyle.textTopOffset)
+
+            Image(systemName: "pin.fill")
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .frame(minHeight: BookListStyle.coverHeight)
+                .opacity(book.pinnedAt == nil ? 0 : 1)
+                .animation(reduceMotion ? nil : BookShelfInteraction.reorderAnimation, value: book.pinnedAt != nil)
+                .accessibilityLabel(Text("library.pin"))
+                .accessibilityHidden(book.pinnedAt == nil)
         }
     }
 
@@ -141,12 +148,12 @@ struct BookRowView: View {
 }
 
 struct BookGridItemView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .subheadline) private var titleFontSize: CGFloat = 14
     private let book: Book
     private let isSelecting: Bool
     private let isSelected: Bool
     private let hasSelection: Bool
-    @Environment(\.colorScheme) private var colorScheme
 
     init(book: Book, isSelecting: Bool, isSelected: Bool, hasSelection: Bool = false) {
         self.book = book
@@ -197,6 +204,18 @@ struct BookGridItemView: View {
             }
         }
         .opacity(contentOpacity)
+        .overlay(alignment: .topLeading) {
+            if book.pinnedAt != nil {
+                Image(systemName: "pin.fill")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .padding(5)
+                    .background(Color(uiColor: .systemBackground).opacity(0.9), in: Circle())
+                    .padding(5)
+                    .accessibilityLabel(Text("library.pin"))
+                    .transition(.opacity)
+            }
+        }
         .overlay(alignment: .bottomTrailing) {
             if isSelecting {
                 SelectionCheckmark(isSelected: isSelected).padding(6)
@@ -363,6 +382,7 @@ struct BookShelfList: UIViewControllerRepresentable {
     let selectedIDs: Set<UUID>
     let isBusy: Bool
     let allowsSelection: Bool
+    let isFavorites: Bool
     let rowContent: (Book) -> AnyView
     let onOpen: (Book) -> Void
     let onToggleSelection: (UUID) -> Void
@@ -380,6 +400,8 @@ final class BookShelfListController: UITableViewController {
     private var booksByID: [UUID: Book] = [:]
     private var source: UITableViewDiffableDataSource<Int, UUID>!
     private var selectionPress: UILongPressGestureRecognizer?
+    private var isSwiping = false
+    private var pendingSwipeAction: (() -> Void)?
 
     init() { super.init(style: .plain) }
     @available(*, unavailable)
@@ -405,7 +427,7 @@ final class BookShelfListController: UITableViewController {
             return cell
         }
         let press = UILongPressGestureRecognizer(target: self, action: #selector(beginSelection(_:)))
-        press.minimumPressDuration = 0.4
+        press.minimumPressDuration = BookShelfInteraction.selectionPressDuration
         selectionPress = press
         tableView.addGestureRecognizer(press)
     }
@@ -413,6 +435,7 @@ final class BookShelfListController: UITableViewController {
     func render(_ next: BookShelfList) {
         loadViewIfNeeded()
         let previous = model
+        let previousBooks = booksByID
         model = next
         selectionPress?.isEnabled = next.allowsSelection && !next.isSelecting && !next.isBusy
         booksByID = Dictionary(uniqueKeysWithValues: next.books.map { ($0.id, $0) })
@@ -420,25 +443,30 @@ final class BookShelfListController: UITableViewController {
             var snapshot = NSDiffableDataSourceSnapshot<Int, UUID>()
             snapshot.appendSections([0])
             snapshot.appendItems(next.books.map(\.id))
-            // 更新正文不重建表格，置顶只移动对应行，首屏从顶部正常布局。
-            let retained = Set(source.snapshot().itemIdentifiers).intersection(booksByID.keys)
-            snapshot.reconfigureItems(Array(retained))
+            // 只更新实际变化的书籍，避免重排期间重建所有正文干扰系统移动动画。
+            let retained = Set(source.snapshot().itemIdentifiers)
+            let changed = next.books.filter { retained.contains($0.id) && previousBooks[$0.id] != $0 }.map(\.id)
+            snapshot.reconfigureItems(changed)
             source.apply(snapshot, animatingDifferences: previous != nil && !UIAccessibility.isReduceMotionEnabled) { [weak self] in
                 self?.synchronizeSelection()
             }
         }
-        if tableView.isEditing != next.isSelecting {
+        if previous?.isSelecting != next.isSelecting, tableView.isEditing != next.isSelecting {
             tableView.setEditing(next.isSelecting, animated: !UIAccessibility.isReduceMotionEnabled)
         }
-        for cell in tableView.visibleCells {
-            if let path = tableView.indexPath(for: cell), let id = source.itemIdentifier(for: path) { configure(cell, id: id) }
+        if previous?.isSelecting != next.isSelecting || previous?.selectedIDs != next.selectedIDs
+            || previous?.isFavorites != next.isFavorites {
+            for case let cell as BookShelfHostingCell in tableView.visibleCells {
+                if let id = cell.bookID { configure(cell, id: id) }
+            }
         }
         synchronizeSelection()
     }
 
     private func configure(_ cell: UITableViewCell, id: UUID) {
         guard let model, let book = booksByID[id], let cell = cell as? BookShelfHostingCell else { return }
-        cell.render(model.rowContent(book), parent: self)
+        cell.render(model.rowContent(book), bookID: id, parent: self)
+        cell.showsSelectionBackground = model.isSelecting
     }
 
     private func synchronizeSelection() {
@@ -456,7 +484,7 @@ final class BookShelfListController: UITableViewController {
     }
 
     @objc private func beginSelection(_ press: UILongPressGestureRecognizer) {
-        guard press.state == .began, let model, model.allowsSelection, !model.isSelecting, !model.isBusy,
+        guard press.state == .began, !isSwiping, let model, model.allowsSelection, !model.isSelecting, !model.isBusy,
               let path = tableView.indexPathForRow(at: press.location(in: tableView)),
               let id = source.itemIdentifier(for: path) else { return }
         model.onBeginSelection(id)
@@ -479,19 +507,25 @@ final class BookShelfListController: UITableViewController {
     }
     override func tableView(_ tableView: UITableView, shouldIndentWhileEditingRowAt indexPath: IndexPath) -> Bool { true }
     override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        guard let model, model.allowsSelection, !model.isBusy, !model.isSelecting,
+        guard let model, !model.isBusy, !model.isSelecting,
               let id = source.itemIdentifier(for: indexPath), let book = booksByID[id] else { return nil }
-        let delete = UIContextualAction(style: .normal, title: NSLocalizedString("library.delete", comment: "")) { [weak self] _, _, completion in
-            completion(true)
-            guard let model = self?.model, !model.isBusy, !model.isSelecting, self?.booksByID[id] != nil else { return }
-            model.onDelete(id)
+        let delete = UIContextualAction(style: .normal, title: NSLocalizedString(model.isFavorites ? "library.favorite.cancel" : "library.delete", comment: "")) { [weak self] _, _, completion in
+            guard let self else { completion(false); return }
+            self.completeSwipe(completion) { [weak self] in
+                guard let self, let current = self.model, current.isFavorites == model.isFavorites,
+                      !current.isBusy, !current.isSelecting, self.booksByID[id] != nil else { return }
+                current.onDelete(id)
+            }
         }
-        delete.image = UIImage(systemName: "trash")
+        delete.image = UIImage(systemName: model.isFavorites ? "star.slash" : "trash")
         delete.backgroundColor = .systemRed
         let pin = UIContextualAction(style: .normal, title: NSLocalizedString(book.pinnedAt == nil ? "library.pin" : "library.unpin", comment: "")) { [weak self] _, _, completion in
-            completion(true)
-            guard let model = self?.model, !model.isBusy, !model.isSelecting, let current = self?.booksByID[id] else { return }
-            model.onPin(current)
+            guard let self else { completion(false); return }
+            self.completeSwipe(completion) { [weak self] in
+                guard let self, let model = self.model, !model.isBusy, !model.isSelecting,
+                      let current = self.booksByID[id] else { return }
+                model.onPin(current)
+            }
         }
         pin.image = UIImage(systemName: book.pinnedAt == nil ? "pin" : "pin.slash")
         pin.backgroundColor = .systemOrange
@@ -499,10 +533,36 @@ final class BookShelfListController: UITableViewController {
         actions.performsFirstActionWithFullSwipe = false
         return actions
     }
+
+    override func tableView(_ tableView: UITableView, willBeginEditingRowAt indexPath: IndexPath) {
+        isSwiping = true
+    }
+
+    override func tableView(_ tableView: UITableView, didEndEditingRowAt indexPath: IndexPath?) {
+        isSwiping = false
+        performPendingSwipeAction()
+    }
+
+    private func completeSwipe(_ completion: (Bool) -> Void, action: @escaping () -> Void) {
+        pendingSwipeAction = action
+        // 先让系统收回左滑按钮，再更新数据；不用固定延迟猜测系统动画时长。
+        completion(true)
+        if !isSwiping { performPendingSwipeAction() }
+    }
+
+    private func performPendingSwipeAction() {
+        guard let action = pendingSwipeAction else { return }
+        pendingSwipeAction = nil
+        DispatchQueue.main.async(execute: action)
+    }
 }
 
 private final class BookShelfHostingCell: UITableViewCell {
     private var host: UIHostingController<AnyView>?
+    private(set) var bookID: UUID?
+    var showsSelectionBackground = false {
+        didSet { updateSelectionBackground() }
+    }
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         backgroundColor = .clear
@@ -512,7 +572,8 @@ private final class BookShelfHostingCell: UITableViewCell {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func render(_ content: AnyView, parent: UIViewController) {
+    func render(_ content: AnyView, bookID: UUID, parent: UIViewController) {
+        self.bookID = bookID
         if let host {
             host.rootView = content
             host.view.invalidateIntrinsicContentSize()
@@ -531,6 +592,13 @@ private final class BookShelfHostingCell: UITableViewCell {
             host.view.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
         ])
         host.didMove(toParent: parent)
+    }
+
+    private func updateSelectionBackground() {
+        selectedBackgroundView?.backgroundColor = showsSelectionBackground ? UIColor { traits in
+            let accent = UIColor(named: "AccentColor", in: .main, compatibleWith: traits) ?? .systemTeal
+            return accent.withAlphaComponent(traits.userInterfaceStyle == .dark ? 0.10 : 0.05)
+        } : .clear
     }
 
     deinit {

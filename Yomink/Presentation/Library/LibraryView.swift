@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct LibraryView: View {
     @EnvironmentObject private var environment: AppEnvironment
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var viewModel = LibraryViewModel()
     @State private var activeDrawer: LibraryDrawerSide?
     @State private var activeReaderBook: Book?
@@ -207,8 +208,14 @@ struct LibraryView: View {
             LibraryPageStyle.background
                 .ignoresSafeArea()
 
-            contentView
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            VStack(spacing: 0) {
+                contentView
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+                if viewModel.isSelecting && !isFavoritesScope {
+                    selectionActionBar
+                }
+            }
 
             if viewModel.isImporting {
                 importingOverlay
@@ -323,11 +330,6 @@ struct LibraryView: View {
         }
         .onChange(of: viewModel.allBooks) { _ in
             normalizeFavoriteScopeIfNeeded()
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if viewModel.isSelecting && !isFavoritesScope {
-                selectionActionBar
-            }
         }
     }
 
@@ -744,6 +746,7 @@ struct LibraryView: View {
             selectedIDs: viewModel.selectedBookIDs,
             isBusy: viewModel.isBusy,
             allowsSelection: !isFavoritesScope,
+            isFavorites: isFavoritesScope,
             rowContent: { book in
                 let row = BookRowView(
                     book: book,
@@ -760,7 +763,13 @@ struct LibraryView: View {
             onOpen: handleBookTap,
             onToggleSelection: { viewModel.toggleSelection(for: $0) },
             onBeginSelection: { viewModel.beginSelection(with: $0) },
-            onDelete: { requestDeleteBooks([$0]) },
+            onDelete: { bookID in
+                if isFavoritesScope, let book = viewModel.books.first(where: { $0.id == bookID }) {
+                    cancelFavorite(book)
+                } else {
+                    requestDeleteBooks([bookID])
+                }
+            },
             onPin: { book in
                 if let repository = currentRepository { viewModel.toggleBookPin(book, repository: repository) }
             }
@@ -814,6 +823,7 @@ struct LibraryView: View {
                     }
                 }
             }
+            .animation(reduceMotion ? nil : BookShelfInteraction.reorderAnimation, value: viewModel.books)
             .padding(.horizontal, 20)
             .padding(.vertical, 24)
         }
@@ -885,13 +895,12 @@ struct LibraryView: View {
         .buttonStyle(.plain)
         .tint(.accentColor)
         .frame(maxWidth: .infinity)
-        .background(Color(.systemBackground))
+        .background(Color(.systemBackground).ignoresSafeArea(.container, edges: .bottom))
         .overlay(alignment: .top) {
             Rectangle()
                 .fill(Color(.separator))
                 .frame(height: 0.5)
         }
-        .ignoresSafeArea(.container, edges: .bottom)
     }
 
     private var isEmptyGroup: Bool {

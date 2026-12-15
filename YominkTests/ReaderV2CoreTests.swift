@@ -64,7 +64,7 @@ final class ReaderV2CoreTests: XCTestCase {
         let controller = BookShelfListController()
         func content(selecting: Bool, selected: Set<UUID>) -> BookShelfList {
             BookShelfList(books: [book], isSelecting: selecting, selectedIDs: selected,
-                isBusy: false, allowsSelection: true,
+                isBusy: false, allowsSelection: true, isFavorites: false,
                 rowContent: { AnyView(BookRowView(book: $0, isSelecting: selecting,
                     isSelected: selected.contains($0.id)).fixedSize(horizontal: false, vertical: true)) },
                 onOpen: { _ in }, onToggleSelection: { _ in }, onBeginSelection: { _ in },
@@ -80,6 +80,8 @@ final class ReaderV2CoreTests: XCTestCase {
         let path = IndexPath(row: 0, section: 0)
         XCTAssertEqual(table.contentInsetAdjustmentBehavior, .never)
         XCTAssertTrue(table.allowsMultipleSelectionDuringEditing)
+        XCTAssertTrue(table.gestureRecognizers?.compactMap { $0 as? UILongPressGestureRecognizer }
+            .contains { $0.minimumPressDuration == BookShelfInteraction.selectionPressDuration } == true)
         let actions = try XCTUnwrap(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: path))
         XCTAssertFalse(actions.performsFirstActionWithFullSwipe)
         XCTAssertTrue(actions.actions.allSatisfy { $0.style == .normal })
@@ -87,11 +89,105 @@ final class ReaderV2CoreTests: XCTestCase {
         controller.render(content(selecting: true, selected: [book.id]))
         XCTAssertTrue(table.isEditing)
         XCTAssertEqual(table.indexPathsForSelectedRows, [path])
+        controller.view.layoutIfNeeded()
+        let selectedCell = try XCTUnwrap(table.cellForRow(at: path))
+        let background = try XCTUnwrap(selectedCell.selectedBackgroundView)
+        XCTAssertGreaterThan(try XCTUnwrap(background.backgroundColor).resolvedColor(with: selectedCell.traitCollection).cgColor.alpha, 0)
+        XCTAssertEqual(background.frame.minX, 0, accuracy: 1)
+        XCTAssertEqual(background.frame.width, selectedCell.bounds.width, accuracy: 1)
         XCTAssertNil(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: path))
         controller.render(content(selecting: false, selected: []))
         XCTAssertTrue(controller.tableView === table)
         XCTAssertFalse(table.isEditing)
         XCTAssertNil(table.indexPathsForSelectedRows)
+    }
+
+    @MainActor
+    func testFavoriteShelfSwipeWaitsForCloseAndCapturesBookAcrossReorder() async throws {
+        var first = makeBookFixture().book
+        var second = Book(id: UUID(), title: "另一本收藏", author: nil, intro: nil,
+            fileName: "second.txt", fileSize: 0, encoding: "utf-8", wordCount: 0,
+            importedAt: Date(), lastReadAt: nil, groupID: nil, progressPercentage: 0,
+            contentHash: nil, sourcePath: "second.txt")
+        first.favoriteAt = Date()
+        second.favoriteAt = Date()
+        let controller = BookShelfListController()
+        var removed: [UUID] = []
+        var pinned: [UUID] = []
+        func render(_ books: [Book], favorites: Bool = true) {
+            controller.render(BookShelfList(books: books, isSelecting: false, selectedIDs: [],
+                isBusy: false, allowsSelection: !favorites, isFavorites: favorites,
+                rowContent: { AnyView(Text($0.title)) }, onOpen: { _ in },
+                onToggleSelection: { _ in }, onBeginSelection: { _ in },
+                onDelete: { removed.append($0) }, onPin: { pinned.append($0.id) }))
+        }
+        render([first, second])
+        let table = try XCTUnwrap(controller.tableView)
+        let path = IndexPath(row: 0, section: 0)
+        let config = try XCTUnwrap(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: path))
+        XCTAssertFalse(config.performsFirstActionWithFullSwipe)
+        XCTAssertEqual(config.actions.map(\.title), [NSLocalizedString("library.favorite.cancel", comment: ""), NSLocalizedString("library.pin", comment: "")])
+        XCTAssertTrue(config.actions.allSatisfy { $0.style == .normal })
+        let pin = config.actions[1]
+        controller.tableView(table, willBeginEditingRowAt: path)
+        pin.handler(pin, UIView()) { XCTAssertTrue($0) }
+        XCTAssertTrue(pinned.isEmpty, "按钮尚未收回时不得启动置顶重排")
+        render([second, first])
+        controller.tableView(table, didEndEditingRowAt: path)
+        try await waitForImportUI { pinned.count == 1 }
+        XCTAssertEqual(pinned, [first.id], "重排后也必须操作原先捕获的书籍")
+        let cancel = config.actions[0]
+        controller.tableView(table, willBeginEditingRowAt: path)
+        cancel.handler(cancel, UIView()) { XCTAssertTrue($0) }
+        XCTAssertTrue(removed.isEmpty)
+        controller.tableView(table, didEndEditingRowAt: path)
+        try await waitForImportUI { removed.count == 1 }
+        XCTAssertEqual(removed, [first.id])
+    }
+
+    @MainActor
+    func testShelfSelectionBarResizesViewportAndLastRowCanScrollAboveIt() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        for index in 0..<16 {
+            _ = try await repository.insertImportedBook(ImportedBookDraft(
+                id: UUID(), title: "书架布局测试 \(index)", author: nil, intro: nil,
+                fileName: "\(index).txt", fileSize: 10, encoding: "utf-8", wordCount: 10,
+                contentHash: UUID().uuidString, chapters: [], importedAt: Date(timeIntervalSince1970: Double(index)),
+                importSourceDisplayPath: nil, sourcePath: fixture.book.sourcePath))
+        }
+        let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository, importService: service)
+        let environment = AppEnvironment(bootstrapState: .ready(services), makeServices: { services })
+        let root = UIHostingController(rootView: LibraryView().environmentObject(environment))
+        let window = makeTestWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        func descendants(_ controller: UIViewController) -> [UIViewController] {
+            [controller] + controller.children.flatMap { descendants($0) }
+        }
+        try await waitForImportUI {
+            descendants(root).compactMap { $0 as? BookShelfListController }.first?.tableView.numberOfRows(inSection: 0) == 16
+        }
+        let shelf = try XCTUnwrap(descendants(root).compactMap { $0 as? BookShelfListController }.first)
+        root.view.layoutIfNeeded()
+        let table = try XCTUnwrap(shelf.tableView)
+        let originalHeight = table.bounds.height
+        let press = ReaderSelectionLongPressTestGesture()
+        press.testPoint = CGPoint(x: 30, y: table.rectForRow(at: IndexPath(row: 0, section: 0)).midY)
+        shelf.perform(NSSelectorFromString("beginSelection:"), with: press)
+        try await waitForImportUI { table.isEditing && table.bounds.height < originalHeight - 40 }
+        root.view.layoutIfNeeded()
+        XCTAssertGreaterThanOrEqual(originalHeight - table.bounds.height, 54)
+        let last = IndexPath(row: 15, section: 0)
+        table.scrollToRow(at: last, at: .bottom, animated: false)
+        table.layoutIfNeeded()
+        let visibleBottom = table.contentOffset.y + table.bounds.height
+        XCTAssertLessThanOrEqual(table.rectForRow(at: last).maxY, visibleBottom + 1)
+        let viewport = table.convert(table.bounds, to: window)
+        let safeBottom = root.view.convert(root.view.safeAreaLayoutGuide.layoutFrame, to: window).maxY
+        XCTAssertLessThanOrEqual(viewport.maxY + 54, safeBottom + 1)
     }
 
     @MainActor
