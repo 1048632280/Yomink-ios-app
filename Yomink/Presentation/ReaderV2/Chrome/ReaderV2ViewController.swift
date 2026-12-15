@@ -412,10 +412,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             settingsPanelView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             settingsPanelView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             settingsPanelView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            settingsPanelView.topAnchor.constraint(
-                equalTo: view.safeAreaLayoutGuide.bottomAnchor,
-                constant: -315
-            )
+            settingsPanelView.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor)
         ])
         settingsPanelView.setSettings(readerSettings)
         settingsPanelView.applyMenuStyle()

@@ -6641,6 +6641,57 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testSettingsPanelFitsDefaultPageAndScrollsOnlyWhenContentExceedsAvailableHeight() throws {
+        let host = UIViewController()
+        let panel = ReaderV2SettingsPanelView()
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        host.view.addSubview(panel)
+        NSLayoutConstraint.activate([
+            panel.leadingAnchor.constraint(equalTo: host.view.leadingAnchor),
+            panel.trailingAnchor.constraint(equalTo: host.view.trailingAnchor),
+            panel.bottomAnchor.constraint(equalTo: host.view.bottomAnchor),
+            panel.topAnchor.constraint(greaterThanOrEqualTo: host.view.safeAreaLayoutGuide.topAnchor)
+        ])
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        panel.setPanelVisible(true, animated: false)
+        func layout() {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            panel.setNeedsLayout()
+            panel.layoutIfNeeded()
+        }
+        layout()
+        let scroll = try XCTUnwrap(panel.subviews.compactMap { $0 as? UIScrollView }.first)
+        let defaultHeight = panel.bounds.height
+        XCTAssertEqual(defaultHeight, panel.intrinsicContentSize.height, accuracy: 1)
+        XCTAssertLessThanOrEqual(scroll.contentSize.height + scroll.adjustedContentInset.bottom, scroll.bounds.height + 1)
+        XCTAssertFalse(scroll.isScrollEnabled, "默认页完整显示时不应还能上下滑动")
+
+        panel.quickControl.selectedSegmentIndex = 2
+        panel.quickControl.sendActions(for: .valueChanged)
+        layout()
+        XCTAssertEqual(panel.bounds.height, defaultHeight, accuracy: 1)
+        XCTAssertTrue(scroll.isScrollEnabled, "更多设置超出面板时保留系统滚动")
+        scroll.setContentOffset(CGPoint(x: 0, y: 80), animated: false)
+        panel.quickControl.selectedSegmentIndex = 0
+        panel.quickControl.sendActions(for: .valueChanged)
+        layout()
+        XCTAssertFalse(scroll.isScrollEnabled)
+        XCTAssertEqual(scroll.contentOffset.y, -scroll.adjustedContentInset.top, accuracy: 1)
+
+        // 模拟横屏等可用高度不足的情况：面板不能超出安全区，默认页此时也应能滚动。
+        window.frame.size.height = 240
+        host.view.frame = window.bounds
+        layout()
+        XCTAssertGreaterThanOrEqual(panel.frame.minY, host.view.safeAreaInsets.top - 1)
+        XCTAssertLessThan(panel.bounds.height, defaultHeight)
+        XCTAssertTrue(scroll.isScrollEnabled)
+    }
+
+    @MainActor
     func testReaderPanelsRapidReopenSurvivesLayoutAndOldCompletion() async throws {
         let controller = UIViewController()
         let settings = ReaderV2SettingsPanelView(frame: CGRect(x: 0, y: 250, width: 390, height: 594))
@@ -6671,7 +6722,7 @@ final class ReaderV2CoreTests: XCTestCase {
             XCTAssertEqual(panel.transform, .identity)
         }
         let scroll = try XCTUnwrap(settings.subviews.compactMap { $0 as? UIScrollView }.first)
-        XCTAssertEqual(scroll.contentInset.bottom, settings.safeAreaInsets.bottom + 16, accuracy: 0.1)
+        XCTAssertEqual(scroll.contentInset.bottom, controller.view.safeAreaInsets.bottom + 16, accuracy: 0.1)
         XCTAssertEqual(scroll.verticalScrollIndicatorInsets.bottom, scroll.contentInset.bottom, accuracy: 0.1)
         XCTAssertTrue(scroll.touchesShouldCancel(in: settings.fontIncreaseButton))
         XCTAssertTrue(scroll.panGestureRecognizer.isEnabled)

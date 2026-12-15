@@ -34,6 +34,7 @@ final class ReaderV2SettingsPanelView: UIView {
 
     private let scrollView = ReaderSettingsScrollView()
     private let stackView = UIStackView()
+    private var defaultPageSections: [UIStackView] = []
     private weak var pageModeSection: UIView?
     private weak var layoutSection: UIView?
     private weak var moreSection: UIView?
@@ -111,19 +112,61 @@ final class ReaderV2SettingsPanelView: UIView {
         }
     }
 
+    private var bottomContentInset: CGFloat {
+        // 从承载页读取，避免面板滑出屏幕时自身安全区变化影响下一次入场高度。
+        (superview?.safeAreaInsets.bottom ?? safeAreaInsets.bottom) + 16
+    }
+
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        invalidateIntrinsicContentSize()
+        setNeedsLayout()
+    }
+
+    override var intrinsicContentSize: CGSize {
+        // 分别测量默认页的真实控件，不受当前隐藏的快捷分区影响，也不临时切换界面。
+        let sectionsHeight = defaultPageSections.reduce(CGFloat.zero) { total, section in
+            let controlsHeight = section.arrangedSubviews.reduce(CGFloat.zero) {
+                $0 + $1.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).height
+            }
+            return total + controlsHeight + section.spacing * CGFloat(max(0, section.arrangedSubviews.count - 1))
+        }
+        let spacing = stackView.spacing * CGFloat(max(0, defaultPageSections.count - 1))
+        let height = Layout.settingsPanelTopInset + sectionsHeight + spacing + bottomContentInset
+        return CGSize(width: UIView.noIntrinsicMetric, height: ceil(height))
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
+            invalidateIntrinsicContentSize()
+            setNeedsLayout()
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         updateBottomInset()
+        scrollView.layoutIfNeeded()
+        let minimumY = -scrollView.adjustedContentInset.top
+        let maximumY = max(minimumY, scrollView.contentSize.height + scrollView.adjustedContentInset.bottom - scrollView.bounds.height)
+        scrollView.isScrollEnabled = maximumY - minimumY > 1 / max(traitCollection.displayScale, 1)
+        let offsetY = min(max(scrollView.contentOffset.y, minimumY), maximumY)
+        if scrollView.contentOffset.y != offsetY {
+            scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: offsetY), animated: false)
+        }
         if !isAnimatingPanel { applyPanelPosition() }
     }
 
     override func safeAreaInsetsDidChange() {
         super.safeAreaInsetsDidChange()
         updateBottomInset()
+        invalidateIntrinsicContentSize()
+        setNeedsLayout()
     }
 
     private func updateBottomInset() {
-        let bottom = safeAreaInsets.bottom + 16
+        let bottom = bottomContentInset
         if scrollView.contentInset.bottom != bottom {
             scrollView.contentInset.bottom = bottom
             scrollView.verticalScrollIndicatorInsets.bottom = bottom
@@ -153,24 +196,19 @@ final class ReaderV2SettingsPanelView: UIView {
         configureFontButtons()
         [pageModeControl, themeControl, quickControl, layoutControl].forEach(styleSettingsControl)
 
-        stackView.addArrangedSubview(settingsSection(
-            title: NSLocalizedString("reader.settings.fontSize", comment: ""),
-            control: fontSizeControl()
-        ))
-        stackView.addArrangedSubview(settingsSection(
-            title: NSLocalizedString("reader.settings.theme", comment: ""),
-            control: themeControl
-        ))
-        stackView.addArrangedSubview(settingsSection(
-            title: NSLocalizedString("reader.settings.quick", comment: ""),
-            control: quickControl
-        ))
+        defaultPageSections = [
+            settingsSection(title: NSLocalizedString("reader.settings.fontSize", comment: ""), control: fontSizeControl()),
+            settingsSection(title: NSLocalizedString("reader.settings.theme", comment: ""), control: themeControl),
+            settingsSection(title: NSLocalizedString("reader.settings.quick", comment: ""), control: quickControl)
+        ]
+        defaultPageSections.forEach { stackView.addArrangedSubview($0) }
 
         let pageModeSection = settingsSection(
             title: NSLocalizedString("reader.settings.pageTurn", comment: ""),
             control: pageModeControl
         )
         self.pageModeSection = pageModeSection
+        defaultPageSections.append(pageModeSection)
         stackView.addArrangedSubview(pageModeSection)
 
         let layoutSection = settingsSection(
@@ -260,7 +298,7 @@ final class ReaderV2SettingsPanelView: UIView {
         return stack
     }
 
-    private func settingsSection(title: String, control: UIView) -> UIView {
+    private func settingsSection(title: String, control: UIView) -> UIStackView {
         let label = sectionTitleLabel(title)
         let stack = UIStackView(arrangedSubviews: [label, control])
         stack.axis = .vertical
@@ -558,6 +596,7 @@ final class ReaderV2SettingsPanelView: UIView {
         pageModeSection?.isHidden = quickMode != .page
         layoutSection?.isHidden = quickMode != .layout
         moreSection?.isHidden = quickMode != .more
+        setNeedsLayout()
     }
 
     private func updateLayoutValueLabels() {
@@ -927,7 +966,6 @@ extension ReaderV2SettingsPanelView {
     }
 
     enum Layout {
-        static let settingsPanelContentHeight: CGFloat = 315
         static let settingsPanelHorizontalInset: CGFloat = 20
         static let settingsPanelTopInset: CGFloat = 22
         static let settingsControlHeight: CGFloat = 34
