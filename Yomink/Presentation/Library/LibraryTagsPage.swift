@@ -14,6 +14,8 @@ struct LibraryTagsPage: View {
     @State private var activeAlert: TagAlert?
     @State private var hasLoadedData = false
     @State private var isLoading = false
+    @State private var needsTagReload = false
+    @State private var tagReloadTask: Task<Void, Never>?
     @State private var loadError: String?
     @State private var isSaving = false
 
@@ -65,12 +67,12 @@ struct LibraryTagsPage: View {
                         ForEach(tagUsages) { usage in
                             tagRow(usage)
                                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                    Button { activeAlert = .delete(usage) } label: {
+                                    Button { if !isSaving { activeAlert = .delete(usage) } } label: {
                                         Label("tags.delete.action", systemImage: "trash")
-                                    }.tint(.red)
+                                    }.tint(.red).disabled(isSaving)
                                     Button { beginRenaming(usage.tag) } label: {
                                         Label("tags.rename", systemImage: "pencil")
-                                    }.tint(.orange)
+                                    }.tint(.orange).disabled(isSaving)
                                 }
                                 .libraryGroupedRow()
                         }
@@ -90,7 +92,7 @@ struct LibraryTagsPage: View {
         .navigationTitle("tags.page.title")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button { nameDraft = ""; nameEditor = .new } label: {
+                Button { beginCreatingTag() } label: {
                     Label("tags.new", systemImage: "plus")
                 }.labelStyle(.iconOnly).disabled(isSaving)
             }
@@ -133,7 +135,7 @@ struct LibraryTagsPage: View {
         VStack(spacing: 12) {
             Image(systemName: "tag").font(.system(size: 36)).foregroundColor(.secondary)
             Text("tags.empty.message").font(.subheadline).foregroundColor(.secondary)
-            Button("tags.new") { nameDraft = ""; nameEditor = .new }.buttonStyle(.borderedProminent)
+            Button("tags.new") { beginCreatingTag() }.buttonStyle(.borderedProminent).disabled(isSaving)
         }.frame(maxWidth: .infinity, minHeight: 180)
     }
 
@@ -150,18 +152,33 @@ struct LibraryTagsPage: View {
     }
 
     @MainActor private func reloadTags() async {
-        guard !isLoading else { return }
+        needsTagReload = true
+        if let task = tagReloadTask { await task.value; return }
         isLoading = true
-        defer { isLoading = false }
-        do {
-            tagUsages = try await repository.fetchTagsWithUsage()
-            hasLoadedData = true
-            loadError = nil
-        } catch is CancellationError {
-        } catch {
-            loadError = error.localizedDescription
-            if hasLoadedData { activeAlert = .error(error.localizedDescription) }
+        let task = Task { @MainActor in
+            defer { isLoading = false; tagReloadTask = nil }
+            repeat {
+                needsTagReload = false
+                do {
+                    tagUsages = try await repository.fetchTagsWithUsage()
+                    hasLoadedData = true
+                    loadError = nil
+                } catch is CancellationError {
+                } catch {
+                    loadError = error.localizedDescription
+                    if hasLoadedData { activeAlert = .error(error.localizedDescription) }
+                }
+            } while needsTagReload
         }
+        tagReloadTask = task
+        // 写操作也等待合并后的最后一次刷新，不能在旧快照仍显示时解除保存保护。
+        await task.value
+    }
+
+    private func beginCreatingTag() {
+        guard !isSaving else { return }
+        nameDraft = ""
+        nameEditor = .new
     }
 
     private func beginRenaming(_ tag: BookTag) {
@@ -193,7 +210,10 @@ struct LibraryTagsPage: View {
     }
 
     private func deleteTag(_ usage: BookTagUsage) {
+        guard !isSaving else { return }
+        isSaving = true
         Task {
+            defer { isSaving = false }
             do {
                 try await repository.deleteTag(id: usage.id)
                 if selectedUsage?.id == usage.id { selectedUsage = nil }

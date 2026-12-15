@@ -25,6 +25,7 @@ struct LibraryView: View {
     @State private var pendingReaderBook: Book?
     @State private var pendingReaderOpenID = UUID()
     @State private var readerNavigationGuardUntil: Date?
+    @State private var readerNavigationSessionID = UUID()
     @State private var navigationBarHeight: CGFloat = 44
     @State private var measuredDrawerWidth: CGFloat = 0
 
@@ -88,8 +89,10 @@ struct LibraryView: View {
                 return
             }
             // 如正停留在其他页面，先由现有路由退出，再从书架推入同一套导入表单。
-            let needsReturn = activeRoute != nil || activeReaderBook != nil || isDrawerOpen
+            let needsReturn = activeRoute != nil || activeReaderBook != nil || pendingReaderBook != nil || isDrawerOpen
                 || activeSheet != nil || isImportPickerPresented || isBatchImportPickerPresented
+            pendingReaderOpenID = UUID()
+            pendingReaderBook = nil
             exportGeneration = UUID()
             activeSheet = nil
             pendingExport = nil
@@ -317,6 +320,7 @@ struct LibraryView: View {
                       let file = try? services.fileStore.url(forRelativePath: book.sourcePath),
                       (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
                 else { return }
+                readerNavigationSessionID = UUID()
                 activeReaderBook = book
             }
         }
@@ -639,12 +643,17 @@ struct LibraryView: View {
                 isActive: readerNavigationBinding
             ) {
                 if let book = activeReaderBook {
+                    let sessionID = readerNavigationSessionID
                     ReaderV2HostView(
                         book: book,
                         fileStore: services.fileStore,
                         repository: services.libraryRepository,
-                        onClose: closeReaderToShelf,
+                        onClose: {
+                            guard readerNavigationSessionID == sessionID, activeReaderBook?.id == book.id else { return }
+                            closeReaderToShelf()
+                        },
                         onStatusBarHiddenChange: { isHidden in
+                            guard readerNavigationSessionID == sessionID, activeReaderBook?.id == book.id else { return }
                             isReaderStatusBarHidden = isHidden
                         }
                     )
@@ -1084,6 +1093,7 @@ struct LibraryView: View {
         if viewModel.isSelecting && !isFavoritesScope {
             viewModel.toggleSelection(for: book.id)
         } else {
+            readerNavigationSessionID = UUID()
             activeReaderBook = book
         }
     }
@@ -1255,6 +1265,7 @@ struct LibraryView: View {
 
     private func openBookAfterRouteDismissal(_ book: Book, onOpened: (() -> Void)? = nil) {
         environment.cancelStartupReading()
+        guard environment.localTextImport == nil, !isLocalTextImportActive else { onOpened?(); return }
         pendingReaderBook = book
         let openID = UUID()
         pendingReaderOpenID = openID
@@ -1264,12 +1275,14 @@ struct LibraryView: View {
             defer { onOpened?() }
             guard pendingReaderOpenID == openID,
                   let bookToOpen = pendingReaderBook,
-                  bookToOpen.id == book.id
+                  bookToOpen.id == book.id,
+                  environment.localTextImport == nil, !isLocalTextImportActive
             else {
                 return
             }
 
             readerNavigationGuardUntil = Date().addingTimeInterval(Self.readerNavigationGuardDuration)
+            readerNavigationSessionID = UUID()
             activeReaderBook = bookToOpen
             self.pendingReaderBook = nil
 

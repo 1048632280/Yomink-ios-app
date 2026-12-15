@@ -28,6 +28,8 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     private let fileStore: AppFileStore
     private let repository: any LibraryRepository
     private let onClose: () -> Void
+    private weak var lastReaderNavigation: UINavigationController?
+    private weak var lastReaderStackController: UIViewController?
     private let onStatusBarHiddenChange: (Bool) -> Void
 
     private let menuView = ReaderV2MenuView()
@@ -200,6 +202,8 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             systemAppearanceController.deferStatusBarUpdates()
         }
         isViewVisible = true
+        lastReaderNavigation = navigationController
+        lastReaderStackController = navigationStackControllerForReader()
         HostingControllerHomeIndicatorBridge.install(in: self)
         refreshHomeIndicatorDeferralPreferences()
         if !isReturningFromAuxiliaryPage { restoreReaderInteractivePopGesture() }
@@ -215,6 +219,8 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        lastReaderNavigation = navigationController
+        lastReaderStackController = navigationStackControllerForReader()
         DispatchQueue.main.async { [weak self] in self?.presentSettingsSaveErrorIfNeeded() }
         // 返回真正完成后再收回底层菜单；取消侧滑不会进入这里，菜单保持原来的展开状态。
         if closesMenuAfterAuxiliaryReturn {
@@ -251,6 +257,24 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         restoreSystemInteractivePopGesture()
+        // pop 进入离场回调时，外层 HostingController 可能已从数组移除，使用入场时记录的节点核对。
+        if let navigation = navigationController ?? lastReaderNavigation,
+           let stackController = navigationStackControllerForReader() ?? lastReaderStackController {
+            let close = onClose
+            let reconcile = { [weak navigation] in
+                guard let navigation,
+                      !navigation.viewControllers.contains(where: { $0 === stackController }) else { return }
+                close()
+            }
+            if let coordinator = transitionCoordinator {
+                let registered = coordinator.animate(alongsideTransition: nil) { context in
+                    if !context.isCancelled { reconcile() }
+                }
+                if !registered { DispatchQueue.main.async(execute: reconcile) }
+            } else {
+                DispatchQueue.main.async(execute: reconcile)
+            }
+        }
         // 仅阅读页自身返回书架被取消时收起菜单，辅助页的交互式返回保持原处理。
         if let coordinator = transitionCoordinator, coordinator.isInteractive,
            let source = coordinator.viewController(forKey: .from),

@@ -520,10 +520,14 @@ final class BookShelfListController: UITableViewController {
         delete.image = UIImage(systemName: model.isFavorites ? "star.slash" : "trash")
         delete.backgroundColor = .systemRed
         let pin = UIContextualAction(style: .normal, title: NSLocalizedString(book.pinnedAt == nil ? "library.pin" : "library.unpin", comment: "")) { [weak self] _, _, completion in
-            guard let self, let model = self.model, !model.isBusy, !model.isSelecting,
-                  let current = self.booksByID[id] else { completion(false); return }
-            completion(true)
-            model.onPin(current)
+            guard let self else { completion(false); return }
+            self.completeSwipe(completion) { [weak self] in
+                guard let self, let currentModel = self.model,
+                      currentModel.isFavorites == model.isFavorites,
+                      !currentModel.isBusy, !currentModel.isSelecting,
+                      let current = self.booksByID[id] else { return }
+                currentModel.onPin(current)
+            }
         }
         pin.image = UIImage(systemName: book.pinnedAt == nil ? "pin" : "pin.slash")
         pin.backgroundColor = .systemOrange

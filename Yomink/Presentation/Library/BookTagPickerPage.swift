@@ -4,8 +4,11 @@ import UIKit
 
 final class BookTagPickerNavigationActions: NSObject {
     var beginCreatingTag: (() -> Void)?
+    weak var createButton: UIBarButtonItem?
+    var isSaving = false { didSet { createButton?.isEnabled = !isSaving } }
 
     @objc func createTagButtonTapped() {
+        guard !isSaving else { return }
         beginCreatingTag?()
     }
 }
@@ -29,7 +32,10 @@ struct BookTagPickerPage: View {
     @State private var errorMessage: String?
     @State private var hasLoadedData = false
     @State private var loadError: String?
+    @State private var isSaving = false
     @State private var isLoading = false
+    @State private var needsTagReload = false
+    @State private var tagReloadTask: Task<Void, Never>?
 
     init(
         repository: any LibraryRepository,
@@ -57,7 +63,7 @@ struct BookTagPickerPage: View {
                         ToolbarItem(placement: .navigationBarTrailing) {
                             Button("common.new") {
                                 beginCreatingTag()
-                            }
+                            }.disabled(isSaving)
                         }
                     }
             } else {
@@ -73,6 +79,7 @@ struct BookTagPickerPage: View {
                 beginCreatingTag()
             }
         }
+        .onChange(of: isSaving) { navigationActions?.isSaving = $0 }
         .onDisappear {
             navigationActions?.beginCreatingTag = nil
             onSelectionFinished(selectedTagIDs)
@@ -149,21 +156,31 @@ struct BookTagPickerPage: View {
 
     @MainActor
     private func reloadTags() async {
-        guard !isLoading else { return }
+        needsTagReload = true
+        if let task = tagReloadTask { await task.value; return }
         isLoading = true
-        defer { isLoading = false }
-        do {
-            tagUsages = try await repository.fetchTagsWithUsage()
-            hasLoadedData = true
-            loadError = nil
-        } catch is CancellationError {
-        } catch {
-            loadError = error.localizedDescription
-            if hasLoadedData { errorMessage = error.localizedDescription }
+        let task = Task { @MainActor in
+            defer { isLoading = false; tagReloadTask = nil }
+            repeat {
+                needsTagReload = false
+                do {
+                    tagUsages = try await repository.fetchTagsWithUsage()
+                    hasLoadedData = true
+                    loadError = nil
+                } catch is CancellationError {
+                } catch {
+                    loadError = error.localizedDescription
+                    if hasLoadedData { errorMessage = error.localizedDescription }
+                }
+            } while needsTagReload
         }
+        tagReloadTask = task
+        // 写操作也等待合并后的最后一次刷新，不能在旧快照仍显示时解除保存保护。
+        await task.value
     }
 
     private func beginCreatingTag() {
+        guard !isSaving else { return }
         tagNameDraft = ""
         tagNameEditorPresented = true
     }
@@ -174,13 +191,15 @@ struct BookTagPickerPage: View {
     }
 
     private func createTag() {
+        guard !isSaving else { return }
         let name = tagNameDraft
-
+        isSaving = true
+        navigationActions?.isSaving = true
         Task {
+            defer { isSaving = false; navigationActions?.isSaving = false }
             do {
                 let tag = try await repository.createTag(name: name)
                 selectedTagIDs.insert(tag.id)
-                cancelCreatingTag()
                 await reloadTags()
                 onCatalogChanged()
             } catch {

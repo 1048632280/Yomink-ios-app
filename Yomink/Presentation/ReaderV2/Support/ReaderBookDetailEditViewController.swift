@@ -474,6 +474,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
             target: navigationActions,
             action: #selector(BookTagPickerNavigationActions.createTagButtonTapped)
         )
+        navigationActions.createButton = hostingController.navigationItem.rightBarButtonItem
         navigationController?.pushViewController(hostingController, animated: true)
     }
 

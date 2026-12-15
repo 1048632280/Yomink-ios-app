@@ -150,18 +150,27 @@ struct LibrarySelectionSheet<Content: View>: UIViewControllerRepresentable {
         if controller.viewIfLoaded?.window != nil { context.coordinator.update(from: controller) }
     }
     static func dismantleUIViewController(_ controller: LibraryTextPrompt.Controller, coordinator: Coordinator) {
-        controller.presentedViewController?.dismiss(animated: false)
+        coordinator.stop(from: controller)
     }
     final class Coordinator: NSObject, UIAdaptivePresentationControllerDelegate {
         var parent: LibrarySelectionSheet
         private weak var hosting: UIHostingController<Content>?
+        private var isPresenting = false
+        private var isDismissing = false
+        private var isActive = true
         init(parent: LibrarySelectionSheet) { self.parent = parent }
         func update(from controller: UIViewController) {
+            guard isActive, controller.viewIfLoaded?.window != nil else { return }
             if let hosting {
                 hosting.rootView = parent.content
-                if !parent.isPresented {
-                    hosting.dismiss(animated: true)
+                guard !parent.isPresented, !isPresenting, !isDismissing else { return }
+                isDismissing = true
+                hosting.dismiss(animated: true) { [weak self, weak controller] in
+                    guard let self, self.isActive, self.hosting === hosting else { return }
                     self.hosting = nil
+                    self.isDismissing = false
+                    // 动画期间可能收到重新打开的意图，完成后按最新绑定再协调。
+                    if let controller { self.update(from: controller) }
                 }
                 return
             }
@@ -176,11 +185,23 @@ struct LibrarySelectionSheet<Content: View>: UIViewControllerRepresentable {
             }
             hosting.presentationController?.delegate = self
             self.hosting = hosting
-            controller.present(hosting, animated: true)
+            isPresenting = true
+            controller.present(hosting, animated: true) { [weak self, weak controller] in
+                guard let self, self.isActive, self.hosting === hosting else { return }
+                self.isPresenting = false
+                if let controller { self.update(from: controller) }
+            }
         }
         func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+            guard isActive, !isDismissing, hosting === presentationController.presentedViewController else { return }
             hosting = nil
+            isPresenting = false
             parent.isPresented = false
+        }
+        func stop(from controller: UIViewController) {
+            isActive = false
+            hosting = nil
+            controller.presentedViewController?.dismiss(animated: false)
         }
     }
 }

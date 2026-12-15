@@ -12,6 +12,7 @@ final class ImportService {
         case cannotReadFile
         case cannotWriteUTF8Content
         case emptyContent
+        case downloadTimedOut
 
         var errorDescription: String? {
             switch self {
@@ -23,6 +24,8 @@ final class ImportService {
                 return NSLocalizedString("import.error.cannotWriteUTF8Content", comment: "")
             case .emptyContent:
                 return NSLocalizedString("import.error.emptyContent", comment: "")
+            case .downloadTimedOut:
+                return NSLocalizedString("import.error.downloadTimedOut", comment: "")
             }
         }
     }
@@ -149,19 +152,19 @@ final class ImportService {
 
         for (index, sourceURL) in sourceURLs.enumerated() {
             try Task.checkCancellation()
-            let needsDownload = await needsUbiquitousDownload(sourceURL)
-            if needsDownload, let progress = progress {
-                await progress(
-                    ImportBatchProgress(
-                        phase: .downloading,
-                        processedCount: index,
-                        totalCount: sourceURLs.count,
-                        currentFileName: Self.sourceFileName(from: sourceURL)
-                    )
-                )
-            }
-
             do {
+                let needsDownload = !(try await ubiquitousDownloadState(sourceURL)).isAvailable
+                if needsDownload, let progress = progress {
+                    await progress(
+                        ImportBatchProgress(
+                            phase: .downloading,
+                            processedCount: index,
+                            totalCount: sourceURLs.count,
+                            currentFileName: Self.sourceFileName(from: sourceURL)
+                        )
+                    )
+                }
+
                 if needsDownload { try await waitForUbiquitousDownload(sourceURL) }
                 try Task.checkCancellation()
                 if let progress = progress {
@@ -462,38 +465,66 @@ final class ImportService {
         }
     }
 
-    private func needsUbiquitousDownload(_ sourceURL: URL) async -> Bool {
-        (try? await Self.runInBackground(priority: .utility) {
-            let accessGranted = sourceURL.startAccessingSecurityScopedResource()
-            defer {
-                if accessGranted {
-                    sourceURL.stopAccessingSecurityScopedResource()
-                }
-            }
+    struct UbiquitousDownloadState: Sendable {
+        var isAvailable: Bool
+        var percentDownloaded: Double? = nil
+    }
 
+    private func ubiquitousDownloadState(_ sourceURL: URL) async throws -> UbiquitousDownloadState {
+        try await Self.runInBackground(priority: .utility) {
+            let accessGranted = sourceURL.startAccessingSecurityScopedResource()
+            defer { if accessGranted { sourceURL.stopAccessingSecurityScopedResource() } }
             var freshURL = sourceURL
             freshURL.removeAllCachedResourceValues()
-            let values = try freshURL.resourceValues(
-                forKeys: [
-                    .isUbiquitousItemKey,
-                    .ubiquitousItemDownloadingStatusKey
-                ]
-            )
-            guard values.isUbiquitousItem == true else {
-                return false
+            let values = try freshURL.resourceValues(forKeys: [
+                .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey, .ubiquitousItemDownloadingErrorKey
+            ])
+            if values.isUbiquitousItem != true || Self.isUbiquitousItemAvailable(values.ubiquitousItemDownloadingStatus) {
+                return UbiquitousDownloadState(isAvailable: true)
             }
+            if let error = values.allValues[.ubiquitousItemDownloadingErrorKey] as? Error { throw error }
+            return UbiquitousDownloadState(isAvailable: false)
+        }
+    }
 
-            return !Self.isUbiquitousItemAvailable(values.ubiquitousItemDownloadingStatus)
-        }) ?? false
+    // 无进展超过上限才结束；有真实下载进度时继续等待，取消仍立即向整批上传播。
+    static func waitForDownloadProgress(
+        timeout: TimeInterval = 30, pollInterval: TimeInterval = 0.25,
+        state: () async throws -> UbiquitousDownloadState
+    ) async throws {
+        var lastProgress = 0.0
+        var lastProgressAt = ProcessInfo.processInfo.systemUptime
+        while true {
+            try Task.checkCancellation()
+            let current = try await state()
+            try Task.checkCancellation()
+            if current.isAvailable { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            if let progress = current.percentDownloaded, progress.isFinite, progress > lastProgress {
+                lastProgress = progress
+                lastProgressAt = now
+            }
+            if now - lastProgressAt >= timeout { throw ImportError.downloadTimedOut }
+            try await Task.sleep(nanoseconds: UInt64(pollInterval * 1_000_000_000))
+        }
     }
 
     private func waitForUbiquitousDownload(_ sourceURL: URL) async throws {
+        let accessGranted = sourceURL.startAccessingSecurityScopedResource()
+        defer { if accessGranted { sourceURL.stopAccessingSecurityScopedResource() } }
         try await Self.runInBackground { try Self.requestUbiquitousDownloadIfNeeded(sourceURL) }
-        while await needsUbiquitousDownload(sourceURL) {
-            try Task.checkCancellation()
-            try await Task.sleep(nanoseconds: 250_000_000)
+        let monitor = await UbiquitousDownloadProgressMonitor(sourceURL: sourceURL)
+        do {
+            try await Self.waitForDownloadProgress {
+                var state = try await self.ubiquitousDownloadState(sourceURL)
+                if !state.isAvailable { state.percentDownloaded = await monitor.percentDownloaded() }
+                return state
+            }
+            await monitor.stop()
+        } catch {
+            await monitor.stop()
+            throw error
         }
-        try Task.checkCancellation()
     }
 
     private static func runInBackground<Value: Sendable>(
@@ -512,25 +543,21 @@ final class ImportService {
     }
 
     private static func requestUbiquitousDownloadIfNeeded(_ sourceURL: URL) throws {
-        let initialValues = try? sourceURL.resourceValues(
+        let initialValues = try sourceURL.resourceValues(
             forKeys: [
                 .isUbiquitousItemKey,
                 .ubiquitousItemDownloadingStatusKey
             ]
         )
-        guard initialValues?.isUbiquitousItem == true else {
+        guard initialValues.isUbiquitousItem == true else {
             return
         }
 
-        if isUbiquitousItemAvailable(initialValues?.ubiquitousItemDownloadingStatus) {
+        if isUbiquitousItemAvailable(initialValues.ubiquitousItemDownloadingStatus) {
             return
         }
 
-        do {
-            try FileManager.default.startDownloadingUbiquitousItem(at: sourceURL)
-        } catch {
-            throw ImportError.cannotReadFile
-        }
+        try FileManager.default.startDownloadingUbiquitousItem(at: sourceURL)
     }
 
     private static func isUbiquitousItemAvailable(
@@ -748,4 +775,30 @@ private actor ImportContentHashIndex {
             throw error
         }
     }
+}
+
+// 元数据查询在主运行循环工作，单个等待结束或取消后立即停止，不遗留后台下载任务。
+@MainActor
+private final class UbiquitousDownloadProgressMonitor {
+    private let query = NSMetadataQuery()
+    private let sourcePath: String
+
+    init(sourceURL: URL) {
+        sourcePath = sourceURL.resolvingSymlinksInPath().standardizedFileURL.path
+        query.searchScopes = [NSMetadataQueryUbiquitousDocumentsScope, NSMetadataQueryUbiquitousDataScope,
+            NSMetadataQueryAccessibleUbiquitousExternalDocumentsScope]
+        query.predicate = NSPredicate(format: "%K == %@", NSMetadataItemFSNameKey, sourceURL.lastPathComponent)
+        query.start()
+    }
+
+    func percentDownloaded() -> Double? {
+        for case let item as NSMetadataItem in query.results {
+            guard let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL,
+                  url.resolvingSymlinksInPath().standardizedFileURL.path == sourcePath else { continue }
+            return (item.value(forAttribute: NSMetadataUbiquitousItemPercentDownloadedKey) as? NSNumber)?.doubleValue
+        }
+        return nil
+    }
+
+    func stop() { query.stop() }
 }

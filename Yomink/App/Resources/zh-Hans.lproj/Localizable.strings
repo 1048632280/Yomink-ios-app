@@ -417,3 +417,5 @@
 "reader.touchAreas.position.bottomLeft" = "左下";
 "reader.touchAreas.position.bottom" = "下方";
 "reader.touchAreas.position.bottomRight" = "右下";
+
+"import.error.downloadTimedOut" = "iCloud 文件下载长时间没有进展，请检查网络后重试。";

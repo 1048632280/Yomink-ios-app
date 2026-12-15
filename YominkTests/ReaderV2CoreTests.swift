@@ -172,7 +172,7 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testFavoriteShelfPinStartsImmediatelyAndCapturesBookAcrossReorder() async throws {
+    func testFavoriteShelfPinWaitsForSwipeClosureAndCapturesBookAcrossReorder() async throws {
         var first = makeBookFixture().book
         var second = Book(id: UUID(), title: "另一本收藏", author: nil, intro: nil,
             fileName: "second.txt", fileSize: 0, encoding: "utf-8", wordCount: 0,
@@ -201,9 +201,10 @@ final class ReaderV2CoreTests: XCTestCase {
         controller.tableView(table, willBeginEditingRowAt: path)
         render([second, first])
         pin.handler(pin, UIView()) { XCTAssertTrue($0) }
-        XCTAssertEqual(pinned, [first.id], "置顶不等待按钮收回，且重排后仍操作原先捕获的书籍")
+        XCTAssertTrue(pinned.isEmpty, "侧滑按钮收起前不能重排")
         controller.tableView(table, didEndEditingRowAt: path)
-        XCTAssertEqual(pinned, [first.id])
+        try await waitForImportUI { pinned.count == 1 }
+        XCTAssertEqual(pinned, [first.id], "重排后仍操作捕获的书籍")
         first.pinnedAt = Date()
         render([first, second])
         let unpinConfig = try XCTUnwrap(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: path))
@@ -211,8 +212,10 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(unpin.title, NSLocalizedString("library.unpin", comment: ""))
         controller.tableView(table, willBeginEditingRowAt: path)
         unpin.handler(unpin, UIView()) { XCTAssertTrue($0) }
-        XCTAssertEqual(pinned, [first.id, first.id], "取消置顶也不等待收回过渡")
+        XCTAssertEqual(pinned, [first.id], "取消置顶也应等待按钮收起")
         controller.tableView(table, didEndEditingRowAt: path)
+        try await waitForImportUI { pinned.count == 2 }
+        XCTAssertEqual(pinned, [first.id, first.id])
         let cancel = config.actions[0]
         controller.tableView(table, willBeginEditingRowAt: path)
         cancel.handler(cancel, UIView()) { XCTAssertTrue($0) }
@@ -3063,6 +3066,236 @@ final class ReaderV2CoreTests: XCTestCase {
         await fulfillment(of: [completed], timeout: 2)
         XCTAssertEqual(events, ["保存:新标签", "清理"])
         XCTAssertEqual(draft, "")
+    }
+
+    @MainActor
+    func testTagCreationDuringOldSnapshotLoadQueuesRefreshAndBlocksDuplicateCreation() async throws {
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let snapshotGate = ModuleReviewGate()
+        let createGate = ModuleReviewGate()
+        addTeardownBlock { await snapshotGate.release(); await createGate.release() }
+        let repository = ModuleReviewRepository(base: base, tagCatalogSnapshotGate: snapshotGate, tagCreateGate: createGate)
+        let actions = BookTagPickerNavigationActions()
+        var selected = Set<UUID>()
+        var changed = 0
+        let host = UIHostingController(rootView: BookTagPickerPage(repository: repository,
+            selectedTagIDs: Binding(get: { selected }, set: { selected = $0 }),
+            onCatalogChanged: { changed += 1 }, navigationChrome: .system, navigationActions: actions))
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { host.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
+        try await waitForReviewGate(snapshotGate)
+        try await waitForImportUI { actions.beginCreatingTag != nil }
+        actions.createTagButtonTapped()
+        func presentedAlert(_ controller: UIViewController) -> UIAlertController? {
+            if let alert = controller.presentedViewController as? UIAlertController { return alert }
+            for child in controller.children { if let alert = presentedAlert(child) { return alert } }
+            return nil
+        }
+        try await waitForImportUI { presentedAlert(host) != nil }
+        let alert = try XCTUnwrap(presentedAlert(host))
+        let field = try XCTUnwrap(alert.textFields?.first)
+        field.text = "并发创建标签"
+        field.sendActions(for: .editingChanged)
+        let prompt = try XCTUnwrap(field.allTargets.compactMap { $0.base as? LibraryTextPrompt.Coordinator }.first)
+        prompt.confirm()
+        try await waitForReviewGate(createGate)
+        XCTAssertTrue(actions.isSaving)
+        actions.createTagButtonTapped()
+        let attempts = await createGate.entries
+        XCTAssertEqual(attempts, 1)
+        await createGate.release()
+        try await waitForImportUI { !selected.isEmpty }
+        XCTAssertEqual(changed, 0, "旧读取尚未返回时不能提前报告目录已刷新")
+        XCTAssertTrue(actions.isSaving)
+        await snapshotGate.release()
+        try await waitForImportUI { changed == 1 && !actions.isSaving }
+        let reads = await snapshotGate.entries
+        XCTAssertEqual(reads, 2, "旧快照完成后必须补刷一次")
+        let tags = try await base.fetchTagsWithUsage()
+        XCTAssertEqual(tags.map { $0.tag.name }, ["并发创建标签"])
+        actions.createTagButtonTapped()
+        try await waitForImportUI { presentedAlert(host) != nil }
+        XCTAssertEqual(presentedAlert(host)?.textFields?.first?.text, "")
+    }
+
+    @MainActor
+    func testReaderPopNotifiesShelfOnlyAfterHostingControllerLeavesNavigationStack() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        var closes = 0
+        let host = UIHostingController(rootView: ReaderV2HostView(book: fixture.book, fileStore: fixture.fileStore,
+            repository: PreviewLibraryRepository(), onClose: { closes += 1 }))
+        let shelf = UIViewController()
+        let navigation = UINavigationController(rootViewController: shelf)
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        navigation.pushViewController(host, animated: false)
+        host.view.layoutIfNeeded()
+        let detail = UIViewController()
+        navigation.pushViewController(detail, animated: false)
+        let turn = expectation(description: "子页离场检查")
+        DispatchQueue.main.async { turn.fulfill() }
+        await fulfillment(of: [turn], timeout: 2)
+        XCTAssertEqual(closes, 0, "阅读器只是被子页覆盖，不能关闭阅读路由")
+        navigation.popViewController(animated: false)
+        host.view.layoutIfNeeded()
+        navigation.popViewController(animated: false)
+        try await waitForImportUI { closes == 1 }
+        XCTAssertTrue(navigation.topViewController === shelf)
+    }
+
+    @MainActor
+    func testEarlyReaderPopAfterDeferredOpenAllowsOpeningAnotherReader() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        let book = try await service.importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository, importService: service)
+        let environment = AppEnvironment(bootstrapState: .ready(services), makeServices: { services })
+        let root = UIHostingController(rootView: LibraryView().environmentObject(environment))
+        let window = makeTestWindow(frame: UIScreen.main.bounds)
+        let animationsEnabled = UIView.areAnimationsEnabled
+        UIView.setAnimationsEnabled(false)
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer { UIView.setAnimationsEnabled(animationsEnabled); window.isHidden = true; window.rootViewController = nil }
+        func readers(_ controller: UIViewController) -> [ReaderV2ViewController] {
+            (controller as? ReaderV2ViewController).map { [$0] } ?? controller.children.flatMap { readers($0) }
+        }
+        try await waitForImportUI { self.importNavigation(in: root) != nil }
+        let navigation = try XCTUnwrap(importNavigation(in: root))
+        var deliveredAt: TimeInterval?
+        NotificationCenter.default.post(name: .localTextBookSelected, object: LocalTextBookSelection(book: book,
+            onOpened: { deliveredAt = ProcessInfo.processInfo.systemUptime }))
+        try await waitForImportUI {
+            root.view.layoutIfNeeded()
+            return navigation.viewControllers.count == 2 && navigation.transitionCoordinator == nil && !readers(root).isEmpty
+        }
+        let delay = ProcessInfo.processInfo.systemUptime - (try XCTUnwrap(deliveredAt))
+        XCTAssertLessThan(delay, 0.72, "本回归必须覆盖导航保护窗口")
+        navigation.popViewController(animated: false)
+        try await waitForImportUI { navigation.viewControllers.count == 1 && readers(root).isEmpty }
+        NotificationCenter.default.post(name: .localTextBookSelected,
+            object: LocalTextBookSelection(book: book, onOpened: {}))
+        try await waitForImportUI { navigation.viewControllers.count == 2 && !readers(root).isEmpty }
+        XCTAssertNil(navigation.presentedViewController)
+    }
+
+    @MainActor
+    func testExternalImportInvalidatesDelayedReaderOpeningBeforeNavigationPush() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        let source = fixture.fileStore.contentURL(for: fixture.book.id)
+        let book = try await service.importBook(from: source)
+        let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository, importService: service)
+        let environment = AppEnvironment(bootstrapState: .ready(services), makeServices: { services })
+        let root = UIHostingController(rootView: LibraryView().environmentObject(environment))
+        let window = makeTestWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        try await waitForImportUI { self.importNavigation(in: root) != nil }
+        let preview = try await service.previewImport(from: source)
+        var released = false
+        NotificationCenter.default.post(name: .localTextBookSelected,
+            object: LocalTextBookSelection(book: book, onOpened: { released = true }))
+        environment.receivedDocument()
+        environment.localTextImport = LocalTextImportRoute(preview: preview,
+            onImported: {}, onOpenExistingBook: { _ in }, onRemoved: {})
+        try await waitForImportUI { released && self.importNavigation(in: root)?.viewControllers.count == 2 }
+        func readers(_ controller: UIViewController) -> [ReaderV2ViewController] {
+            (controller as? ReaderV2ViewController).map { [$0] } ?? controller.children.flatMap { readers($0) }
+        }
+        XCTAssertTrue(readers(root).isEmpty, "外部导入与延迟开书不能同时推栈")
+        XCTAssertNotNil(environment.localTextImport)
+    }
+
+    @MainActor
+    func testCloudWaitStopsOnFailureTimesOutWithoutProgressAndHonorsCancellation() async throws {
+        do {
+            try await ImportService.waitForDownloadProgress(timeout: 1, pollInterval: 0.005) {
+                throw NSError(domain: "云端下载测试", code: 7)
+            }
+            XCTFail("下载错误必须立即传递")
+        } catch {
+            XCTAssertEqual((error as NSError).domain, "云端下载测试")
+            XCTAssertEqual((error as NSError).code, 7)
+        }
+        do {
+            try await ImportService.waitForDownloadProgress(timeout: 0.03, pollInterval: 0.005) {
+                ImportService.UbiquitousDownloadState(isAvailable: false)
+            }
+            XCTFail("无进展不能一直等待")
+        } catch { XCTAssertEqual(error as? ImportService.ImportError, .downloadTimedOut) }
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let waiting = Task {
+            try await ImportService.waitForDownloadProgress(timeout: 1, pollInterval: 0.005) {
+                await gate.wait()
+                return ImportService.UbiquitousDownloadState(isAvailable: false)
+            }
+        }
+        try await waitForReviewGate(gate)
+        waiting.cancel()
+        await gate.release()
+        do { try await waiting.value; XCTFail("取消应终止等待") }
+        catch { XCTAssertTrue(error is CancellationError) }
+        // 前一个失败不影响下一个文件的就绪判断。
+        try await ImportService.waitForDownloadProgress(timeout: 0) {
+            ImportService.UbiquitousDownloadState(isAvailable: true)
+        }
+    }
+
+    @MainActor
+    func testCloudWaitAllowsLargeFileWhileDownloadProgressAdvances() async throws {
+        var reads = 0
+        let started = ProcessInfo.processInfo.systemUptime
+        try await ImportService.waitForDownloadProgress(timeout: 0.2, pollInterval: 0.01) {
+            reads += 1
+            try await Task.sleep(nanoseconds: 40_000_000)
+            return ImportService.UbiquitousDownloadState(isAvailable: reads >= 8, percentDownloaded: Double(reads * 10))
+        }
+        XCTAssertEqual(reads, 8)
+        XCTAssertGreaterThan(ProcessInfo.processInfo.systemUptime - started, 0.2)
+    }
+
+    @MainActor
+    func testScopeSheetReopensAfterDismissalAndIgnoresOldDismissalOrOwnerRemoval() async throws {
+        var presented = true
+        let sheet = LibrarySelectionSheet(isPresented: Binding(get: { presented }, set: { presented = $0 })) { Text("范围") }
+        let coordinator = LibrarySelectionSheet<Text>.Coordinator(parent: sheet)
+        let controller = LibraryTextPrompt.Controller()
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { coordinator.stop(from: controller); window.isHidden = true; window.rootViewController = nil }
+        coordinator.update(from: controller)
+        try await waitForImportUI { controller.presentedViewController != nil && controller.presentedViewController?.isBeingPresented == false }
+        let first = try XCTUnwrap(controller.presentedViewController)
+        let oldPresentation = try XCTUnwrap(first.presentationController)
+        presented = false
+        coordinator.update(from: controller)
+        presented = true
+        coordinator.update(from: controller)
+        try await waitForImportUI {
+            controller.presentedViewController != nil && controller.presentedViewController !== first
+                && controller.presentedViewController?.isBeingPresented == false
+        }
+        let reopened = try XCTUnwrap(controller.presentedViewController)
+        coordinator.presentationControllerDidDismiss(oldPresentation)
+        XCTAssertTrue(presented)
+        XCTAssertTrue(controller.presentedViewController === reopened)
+        presented = false
+        coordinator.update(from: controller)
+        presented = true
+        coordinator.update(from: controller)
+        coordinator.stop(from: controller)
+        try await waitForImportUI { controller.presentedViewController == nil }
+        XCTAssertNil(controller.presentedViewController, "所有者离场后不能补弹")
     }
 
     @MainActor
@@ -9423,6 +9656,8 @@ private struct ModuleReviewRepository: LibraryRepository {
     var bookDetailsSaveGate: ModuleReviewGate? = nil
     var tagsGate: ModuleReviewGate? = nil
     var tagLoadAttempts: TagLoadAttempts? = nil
+    var tagCatalogSnapshotGate: ModuleReviewGate? = nil
+    var tagCreateGate: ModuleReviewGate? = nil
     var moveGate: ModuleReviewGate? = nil
     var favoriteGate: ModuleReviewGate? = nil
     var deletionGate: ModuleReviewGate? = nil
@@ -9494,7 +9729,9 @@ private struct ModuleReviewRepository: LibraryRepository {
     }
 
     func fetchTagsWithUsage() async throws -> [BookTagUsage] {
-        return try await base.fetchTagsWithUsage()
+        let snapshot = try await base.fetchTagsWithUsage()
+        if let tagCatalogSnapshotGate { await tagCatalogSnapshotGate.wait() }
+        return snapshot
     }
 
     func fetchTags(bookID: UUID) async throws -> [BookTag] {
@@ -9504,6 +9741,7 @@ private struct ModuleReviewRepository: LibraryRepository {
     }
 
     func createTag(name: String) async throws -> BookTag {
+        if let tagCreateGate { await tagCreateGate.wait() }
         return try await base.createTag(name: name)
     }
 
