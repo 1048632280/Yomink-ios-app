@@ -103,7 +103,7 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testFavoriteShelfSwipeWaitsForCloseAndCapturesBookAcrossReorder() async throws {
+    func testFavoriteShelfPinClosesSwipeAndCapturesBookAcrossReorder() async throws {
         var first = makeBookFixture().book
         var second = Book(id: UUID(), title: "另一本收藏", author: nil, intro: nil,
             fileName: "second.txt", fileSize: 0, encoding: "utf-8", wordCount: 0,
@@ -130,12 +130,20 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertTrue(config.actions.allSatisfy { $0.style == .normal })
         let pin = config.actions[1]
         controller.tableView(table, willBeginEditingRowAt: path)
-        pin.handler(pin, UIView()) { XCTAssertTrue($0) }
-        XCTAssertTrue(pinned.isEmpty, "按钮尚未收回时不得启动置顶重排")
         render([second, first])
+        pin.handler(pin, UIView()) { XCTAssertTrue($0) }
+        XCTAssertEqual(pinned, [first.id], "离屏表格无需播放收回过渡，且重排后仍操作原先捕获的书籍")
         controller.tableView(table, didEndEditingRowAt: path)
-        try await waitForImportUI { pinned.count == 1 }
-        XCTAssertEqual(pinned, [first.id], "重排后也必须操作原先捕获的书籍")
+        XCTAssertEqual(pinned, [first.id])
+        first.pinnedAt = Date()
+        render([first, second])
+        let unpinConfig = try XCTUnwrap(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: path))
+        let unpin = unpinConfig.actions[1]
+        XCTAssertEqual(unpin.title, NSLocalizedString("library.unpin", comment: ""))
+        controller.tableView(table, willBeginEditingRowAt: path)
+        unpin.handler(unpin, UIView()) { XCTAssertTrue($0) }
+        XCTAssertEqual(pinned, [first.id, first.id], "取消置顶在离屏表格中也不等待过渡")
+        controller.tableView(table, didEndEditingRowAt: path)
         let cancel = config.actions[0]
         controller.tableView(table, willBeginEditingRowAt: path)
         cancel.handler(cancel, UIView()) { XCTAssertTrue($0) }

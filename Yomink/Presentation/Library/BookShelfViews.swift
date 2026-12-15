@@ -520,11 +520,12 @@ final class BookShelfListController: UITableViewController {
         delete.image = UIImage(systemName: model.isFavorites ? "star.slash" : "trash")
         delete.backgroundColor = .systemRed
         let pin = UIContextualAction(style: .normal, title: NSLocalizedString(book.pinnedAt == nil ? "library.pin" : "library.unpin", comment: "")) { [weak self] _, _, completion in
-            guard let self else { completion(false); return }
-            self.completeSwipe(completion) { [weak self] in
-                guard let self, let model = self.model, !model.isBusy, !model.isSelecting,
-                      let current = self.booksByID[id] else { return }
-                model.onPin(current)
+            guard let self, let model = self.model, !model.isBusy, !model.isSelecting,
+                  let current = self.booksByID[id] else { completion(false); return }
+            self.closePinSwipe(for: current.id, completion: completion) { [weak self] in
+                guard let self, let latest = self.model, !latest.isBusy, !latest.isSelecting,
+                      let book = self.booksByID[id] else { return }
+                latest.onPin(book)
             }
         }
         pin.image = UIImage(systemName: book.pinnedAt == nil ? "pin" : "pin.slash")
@@ -541,6 +542,58 @@ final class BookShelfListController: UITableViewController {
     override func tableView(_ tableView: UITableView, didEndEditingRowAt indexPath: IndexPath?) {
         isSwiping = false
         performPendingSwipeAction()
+    }
+
+    private func closePinSwipe(for id: UUID, completion: (Bool) -> Void, action: @escaping () -> Void) {
+        guard let path = source.indexPath(for: id), let cell = tableView.cellForRow(at: path),
+              tableView.window != nil, !UIAccessibility.isReduceMotionEnabled else {
+            UIView.performWithoutAnimation {
+                completion(true)
+                tableView.setEditing(false, animated: false)
+            }
+            action()
+            return
+        }
+        let visibleRow = tableView.rectForRow(at: path).intersection(tableView.bounds)
+        guard !visibleRow.isNull, !visibleRow.isEmpty else {
+            UIView.performWithoutAnimation {
+                completion(true)
+                tableView.setEditing(false, animated: false)
+            }
+            action()
+            return
+        }
+        let startX = cell.contentView.convert(cell.contentView.bounds, to: tableView).minX
+        // 只截取当前行的原生外观，不访问系统左滑按钮的内部视图或修改全表动画速度。
+        let snapshot = tableView.resizableSnapshotView(from: visibleRow, afterScreenUpdates: false, withCapInsets: .zero)
+        let overlay = UIView(frame: visibleRow)
+        overlay.clipsToBounds = true
+        if let snapshot {
+            snapshot.frame = overlay.bounds
+            overlay.addSubview(snapshot)
+            tableView.addSubview(overlay)
+        }
+        UIView.performWithoutAnimation {
+            completion(true)
+            tableView.setEditing(false, animated: false)
+            tableView.layoutIfNeeded()
+        }
+        let distance = cell.contentView.convert(cell.contentView.bounds, to: tableView).minX - startX
+        guard let snapshot, distance > 0 else {
+            overlay.removeFromSuperview()
+            action()
+            return
+        }
+        tableView.bringSubviewToFront(overlay)
+        let wasInteractive = tableView.isUserInteractionEnabled
+        tableView.isUserInteractionEnabled = false
+        UIView.animate(withDuration: 0.12, delay: 0, options: [.curveEaseOut], animations: {
+            snapshot.transform = CGAffineTransform(translationX: distance, y: 0)
+        }, completion: { [weak self] _ in
+            overlay.removeFromSuperview()
+            self?.tableView.isUserInteractionEnabled = wasInteractive
+            action()
+        })
     }
 
     private func completeSwipe(_ completion: (Bool) -> Void, action: @escaping () -> Void) {
