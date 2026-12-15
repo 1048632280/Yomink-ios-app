@@ -122,13 +122,15 @@ final class ReaderAutoReadController {
         let minOffsetY = Self.minOffsetY(for: scrollView)
         let maxOffsetY = Self.maxOffsetY(for: scrollView)
         let proposedY = scrollView.contentOffset.y + distance + offsetRemainder
-        let nextOffsetY = min(maxOffsetY, max(minOffsetY, proposedY))
-        scrollView.setContentOffset(
-            CGPoint(x: scrollView.contentOffset.x, y: nextOffsetY),
-            animated: false
-        )
-        // UIScrollView 会按物理像素取整，保留未消耗的小数位移，低速时也不随帧率改变速度。
-        offsetRemainder = nextOffsetY - scrollView.contentOffset.y
+        let rawOffsetY = min(maxOffsetY, max(minOffsetY, proposedY))
+        let scale = max(scrollView.window?.screen.scale ?? UIScreen.main.scale, 1)
+        let nextOffsetY = rawOffsetY >= maxOffsetY ? maxOffsetY
+            : max(minOffsetY, floor(rawOffsetY * scale) / scale)
+        // 主动对齐物理像素，并累积未走满的余量；速度仍按时间推进，不按跳帧计速。
+        offsetRemainder = rawOffsetY - nextOffsetY
+        if scrollView.contentOffset.y != nextOffsetY {
+            scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: nextOffsetY), animated: false)
+        }
         // 显示帧只移动内容；章节预取、页码通知降到每秒十次，精确进度每五秒保存一次。
         maintenanceElapsed += elapsedTime
         progressSaveElapsed += elapsedTime

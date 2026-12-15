@@ -137,8 +137,8 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
             tableView.insertSections(IndexSet(integersIn: 0..<newSections.count), with: .none)
             tableView.endUpdates()
             updateTableInsets()
-            tableView.layoutIfNeeded()
             restoreVisualAnchor(anchor)
+            tableView.layoutIfNeeded()
         }
         updateCurrentWidgetContent()
         completion?()
@@ -167,8 +167,8 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
             sections.removeAll { !chapterIndexes.contains($0.chapterIndex) }
             tableView.deleteSections(removedIndexes, with: .none)
             tableView.endUpdates()
-            tableView.layoutIfNeeded()
             restoreVisualAnchor(anchor)
+            tableView.layoutIfNeeded()
         }
         updateCurrentWidgetContent()
     }
@@ -217,9 +217,11 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         direction _: ReaderPageTurnDirection,
         animated: Bool
     ) {
+        loadViewIfNeeded()
+        view.layoutIfNeeded()
         currentPageModel = pageModel
         updateCurrentWidgetContent()
-        guard isViewLoaded,
+        guard !tableView.bounds.isEmpty,
               let indexPath = indexPath(for: pageModel) else {
             return
         }
@@ -347,14 +349,14 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         return anchoredPageModel(at: target, localY: localY) ?? visiblePageModel()
     }
 
-    func topVisibleOriginalByteRange() -> Range<Int>? {
+    func topVisibleOriginalByteRange(for model: ReaderPageModel? = nil) -> Range<Int>? {
         guard let indexPath = topVisibleIndexPath(),
               sections.indices.contains(indexPath.section),
               let cell = tableView.cellForRow(at: indexPath) as? ReaderScrollPageCell else { return nil }
         let section = sections[indexPath.section]
         guard section.sourceRanges.indices.contains(indexPath.row),
               let map = section.positionMap,
-              let model = topVisiblePageModel(), model.chapterIndex == section.chapterIndex,
+              let model = model ?? topVisiblePageModel(), model.chapterIndex == section.chapterIndex,
               let offset = model.originalByteOffset else { return nil }
         let displayIndex = map.displayUTF16Index(containingOriginalByteOffset: offset)
         cell.layoutIfNeeded()
@@ -368,12 +370,25 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
 
     private func topVisibleIndexPath() -> IndexPath? {
         let topY = tableView.contentOffset.y + tableView.adjustedContentInset.top + 1
-        return tableView.indexPathForRow(at: CGPoint(x: tableView.bounds.midX, y: topY))
+        let target = tableView.indexPathForRow(at: CGPoint(x: tableView.bounds.midX, y: topY))
             ?? (tableView.indexPathsForVisibleRows ?? []).filter {
                 tableView.rectForRow(at: $0).maxY >= topY
             }.min {
                 $0.section == $1.section ? $0.row < $1.row : $0.section < $1.section
             }
+        guard let target, sections.indices.contains(target.section),
+              target.row == sections[target.section].pageModels.count - 1,
+              sections[target.section].positionMap != nil,
+              sections.indices.contains(target.section + 1),
+              !sections[target.section + 1].pageModels.isEmpty,
+              let cell = tableView.cellForRow(at: target) as? ReaderScrollPageCell else { return target }
+        let next = IndexPath(row: 0, section: target.section + 1)
+        // 仅跨过章末真实文字且下一章已在视口内时跳过留白，不用固定的六行高度猜测。
+        guard tableView.rectForRow(at: next).minY < tableView.contentOffset.y + tableView.bounds.height - tableView.adjustedContentInset.bottom else { return target }
+        cell.layoutIfNeeded()
+        guard let bottom = cell.textView.lastTextLineBottom else { return target }
+        let textBottom = cell.textView.convert(CGPoint(x: 0, y: bottom), to: tableView).y
+        return topY > textBottom ? next : target
     }
 
     func notifyVisiblePageFromAutoRead() {

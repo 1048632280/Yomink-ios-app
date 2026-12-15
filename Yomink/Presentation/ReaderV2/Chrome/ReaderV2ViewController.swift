@@ -45,6 +45,8 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     private var isTouchAreasVisible = false
     private var textSelectionController: ReaderTextSelectionController?
 
+    private var isConfiguringContainer = false
+    private var pendingPaginationPruneID: UUID?
     private var activeContainer: ReaderContainerProtocol?
     private var activeTurnPageType: ReaderTurnPageType = .horizontalScroll
     private var book: Book
@@ -228,6 +230,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        guard !isConfiguringContainer else { return }
         reopenIfPaginationSizeChanged()
         openPendingInitialRecordIfPossible()
     }
@@ -270,6 +273,8 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             return
         }
 
+        isConfiguringContainer = true
+        defer { isConfiguringContainer = false }
         clearTextSelection()
         if let currentContainer = activeContainer?.viewController {
             currentContainer.willMove(toParent: nil)
@@ -339,6 +344,9 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         activeContainer = container
         activeTurnPageType = turnPageType
         container.apply(theme: theme)
+        // 定位前先让容器及表格拿到最终尺寸，期间禁止父页布局回调重入分页。
+        view.layoutIfNeeded()
+        containerViewController.view.layoutIfNeeded()
         bindReaderGesturesToInteractivePopIfNeeded()
         refreshHomeIndicatorDeferralPreferences()
 
@@ -1396,7 +1404,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
                 if inserted,
                    let section = scrollSection(forChapterAt: previousChapterIndex) {
                     scrollContainer.prependSections([section]) { [weak self] in
-                        self?.prunePaginationCache()
+                        self?.schedulePaginationPrune()
                     }
                 }
             }
@@ -1431,7 +1439,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
                 if inserted,
                    let section = scrollSection(forChapterAt: nextChapterIndex) {
                     scrollContainer.appendSections([section]) { [weak self] in
-                        self?.prunePaginationCache()
+                        self?.schedulePaginationPrune()
                     }
                 }
             }
@@ -1463,7 +1471,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             let inserted = self.insertLoadedScrollChapter(chapterIndex, atBeginning: insertsAtBeginning)
             if let scrollContainer = self.activeContainer as? ReaderScrollContainer,
                inserted, let section = self.scrollSection(forChapterAt: chapterIndex) {
-                let completion: () -> Void = { [weak self] in self?.prunePaginationCache() }
+                let completion: () -> Void = { [weak self] in self?.schedulePaginationPrune() }
                 if insertsAtBeginning {
                     scrollContainer.prependSections([section], completion: completion)
                 } else {
@@ -1497,10 +1505,23 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             } onLoaded: { [weak self] result in
                 guard let self, self.openGeneration == generation else { return }
                 self.paginationCache[index] = result
-                self.prunePaginationCache()
+                self.schedulePaginationPrune()
             } onError: { error in
                 readerV2Logger.error("ReaderV2 preload failed: \(error.localizedDescription, privacy: .public)")
             }
+        }
+    }
+
+    private func schedulePaginationPrune() {
+        guard pendingPaginationPruneID == nil else { return }
+        let id = UUID()
+        let generation = openGeneration
+        pendingPaginationPruneID = id
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.pendingPaginationPruneID == id else { return }
+            self.pendingPaginationPruneID = nil
+            guard self.openGeneration == generation else { return }
+            self.prunePaginationCache()
         }
     }
 
@@ -1662,7 +1683,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         return chapters[index].title
     }
 
-    private func updateMenuState() {
+    private func updateMenuState(refreshBookmarks: Bool = false) {
         let pageModel = currentPageModel
         menuView.configure(bookTitle: book.title)
         if let pageModel {
@@ -1694,7 +1715,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         menuView.updateAutoRead(isReading: autoReadController.isReading)
         menuView.updateDarkMode(isDark: readerSettings.theme == .dark)
         updateFavoriteState()
-        updateBookmarkState()
+        if refreshBookmarks || menuView.isMenuVisible { updateBookmarkState() }
     }
 
     private func selectedChapterIndex() -> Int {
@@ -1771,20 +1792,26 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     }
 
     private func updateBookmarkState() {
-        guard let progress = currentReadingProgress() else {
+        guard !bookmarks.isEmpty else {
+            currentBookmark = nil
+            menuView.updateBookmark(isBookmarked: false)
+            return
+        }
+        let scroll = activeContainer as? ReaderScrollContainer
+        let model = scroll?.topVisiblePageModel() ?? currentPageModel
+        guard let model, let progress = progressBridge?.readingProgress(from: model) else {
             currentBookmark = nil
             menuView.updateBookmark(isBookmarked: false)
             return
         }
 
-        let model = (activeContainer as? ReaderScrollContainer)?.topVisiblePageModel() ?? currentPageModel
-        let lineRange = (activeContainer as? ReaderScrollContainer)?.topVisibleOriginalByteRange()
+        let lineRange = scroll?.topVisibleOriginalByteRange(for: model)
         currentBookmark = bookmarks.filter { bookmark in
             guard bookmark.chapterID == progress.chapterID else { return false }
             if activeTurnPageType == .verticalContinuous {
                 return lineRange?.contains(bookmark.offset) ?? (bookmark.offset == Int(progress.chapterOffset))
             }
-            guard let model, let result = paginationCache[model.chapterIndex] else { return false }
+            guard let result = paginationCache[model.chapterIndex] else { return false }
             return result.containsBookmark(offset: bookmark.offset, onPage: model.pageIndex)
         }.min { abs($0.offset - Int(progress.chapterOffset)) < abs($1.offset - Int(progress.chapterOffset)) }
         menuView.updateBookmark(isBookmarked: currentBookmark != nil)
@@ -2224,6 +2251,8 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         guard visible || !closesMenuAfterAuxiliaryReturn else { return }
         if visible {
             clearTextSelection()
+            updateCurrentPageModelFromTopVisibleScrollAnchor()
+            updateMenuState(refreshBookmarks: true)
         }
         menuView.setMenuVisible(visible, animated: animated)
         if !visible {
@@ -2238,6 +2267,8 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     ) {
         if visible {
             clearTextSelection()
+            updateCurrentPageModelFromTopVisibleScrollAnchor()
+            updateMenuState(refreshBookmarks: true)
             menuView.setMenuVisible(true, animated: animated)
             setAutoReadPanelVisible(false, animated: animated)
         }
@@ -2830,8 +2861,9 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             closeReaderMenuOverlays(animated: true)
         }
         currentPageModel = pageModel
-        prunePaginationCache()
-        updateMenuState()
+        if activeTurnPageType == .verticalContinuous { schedulePaginationPrune() }
+        else { prunePaginationCache() }
+        if menuView.isMenuVisible { updateMenuState() }
         guard pageModel.isNormal else {
             return
         }

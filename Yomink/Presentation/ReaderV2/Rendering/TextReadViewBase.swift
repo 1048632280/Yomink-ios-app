@@ -13,24 +13,25 @@ class TextReadViewBase: UIView {
     private(set) var frameRef: CTFrame?
     private(set) var highlightedRanges: [NSRange] = []
     private(set) var displayRange: NSRange?
+    private var cachedLineInfos: [TextLineInfo]?
     private var frameBuildBounds = CGRect.null
     private var frameBuildContentRect = CGRect.null
     var layout = ReaderLayout.notchedPhone {
         didSet {
-            resetFrame()
-            setNeedsDisplay()
+            guard oldValue != layout else { return }
+            invalidateFrame()
         }
     }
     var usesBoundsAsContentRect = false {
         didSet {
-            resetFrame()
-            setNeedsDisplay()
+            guard oldValue != usesBoundsAsContentRect else { return }
+            invalidateFrame()
         }
     }
     var contentRectOverride: CGRect? {
         didSet {
-            resetFrame()
-            setNeedsDisplay()
+            guard oldValue != contentRectOverride else { return }
+            invalidateFrame()
         }
     }
     var contentColor = UIColor.label {
@@ -63,15 +64,14 @@ class TextReadViewBase: UIView {
         guard frameBuildBounds != bounds || frameBuildContentRect != activeContentRect else {
             return
         }
-        resetFrame()
-        setNeedsDisplay()
+        invalidateFrame()
     }
 
     func setAttributedText(
         _ attributedText: NSAttributedString,
         displayRange: NSRange? = nil
     ) {
-        self.attributedText = attributedText
+        self.attributedText = attributedText.copy() as! NSAttributedString
         self.displayRange = clampedFrameRange(displayRange)
         applyContentColor()
         normalizeDecorationRanges()
@@ -105,6 +105,10 @@ class TextReadViewBase: UIView {
         }
 
         return min(max(insertionIndex, selectableRange.location), rangeEnd - 1)
+    }
+
+    var lastTextLineBottom: CGFloat? {
+        textLineInfos().last?.viewRect.maxY
     }
 
     func textLineRange(containingUTF16Index index: Int) -> NSRange? {
@@ -357,6 +361,17 @@ class TextReadViewBase: UIView {
     }
 
     private func applyContentColor() {
+        if attributedText.length == 0 {
+            invalidateFrame()
+            return
+        }
+        var colorRange = NSRange()
+        let color = attributedText.attribute(.foregroundColor, at: 0,
+            longestEffectiveRange: &colorRange, in: NSRange(location: 0, length: attributedText.length)) as? UIColor
+        if colorRange.length == attributedText.length, color?.isEqual(contentColor) == true {
+            invalidateFrame()
+            return
+        }
         let mutable = NSMutableAttributedString(attributedString: attributedText)
         if mutable.length > 0 {
             mutable.addAttribute(
@@ -366,8 +381,7 @@ class TextReadViewBase: UIView {
             )
         }
         attributedText = mutable
-        resetFrame()
-        setNeedsDisplay()
+        invalidateFrame()
     }
 
     private func normalizeDecorationRanges() {
@@ -412,6 +426,8 @@ class TextReadViewBase: UIView {
     }
 
     private func textLineInfos() -> [TextLineInfo] {
+        ensureFrameForCurrentLayout()
+        if let cachedLineInfos { return cachedLineInfos }
         guard let frameRef else {
             return []
         }
@@ -432,7 +448,7 @@ class TextReadViewBase: UIView {
                 && $0.y <= frameBounds.height
         }
 
-        return (0..<lineCount).compactMap { index in
+        let infos: [TextLineInfo] = (0..<lineCount).compactMap { index in
             let line = unsafeBitCast(
                 CFArrayGetValueAtIndex(lines, index),
                 to: CTLine.self
@@ -471,9 +487,21 @@ class TextReadViewBase: UIView {
                 viewRect: viewRect
             )
         }
+        cachedLineInfos = infos
+        return infos
     }
 
-    private func resetFrame() {
+    private func invalidateFrame() {
+        cachedLineInfos = nil
+        frameRef = nil
+        frameBuildBounds = .null
+        frameBuildContentRect = .null
+        setNeedsDisplay()
+    }
+
+    /// 查询和绘制共享按需排版，属性更新或复用阶段不按旧尺寸创建 CTFrame。
+    private func rebuildFrame() {
+        cachedLineInfos = nil
         guard attributedText.length > 0,
               bounds.width > 0,
               bounds.height > 0 else {
@@ -518,7 +546,7 @@ class TextReadViewBase: UIView {
             || frameBuildContentRect != contentRect else {
             return
         }
-        resetFrame()
+        rebuildFrame()
     }
 
     private func effectiveFrameRange() -> NSRange? {

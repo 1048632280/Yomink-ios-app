@@ -408,9 +408,29 @@ final class ReaderV2CoreTests: XCTestCase {
         }
         for speed in [20.0, 30, 60, ReaderSettings.maximumAutoReadSpeed] {
             for frames in [30, 60, 120] {
-                XCTAssertEqual(distance(frames: frames, speed: speed), CGFloat(speed), accuracy: 0.001)
+                XCTAssertEqual(distance(frames: frames, speed: speed), CGFloat(speed), accuracy: 1 / max(UIScreen.main.scale, 1) + 0.000_001)
             }
         }
+    }
+
+    @MainActor
+    func testAutoReadOffsetsStayOnPhysicalPixelsWithoutSpeedDriftOrEndOverscroll() {
+        let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        scroll.contentSize = CGSize(width: 100, height: 10000)
+        let controller = ReaderAutoReadController()
+        defer { controller.stop() }
+        let scale = max(UIScreen.main.scale, 1)
+        controller.start(scrollView: scroll, speed: 31)
+        for _ in 0..<1200 {
+            controller.advance(elapsedTime: 1.0 / 120)
+            let pixels = scroll.contentOffset.y * scale
+            XCTAssertEqual(pixels, pixels.rounded(), accuracy: 0.000_001)
+        }
+        XCTAssertEqual(scroll.contentOffset.y, 310, accuracy: 1 / scale + 0.000_001)
+        scroll.contentSize.height = scroll.bounds.height + 1.17
+        scroll.contentOffset.y = 1
+        controller.advance()
+        XCTAssertEqual(scroll.contentOffset.y, 1.17, accuracy: 0.000_001, "非整像素的真实末尾仍应准确停住")
     }
 
     @MainActor
@@ -3072,6 +3092,36 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testScrollChapterGapChoosesNextVisibleChapterInsteadOfPreviousTail() throws {
+        let container = ReaderScrollContainer()
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 650))
+        window.rootViewController = container
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let texts = ["上一章末行", String(repeating: "下一章正文。\n", count: 70)]
+        let sections = texts.enumerated().map { index, text in
+            let attributed = NSAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: 18)])
+            let model = ReaderPageModel(chapterCount: 2, chapterIndex: index, pageCount: 1, pageIndex: 0,
+                chapterProgress: 0, usesPageIndex: false, originalByteOffset: 0)
+            return ReaderScrollSection(chapterIndex: index, title: "章节", timestamp: Date(),
+                items: [attributed], heights: [index == 0 ? 240 : 2000], pageModels: [model], fullProgresses: [Double(index) / 2],
+                sourceRanges: [NSRange(location: 0, length: attributed.length)], sourceLengths: [attributed.length],
+                positionMap: ReaderTextFilter.identityFilteredText(for: text), chapterByteLength: text.utf8.count)
+        }
+        container.reload(sections: sections, layout: .phone, theme: .dark)
+        container.view.layoutIfNeeded()
+        let table = container.tableView
+        let firstCell = try XCTUnwrap(table.cellForRow(at: IndexPath(row: 0, section: 0)) as? ReaderScrollPageCell)
+        let textBottom = try XCTUnwrap(firstCell.textView.lastTextLineBottom)
+        table.setContentOffset(CGPoint(x: 0, y: textBottom + 30 - table.adjustedContentInset.top), animated: false)
+        table.layoutIfNeeded()
+        let model = try XCTUnwrap(container.topVisiblePageModel())
+        XCTAssertEqual(model.chapterIndex, 1)
+        XCTAssertEqual(model.pageIndex, 0)
+        XCTAssertTrue(try XCTUnwrap(container.topVisibleOriginalByteRange(for: model)).contains(0))
+    }
+
+    @MainActor
     func testBookmarksReadFailurePreservesInitialDataAndOffersRetry() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
@@ -4640,6 +4690,46 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testAutoReadEntryFromPagedAndCurlLaysOutBeforeRestoringLastPageTextAnchor() async throws {
+        for mode in [ReaderSettings.PageMode.paged, .curl] {
+            let (reader, window) = try await makeReadyAutoReadReader(mode: mode)
+            defer { window.isHidden = true; window.rootViewController = nil }
+            let original = try XCTUnwrap(reader.children.compactMap { $0 as? any ReaderContainerProtocol }.first)
+            var target = try XCTUnwrap(original.currentPageModel)
+            // 直接选择本章末页，更容易暴露零尺寸视口造成的越界与下一帧弹跳。
+            for _ in 0..<target.pageCount {
+                guard let next = original.adjacentPageModel?(target, 1), next.chapterIndex == target.chapterIndex else { break }
+                target = next
+            }
+            XCTAssertGreaterThan(target.pageIndex, 0)
+            let page = try XCTUnwrap(original.makePageController?(target))
+            original.display(pageModel: target, pageController: page, direction: .forward, animated: false)
+            original.onPageTurnCompleted?(target)
+            reader.requestStartAutoReading()
+            try await waitForImportUI { reader.isAutoReading }
+            let scroll = try XCTUnwrap(reader.children.compactMap { $0 as? ReaderScrollContainer }.first)
+            let table = scroll.tableView
+            XCTAssertFalse(table.bounds.isEmpty)
+            let model = try XCTUnwrap(scroll.currentPageModel)
+            let path = try XCTUnwrap(scroll.indexPath(for: model))
+            let section = scroll.sections[path.section]
+            let map = try XCTUnwrap(section.positionMap)
+            let byteOffset = try XCTUnwrap(target.originalByteOffset)
+            let index = map.displayUTF16Index(containingOriginalByteOffset: byteOffset) - section.sourceRanges[path.row].location
+            let cell = try XCTUnwrap(table.cellForRow(at: path) as? ReaderScrollPageCell)
+            let rect = try XCTUnwrap(cell.textView.textRects(for: NSRange(location: index, length: 1)).first)
+            let lineY = cell.textView.convert(rect, to: table).minY
+            XCTAssertEqual(table.contentOffset.y + table.adjustedContentInset.top, lineY, accuracy: 1)
+            let offset = table.contentOffset
+            reader.view.setNeedsLayout()
+            reader.view.layoutIfNeeded()
+            XCTAssertEqual(table.contentOffset.y, offset.y, accuracy: 1, "下一轮布局不能再弹跳修正")
+            let panel = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? ReaderV2AutoReadPanelView }.first)
+            panel.exitButton.sendActions(for: .touchUpInside)
+        }
+    }
+
+    @MainActor
     func testAutoReadExitKeepsScrollContainerUntilPagedOrCurlPageIsReady() async throws {
         for mode in [ReaderSettings.PageMode.paged, .curl] {
             let (reader, window) = try await makeReadyAutoReadReader(mode: mode)
@@ -5628,6 +5718,7 @@ final class ReaderV2CoreTests: XCTestCase {
             view.setAttributedText(page.attributedText)
             view.layoutIfNeeded()
 
+            view.ensureFrameForCurrentLayout()
             guard let frame = view.frameRef else {
                 XCTFail("Expected text frame for measured scroll page")
                 continue
@@ -5792,6 +5883,8 @@ final class ReaderV2CoreTests: XCTestCase {
         view.usesBoundsAsContentRect = true
         view.setAttributedText(NSAttributedString(string: readerV2LongText(repeating: 20)))
         view.layoutIfNeeded()
+        XCTAssertNil(view.frameRef, "配置与布局只置脏，首次查询或绘制才创建排版")
+        view.ensureFrameForCurrentLayout()
         let originalFrame = try XCTUnwrap(view.frameRef)
         for _ in 0..<60 {
             view.setNeedsLayout()
@@ -5802,6 +5895,8 @@ final class ReaderV2CoreTests: XCTestCase {
         view.bounds.size.width = 240
         view.setNeedsLayout()
         view.layoutIfNeeded()
+        XCTAssertNil(view.frameRef)
+        view.ensureFrameForCurrentLayout()
         let resizedFrame = try XCTUnwrap(view.frameRef)
         XCTAssertFalse(resizedFrame === originalFrame)
         view.setAttributedText(NSAttributedString(string: "新的正文"))
@@ -5885,7 +5980,48 @@ final class ReaderV2CoreTests: XCTestCase {
 
         XCTAssertNil(cell.textView.contentRectOverride)
         XCTAssertEqual(cell.textView.activeContentRect, cell.textView.bounds)
+        XCTAssertNil(cell.textView.frameRef, "复用配置和最终布局不应提前构建排版")
+        cell.textView.ensureFrameForCurrentLayout()
         XCTAssertNotNil(cell.textView.frameRef)
+    }
+
+    @MainActor
+    func testDeferredTextFramePreservesUniformColorAndSupportsQueriesBeforeDrawing() throws {
+        let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        view.usesBoundsAsContentRect = true
+        view.contentColor = .red
+        let uniform = NSAttributedString(string: "第一行正文\n第二行正文", attributes: [.font: UIFont.systemFont(ofSize: 18), .foregroundColor: UIColor.red])
+        view.setAttributedText(uniform)
+        XCTAssertTrue(view.attributedText === uniform, "整段颜色一致的不可变文本应复用")
+        XCTAssertNil(view.frameRef)
+        let rect = try XCTUnwrap(view.textRects(for: NSRange(location: 0, length: 1)).first)
+        XCTAssertNotNil(view.characterIndex(at: CGPoint(x: rect.midX, y: rect.midY)))
+        let frame = try XCTUnwrap(view.frameRef)
+        let unchangedLayout = view.layout
+        view.layout = unchangedLayout
+        view.contentRectOverride = nil
+        view.layoutIfNeeded()
+        XCTAssertTrue(view.frameRef === frame, "等值布局设置不应废弃排版")
+        let mixed = NSMutableAttributedString(attributedString: uniform)
+        mixed.addAttribute(.foregroundColor, value: UIColor.blue, range: NSRange(location: 1, length: 2))
+        view.setAttributedText(mixed)
+        XCTAssertNil(view.frameRef)
+        XCTAssertEqual(view.attributedText.attribute(.foregroundColor, at: 1, effectiveRange: nil) as? UIColor, .red)
+        mixed.mutableString.setString("外部修改")
+        XCTAssertNotEqual(view.attributedText.string, mixed.string, "可变输入必须与外部写入隔离")
+    }
+
+    @MainActor
+    func testScrollCellUsesOpaqueBackgroundOnlyForSolidThemes() {
+        let cell = ReaderScrollPageCell(style: .default, reuseIdentifier: nil)
+        cell.configure(attributedText: NSAttributedString(string: "正文"), pageModel: readerV2PageModel(pageIndex: 0, pageCount: 1), layout: .phone, theme: .dark)
+        XCTAssertTrue(cell.isOpaque)
+        XCTAssertTrue(cell.textView.isOpaque)
+        XCTAssertEqual(cell.textView.backgroundColor, ReaderTheme.dark.backgroundColor)
+        cell.apply(theme: .standard)
+        XCTAssertFalse(cell.isOpaque, "图片背景由容器绘制，正文不能用纯色盖住")
+        XCTAssertFalse(cell.textView.isOpaque)
+        XCTAssertEqual(cell.textView.backgroundColor, .clear)
     }
 
     @MainActor
@@ -5920,6 +6056,7 @@ final class ReaderV2CoreTests: XCTestCase {
         defer { controller.clearSelection(); window.isHidden = true }
         func point(at index: Int) throws -> CGPoint {
             let rect = try XCTUnwrap(textView.textRects(for: NSRange(location: index, length: 1)).first)
+            textView.ensureFrameForCurrentLayout()
             let frame = try XCTUnwrap(textView.frameRef)
             let lines = CTFrameGetLines(frame)
             let line = unsafeBitCast(CFArrayGetValueAtIndex(lines, 0), to: CTLine.self)
@@ -7846,7 +7983,7 @@ final class ReaderV2CoreTests: XCTestCase {
             for _ in 0..<(frames * 10) {
                 controller.advance(elapsedTime: 1.0 / Double(frames))
             }
-            XCTAssertEqual(scroll.contentOffset.y, 600, accuracy: 0.001)
+            XCTAssertEqual(scroll.contentOffset.y, 600, accuracy: 1 / max(UIScreen.main.scale, 1) + 0.000_001)
             XCTAssertEqual(ticks, 100)
             XCTAssertEqual(saves, 2)
             controller.pauseForBackground()

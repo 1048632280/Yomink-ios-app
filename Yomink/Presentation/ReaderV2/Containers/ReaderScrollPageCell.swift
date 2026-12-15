@@ -4,7 +4,6 @@ import UIKit
 final class ReaderScrollPageCell: UITableViewCell {
     static let reuseIdentifier = "ReaderScrollPageCell"
 
-    private let pageBackgroundView = ReaderPageBackgroundView(frame: .zero)
     private(set) var textView = TextReadView(frame: .zero)
     private(set) var pageModel: ReaderPageModel?
     private var layout = ReaderLayout.notchedPhone
@@ -20,10 +19,8 @@ final class ReaderScrollPageCell: UITableViewCell {
         contentView.backgroundColor = .clear
         contentView.isOpaque = false
 
-        pageBackgroundView.translatesAutoresizingMaskIntoConstraints = false
         textView.translatesAutoresizingMaskIntoConstraints = false
         textView.usesBoundsAsContentRect = true
-        contentView.addSubview(pageBackgroundView)
         contentView.addSubview(textView)
         let textLeadingConstraint = textView.leadingAnchor.constraint(
             equalTo: contentView.leadingAnchor,
@@ -37,11 +34,6 @@ final class ReaderScrollPageCell: UITableViewCell {
         self.textTrailingConstraint = textTrailingConstraint
 
         NSLayoutConstraint.activate([
-            pageBackgroundView.topAnchor.constraint(equalTo: contentView.topAnchor),
-            pageBackgroundView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            pageBackgroundView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            pageBackgroundView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-
             textView.topAnchor.constraint(equalTo: contentView.topAnchor),
             textLeadingConstraint,
             textTrailingConstraint,
@@ -62,10 +54,6 @@ final class ReaderScrollPageCell: UITableViewCell {
         textView.setHighlightedRanges([])
     }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-    }
-
     func configure(
         attributedText: NSAttributedString,
         pageModel: ReaderPageModel,
@@ -79,7 +67,7 @@ final class ReaderScrollPageCell: UITableViewCell {
         self.pageModel = pageModel
         self.layout = layout
         self.theme = theme
-        pageBackgroundView.apply(theme: theme)
+        updateBackground(theme: theme)
         textLeadingConstraint?.constant = layout.leftMargin
         textTrailingConstraint?.constant = -layout.rightMargin
         textView.layout = layout
@@ -89,9 +77,22 @@ final class ReaderScrollPageCell: UITableViewCell {
         setNeedsLayout()
     }
 
+    private func updateBackground(theme: ReaderTheme) {
+        // 背景图由容器统一绘制；纯色主题让整行和正文直接使用不透明底色。
+        let opaque = theme.backgroundImageName == nil
+            && theme.backgroundColor.resolvedColor(with: traitCollection).cgColor.alpha == 1
+        let color: UIColor = opaque ? theme.backgroundColor : .clear
+        backgroundColor = color
+        contentView.backgroundColor = color
+        textView.backgroundColor = color
+        isOpaque = opaque
+        contentView.isOpaque = opaque
+        textView.isOpaque = opaque
+    }
+
     func apply(theme: ReaderTheme) {
         self.theme = theme
-        pageBackgroundView.apply(theme: theme)
+        updateBackground(theme: theme)
         textView.contentColor = theme.contentColor
     }
 }
