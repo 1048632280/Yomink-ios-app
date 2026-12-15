@@ -1110,11 +1110,16 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         }
 
         let generation = openGeneration
-        let result = try await makeDivisionResult(
-            forChapterAt: index,
-            pageSize: pageSize,
-            returnsHeights: activeTurnPageType == .verticalContinuous
-        )
+        let result: ReaderDivisionResult
+        if let preloaded = try await chapterPreloader.resultIfLoading(index) {
+            result = preloaded
+        } else {
+            result = try await makeDivisionResult(
+                forChapterAt: index,
+                pageSize: pageSize,
+                returnsHeights: activeTurnPageType == .verticalContinuous
+            )
+        }
         try Task.checkCancellation()
         guard generation == openGeneration else {
             throw CancellationError()

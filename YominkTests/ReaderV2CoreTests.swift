@@ -3579,6 +3579,85 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testPreloaderForegroundWaitersShareResultWithoutCancellingEachOther() async throws {
+        let preloader = ReaderChapterPreloader()
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let started = expectation(description: "共享分页开始")
+        let joining = expectation(description: "前台开始等待")
+        let loaded = expectation(description: "预加载交付结果")
+        var operationCount = 0
+        var deliveryCount = 0
+        preloader.load(2) {
+            operationCount += 1
+            started.fulfill()
+            await gate.wait()
+            return ReaderDivisionResult(pages: [], pageSize: CGSize(width: 240, height: 300))
+        } onLoaded: { _ in
+            deliveryCount += 1
+            loaded.fulfill()
+        } onError: { _ in XCTFail("等待者取消不能影响共享分页") }
+        await fulfillment(of: [started], timeout: 2)
+        let cancelledWaiter = Task { @MainActor in
+            joining.fulfill()
+            return try await preloader.resultIfLoading(2)
+        }
+        await fulfillment(of: [joining], timeout: 2)
+        cancelledWaiter.cancel()
+        let foregroundJoining = expectation(description: "第二个等待者加入")
+        let foreground = Task { @MainActor in
+            foregroundJoining.fulfill()
+            return try await preloader.resultIfLoading(2)
+        }
+        await fulfillment(of: [foregroundJoining], timeout: 2)
+        await gate.release()
+        let result = try await foreground.value
+        XCTAssertEqual(try XCTUnwrap(result).pageSize, CGSize(width: 240, height: 300))
+        do {
+            _ = try await cancelledWaiter.value
+            XCTFail("取消的等待者不能交付页面")
+        } catch is CancellationError {} catch { XCTFail("应返回取消错误：\(error)") }
+        await fulfillment(of: [loaded], timeout: 2)
+        XCTAssertEqual(operationCount, 1)
+        XCTAssertEqual(deliveryCount, 1)
+        XCTAssertFalse(preloader.isLoading(2))
+    }
+
+    @MainActor
+    func testPreloaderJoinPropagatesFailureAndEviction() async throws {
+        for evicted in [false, true] {
+            let preloader = ReaderChapterPreloader()
+            let gate = ModuleReviewGate()
+            addTeardownBlock { await gate.release() }
+            let started = expectation(description: "分页开始")
+            let joining = expectation(description: "等待分页结果")
+            var errors = 0
+            preloader.load(3) {
+                started.fulfill()
+                await gate.wait()
+                if !evicted { throw ReaderV2Error.pageUnavailable }
+                return ReaderDivisionResult(pages: [])
+            } onLoaded: { _ in XCTFail("失败或淘汰的结果不能回写") } onError: { _ in errors += 1 }
+            await fulfillment(of: [started], timeout: 2)
+            let waiter = Task { @MainActor in
+                joining.fulfill()
+                return try await preloader.resultIfLoading(3)
+            }
+            await fulfillment(of: [joining], timeout: 2)
+            if evicted { preloader.cancel(3) }
+            await gate.release()
+            do {
+                _ = try await waiter.value
+                XCTFail("失败或淘汰必须结束等待并抛错")
+            } catch {
+                XCTAssertEqual(error is CancellationError, evicted)
+            }
+            XCTAssertEqual(errors, evicted ? 0 : 1)
+            XCTAssertFalse(preloader.isLoading(3))
+        }
+    }
+
+    @MainActor
     func testPreloaderDeduplicatesAndCancelsEvictedChapter() async throws {
         let preloader = ReaderChapterPreloader()
         let gate = ModuleReviewGate()
@@ -5392,6 +5471,33 @@ final class ReaderV2CoreTests: XCTestCase {
         }
     }
 
+    func testPaginationStylesMappedTextWithoutRemovingRepeatedTitlesOrUnicodeBreaks() throws {
+        for separator in ["\n", "\r\n", "\r", "\u{0085}", "\u{2028}", "\u{2029}", "\u{000B}", "\u{000C}"] {
+            let raw = "第一章" + separator + "第一章" + separator + "  正文🙂e\u{301}  " + separator + "  目标段落  "
+            for returnsHeights in [false, true] {
+                let result = PaibanManager().divideText(raw, chapterTitle: "第一章", chapterIndex: 0,
+                    pageSize: CGSize(width: 160, height: 100), returnsHeights: returnsHeights)
+                let map = try XCTUnwrap(result.positionMap)
+                XCTAssertEqual(map.displayText, "第一章\n第一章\n正文🙂e\u{301}\n目标段落")
+                XCTAssertEqual(result.pages.map { $0.attributedText.string }.joined(), map.displayText)
+                XCTAssertEqual(map.originalByteOffsetsByUTF16Index.count, map.displayText.utf16.count + 1)
+                var nextLocation = 0
+                for page in result.pages {
+                    XCTAssertEqual(page.displayRange.location, nextLocation)
+                    XCTAssertEqual(page.attributedText.length, page.displayRange.length)
+                    nextLocation = NSMaxRange(page.displayRange)
+                }
+                XCTAssertEqual(nextLocation, map.displayText.utf16.count)
+                let target = try XCTUnwrap(map.displayText.range(of: "目标段落"))
+                let index = target.lowerBound.utf16Offset(in: map.displayText)
+                let rawTarget = try XCTUnwrap(raw.range(of: "目标段落"))
+                XCTAssertEqual(map.originalByteOffset(atDisplayUTF16Index: index), raw[..<rawTarget.lowerBound].utf8.count)
+                let pageIndex = result.pageIndex(containingOriginalByteOffset: raw[..<rawTarget.lowerBound].utf8.count)
+                XCTAssertTrue(NSLocationInRange(index, result.pages[pageIndex].displayRange))
+            }
+        }
+    }
+
     func testPageSnapshotCannotOverrideAnchorEvenWhenPageCountMatches() {
         let text = String(repeating: "a", count: 1000)
         let source = NSAttributedString(string: text)
@@ -5947,9 +6053,47 @@ final class ReaderV2CoreTests: XCTestCase {
         )
         XCTAssertEqual(
             boundaryPage.usedHeight,
-            ceil(textHeight) + layout.paragraphSpacing * 1.65,
+            ceil(textHeight) + layout.lineSpacing + layout.paragraphSpacing,
             accuracy: 0.0001
         )
+    }
+
+    func testScrollParagraphBoundariesUseActualBodyAndTitleSpacingWithoutClippingText() throws {
+        for (lineSpacing, paragraphSpacing) in [(CGFloat(12), CGFloat(0)), (16, 4), (14, 14)] {
+            var layout = ReaderLayout.phone
+            layout.fontSize = 20
+            layout.lineSpacing = lineSpacing
+            layout.paragraphSpacing = paragraphSpacing
+            layout.titleLineSpacing = 3
+            layout.titleParagraphSpacing = 27
+            let result = PaibanManager(layout: layout).divideText(
+                Array(repeating: "短句正文。", count: 8).joined(separator: "\n"),
+                chapterTitle: "标题", chapterIndex: 0,
+                pageSize: CGSize(width: 260, height: 40), returnsHeights: true)
+            let source = try XCTUnwrap(result.pages.first?.sourceAttributedText)
+            let nsText = source.string as NSString
+            var checkedBody = false
+            var checkedTitle = false
+            for page in result.pages {
+                // 用交付给绘制器的真实切片和高度建帧，验证去掉建议尺寸测量后仍完整容纳正文。
+                let framesetter = CTFramesetterCreateWithAttributedString(page.attributedText)
+                let path = CGPath(rect: CGRect(x: 0, y: 0, width: 260, height: page.usedHeight), transform: nil)
+                let frame = CTFramesetterCreateFrame(framesetter,
+                    CFRange(location: 0, length: page.attributedText.length), path, nil)
+                XCTAssertEqual(CTFrameGetVisibleStringRange(frame).length, page.attributedText.length)
+                let end = NSMaxRange(page.displayRange)
+                guard end < source.length else { continue }
+                let boundary = nsText.substring(with: NSRange(location: end - 1, length: 1)) == "\n"
+                    || nsText.substring(with: NSRange(location: end, length: 1)) == "\n"
+                guard boundary else { continue }
+                let style = try XCTUnwrap(source.attribute(.paragraphStyle, at: end - 1, effectiveRange: nil) as? NSParagraphStyle)
+                let textHeight = readerV2MeasuredTextHeight(page.attributedText, fittingWidth: 260, fallback: 40)
+                XCTAssertEqual(page.usedHeight - ceil(textHeight), style.lineSpacing + style.paragraphSpacing, accuracy: 0.0001)
+                if end <= "标题\n".utf16.count { checkedTitle = true } else { checkedBody = true }
+            }
+            XCTAssertTrue(checkedBody, "应覆盖正文段落跨切片")
+            XCTAssertTrue(checkedTitle, "标题跨切片应使用标题的行距和段距")
+        }
     }
 
     func testPaibanManagerPaginatesSingleChapterIntoContinuousRanges() {
@@ -8649,22 +8793,11 @@ final class ReaderV2CoreTests: XCTestCase {
         }
         let frameRange = CFRange(location: 0, length: attributedText.length)
         let framesetter = CTFramesetterCreateWithAttributedString(attributedText)
-        let size = CTFramesetterSuggestFrameSizeWithConstraints(
-            framesetter,
-            frameRange,
-            nil,
-            CGSize(width: max(1, fittingWidth), height: CGFloat.greatestFiniteMagnitude),
-            nil
-        )
-        let suggestedHeight = size.height.isFinite ? size.height : fallback
-        return max(
-            suggestedHeight,
-            readerV2MeasuredLineHeight(
-                framesetter: framesetter,
-                frameRange: frameRange,
-                fittingWidth: fittingWidth,
-                fallback: fallback
-            )
+        return readerV2MeasuredLineHeight(
+            framesetter: framesetter,
+            frameRange: frameRange,
+            fittingWidth: fittingWidth,
+            fallback: fallback
         )
     }
 

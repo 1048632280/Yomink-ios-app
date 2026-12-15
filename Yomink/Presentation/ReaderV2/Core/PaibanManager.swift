@@ -137,8 +137,8 @@ struct PaibanManager {
             from: sourceText ?? ReaderTextFilter.identityFilteredText(for: text),
             chapterTitle: title
         )
-        let attributedText = attributedText(
-            text: positionMap.displayText,
+        let attributedText = styledDisplayText(
+            positionMap.displayText,
             chapterTitle: title
         )
         var result = paginate(
@@ -194,6 +194,11 @@ struct PaibanManager {
             fullText = "\(title)\n\(body)"
         }
 
+        return styledDisplayText(fullText, chapterTitle: title)
+    }
+
+    // 展示文本已经携带原文映射，此处只赋属性，不能再次删改字符。
+    private func styledDisplayText(_ fullText: String, chapterTitle title: String) -> NSAttributedString {
         let attributed = NSMutableAttributedString(string: fullText)
         guard attributed.length > 0 else {
             return attributed
@@ -207,7 +212,7 @@ struct PaibanManager {
         let titleAttributeRange = titleTextRange.map {
             NSRange(
                 location: $0.location,
-                length: min(fullRange.length, $0.length + (body.isEmpty ? 0 : 1))
+                length: min(fullRange.length, $0.length + (fullRange.length > $0.length ? 1 : 0))
             )
         }
         let bodyStart = titleAttributeRange.map { NSMaxRange($0) } ?? 0
@@ -323,12 +328,14 @@ struct PaibanManager {
                 normalizesTrailingParagraphSpacing: returnsHeights
             )
             let height = returnsHeights
-                ? Self.suggestedHeight(
+                ? Self.measuredHeight(
                     for: pageAttributedText,
                     fittingWidth: pageRect.width,
                     fallback: pageRect.height
                 ) + Self.trailingSpacing(
                     for: stitchingContext,
+                    paragraphStyle: attributedText.attribute(.paragraphStyle,
+                        at: NSMaxRange(range) - 1, effectiveRange: nil) as? NSParagraphStyle,
                     layout: layout
                 )
                 : pageRect.height
@@ -506,14 +513,15 @@ struct PaibanManager {
 
     private static func trailingSpacing(
         for stitchingContext: PageStitchingContext,
+        paragraphStyle: NSParagraphStyle?,
         layout: ReaderLayout
     ) -> CGFloat {
         guard stitchingContext.hasFollowingText else {
             return chapterBreakSpacing(layout: layout)
         }
-        return stitchingContext.continuesToNext
-            ? max(0, layout.lineSpacing)
-            : max(0, layout.paragraphSpacing * 1.65)
+        let lineSpacing = paragraphStyle?.lineSpacing ?? layout.lineSpacing
+        let paragraphSpacing = paragraphStyle?.paragraphSpacing ?? layout.paragraphSpacing
+        return max(0, lineSpacing + (stitchingContext.continuesToNext ? 0 : paragraphSpacing))
     }
 
     private static func chapterBreakSpacing(layout: ReaderLayout) -> CGFloat {
@@ -557,47 +565,20 @@ struct PaibanManager {
         return character.rangeOfCharacter(from: .newlines) != nil
     }
 
-    private static func suggestedHeight(
+    private static func measuredHeight(
         for attributedText: NSAttributedString,
-        range: NSRange? = nil,
         fittingWidth: CGFloat,
         fallback: CGFloat
     ) -> CGFloat {
-        guard attributedText.length > 0 else {
-            return max(1, fallback)
-        }
-        let frameRange: CFRange
-        if let range {
-            let start = min(max(range.location, 0), attributedText.length)
-            let end = min(max(range.location + range.length, start), attributedText.length)
-            frameRange = CFRange(location: start, length: max(end - start, 0))
-        } else {
-            frameRange = CFRange(location: 0, length: attributedText.length)
-        }
-        guard frameRange.length > 0 else {
-            return max(1, fallback)
-        }
+        guard attributedText.length > 0 else { return max(1, fallback) }
+        // 切片已调整首行缩进和末段间距，只对最终绘制文本建一次测量帧。
         let framesetter = CTFramesetterCreateWithAttributedString(attributedText)
-        let constraint = CGSize(
-            width: max(1, fittingWidth),
-            height: CGFloat.greatestFiniteMagnitude
-        )
-        let size = CTFramesetterSuggestFrameSizeWithConstraints(
-            framesetter,
-            frameRange,
-            nil,
-            constraint,
-            nil
-        )
-        let suggestedHeight = size.height.isFinite ? size.height : fallback
-        let frameHeight = measuredLineHeight(
+        return max(1, ceil(measuredLineHeight(
             framesetter: framesetter,
-            frameRange: frameRange,
+            frameRange: CFRange(location: 0, length: attributedText.length),
             fittingWidth: fittingWidth,
             fallback: fallback
-        )
-        let measuredHeight = max(suggestedHeight, frameHeight)
-        return max(1, ceil(measuredHeight))
+        )))
     }
 
     private static func measuredLineHeight(

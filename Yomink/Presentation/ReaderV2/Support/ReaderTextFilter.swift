@@ -341,12 +341,13 @@ private extension FilteredReaderText {
         return slicing(NSRange(start..<end, in: displayText))
     }
 
+    private static let lineBreakExpression = try! NSRegularExpression(
+        pattern: #"\s*[\r\n\u0085\u2028\u2029\u000B\u000C]+\s*"#
+    )
+
     func normalizingLineBreaks() -> FilteredReaderText {
-        guard let expression = try? NSRegularExpression(pattern: #"\s*[\r\n]+\s*"#) else {
-            return self
-        }
         let nsText = displayText as NSString
-        let matches = expression.matches(in: displayText, range: NSRange(location: 0, length: nsText.length))
+        let matches = Self.lineBreakExpression.matches(in: displayText, range: NSRange(location: 0, length: nsText.length))
         var parts: [String] = []
         var offsets: [Int] = []
         var cursor = 0
