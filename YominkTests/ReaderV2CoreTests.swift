@@ -329,10 +329,12 @@ final class ReaderV2CoreTests: XCTestCase {
         let configuration = try XCTUnwrap(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: IndexPath(row: 0, section: 0)))
         XCTAssertTrue(configuration.performsFirstActionWithFullSwipe)
         let action = try XCTUnwrap(configuration.actions.first)
-        XCTAssertEqual(action.style, .normal)
+        XCTAssertEqual(action.style, .destructive)
         XCTAssertEqual(action.backgroundColor, .systemRed)
+        XCTAssertNil(action.image)
         action.handler(action, UIView()) { XCTAssertTrue($0) }
         XCTAssertTrue(model.items.isEmpty, "无需等待数据库即可完成滑动删除")
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 0, "原生动作内已同步删行，无需桥接再触发一次折叠")
         render()
         XCTAssertTrue(controller.tableView === table)
         XCTAssertEqual(table.numberOfRows(inSection: 0), 0)
@@ -340,6 +342,27 @@ final class ReaderV2CoreTests: XCTestCase {
         render()
         action.handler(action, UIView()) { XCTAssertFalse($0) }
         XCTAssertEqual(table.numberOfRows(inSection: 0), 0)
+    }
+
+    @MainActor
+    func testHistoryLongTitleIsDisplayOnlyAndLeavesTimeVisibleOnNarrowScreen() throws {
+        var book = makeBookFixture().book
+        book.title = String(repeating: "超长小说书名🙂", count: 12)
+        let item = ReadingHistoryItem(id: UUID(), book: book, chapterTitle: nil, offset: 0, readAt: Date())
+        let cell = ReadingHistoryCell(style: .default, reuseIdentifier: nil)
+        cell.configure(item: item, dateText: "3分钟前")
+        cell.frame = CGRect(x: 0, y: 0, width: 320, height: 60)
+        cell.setNeedsLayout()
+        cell.layoutIfNeeded()
+        let labels = cell.contentView.subviews.compactMap { $0 as? UILabel }
+        let title = try XCTUnwrap(labels.first { $0.text?.hasSuffix("…") == true })
+        let time = try XCTUnwrap(labels.first { $0.text == "3分钟前" })
+        XCTAssertEqual(title.text, String(book.title.prefix(16)) + "…")
+        XCTAssertGreaterThan(time.bounds.width, 0)
+        XCTAssertLessThanOrEqual(title.frame.maxX + 12, time.frame.minX + 1)
+        XCTAssertLessThanOrEqual(time.frame.maxX, cell.contentView.bounds.maxX - 15)
+        XCTAssertTrue(cell.accessibilityLabel?.contains(book.title) == true)
+        XCTAssertEqual(ReadingHistoryCell.displayTitle("短书名"), "短书名")
     }
 
     @MainActor

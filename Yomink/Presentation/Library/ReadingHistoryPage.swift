@@ -208,21 +208,12 @@ final class ReadingHistoryTableController: UITableViewController {
     }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { items.count }
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "history") ?? UITableViewCell(style: .value1, reuseIdentifier: "history")
+        let cell = tableView.dequeueReusableCell(withIdentifier: "history") ?? ReadingHistoryCell(style: .default, reuseIdentifier: "history")
         configure(cell, item: items[indexPath.row])
         return cell
     }
     private func configure(_ cell: UITableViewCell, item: ReadingHistoryItem) {
-        cell.backgroundColor = .secondarySystemGroupedBackground
-        cell.textLabel?.text = item.book.title
-        cell.textLabel?.font = .preferredFont(forTextStyle: .body)
-        cell.textLabel?.adjustsFontForContentSizeCategory = true
-        cell.textLabel?.lineBreakMode = .byTruncatingTail
-        cell.detailTextLabel?.text = Self.dateFormatter.localizedString(for: item.readAt, relativeTo: Date())
-        cell.detailTextLabel?.font = .preferredFont(forTextStyle: .subheadline)
-        cell.detailTextLabel?.adjustsFontForContentSizeCategory = true
-        cell.detailTextLabel?.textColor = .secondaryLabel
-        cell.detailTextLabel?.setContentCompressionResistancePriority(.required, for: .horizontal)
+        (cell as? ReadingHistoryCell)?.configure(item: item, dateText: Self.dateFormatter.localizedString(for: item.readAt, relativeTo: Date()))
     }
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
@@ -231,11 +222,13 @@ final class ReadingHistoryTableController: UITableViewController {
     override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
         guard !isClearing, items.indices.contains(indexPath.row) else { return nil }
         let item = items[indexPath.row]
-        let action = UIContextualAction(style: .normal, title: NSLocalizedString("library.delete", comment: "")) { [weak self] _, _, completion in
-            guard let self, !isClearing, items.contains(where: { $0.book.id == item.book.id }) else { completion(false); return }
-            // 先交还原生左滑状态，再由模型变化统一删行，不在回调里禁用或拉扯动作按钮。
-            completion(true)
+        let action = UIContextualAction(style: .destructive, title: NSLocalizedString("library.delete", comment: "")) { [weak self] _, _, completion in
+            guard let self, !isClearing, let row = items.firstIndex(where: { $0.book.id == item.book.id }) else { completion(false); return }
+            // 先同步表快照和模型，整次删除只在这里向左滑出；桥接刷新不再二次折叠。
+            items.remove(at: row)
             onDelete(item)
+            tableView.deleteRows(at: [IndexPath(row: row, section: 0)], with: UIAccessibility.isReduceMotionEnabled ? .none : .left)
+            completion(true)
         }
         action.backgroundColor = .systemRed
         let configuration = UISwipeActionsConfiguration(actions: [action])
@@ -247,4 +240,50 @@ final class ReadingHistoryTableController: UITableViewController {
         formatter.unitsStyle = .short
         return formatter
     }()
+}
+
+/// 明确约束时间宽度优先，标题按字符和剩余空间双重截断，仅改变显示。
+final class ReadingHistoryCell: UITableViewCell {
+    private let bookTitle = UILabel()
+    private let date = UILabel()
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        backgroundColor = .secondarySystemGroupedBackground
+        bookTitle.font = .preferredFont(forTextStyle: .body)
+        date.font = .preferredFont(forTextStyle: .subheadline)
+        for label in [bookTitle, date] {
+            label.adjustsFontForContentSizeCategory = true
+            label.numberOfLines = 1
+            label.translatesAutoresizingMaskIntoConstraints = false
+            contentView.addSubview(label)
+        }
+        bookTitle.lineBreakMode = .byTruncatingTail
+        bookTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        date.textColor = .secondaryLabel
+        date.textAlignment = .right
+        date.setContentHuggingPriority(.required, for: .horizontal)
+        date.setContentCompressionResistancePriority(.required, for: .horizontal)
+        NSLayoutConstraint.activate([
+            bookTitle.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            bookTitle.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 13),
+            bookTitle.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -13),
+            date.leadingAnchor.constraint(greaterThanOrEqualTo: bookTitle.trailingAnchor, constant: 12),
+            date.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
+            date.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 50)
+        ])
+    }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    static func displayTitle(_ title: String) -> String {
+        title.count > 16 ? String(title.prefix(16)) + "…" : title
+    }
+
+    func configure(item: ReadingHistoryItem, dateText: String) {
+        bookTitle.text = Self.displayTitle(item.book.title)
+        date.text = dateText
+        accessibilityLabel = item.book.title + "，" + dateText
+    }
 }

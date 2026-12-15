@@ -321,12 +321,16 @@ struct RandomPickerHistoryCard: View {
     }
 }
 
-/// 最近记录分两步抽出旧卡、推入首位，所有过渡都裁剪在白卡内部。
+/// 卡片显示身份与书籍 ID 分离，退出与新插入不会被 SwiftUI 合并成跨卡片移动。
 struct RandomPickerHistoryStrip: View {
     let books: [Book]
     let drawCount: Int
     let onOpenBook: (Book) -> Void
-    @State private var displayed: [Book] = []
+    private struct Card: Identifiable {
+        let id = UUID()
+        var book: Book
+    }
+    @State private var displayed: [Card] = []
     @State private var initialized = false
     @State private var lastDrawCount = 0
     private struct Update: Hashable {
@@ -336,42 +340,79 @@ struct RandomPickerHistoryStrip: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 14) {
-                    if books.isEmpty {
-                        Text("randomPicker.history.empty").font(.subheadline).foregroundColor(.secondary)
-                            .frame(minHeight: 90)
+        ZStack {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 14) {
+                        ForEach(displayed) { card in
+                            Button { onOpenBook(card.book) } label: { RandomPickerHistoryCard(book: card.book) }
+                                .buttonStyle(.plain).id(card.id)
+                                .transition(.asymmetric(insertion: .move(edge: .leading).combined(with: .opacity),
+                                    removal: .offset(y: -36).combined(with: .opacity)))
+                        }
+                    }.padding(14).frame(minHeight: 118, alignment: .topLeading).id("history-start")
+                }
+                .task(id: Update(ids: books.map(\.id), count: drawCount)) {
+                    let target = books
+                    guard initialized else {
+                        withoutAnimation { displayed = target.map { Card(book: $0) }; lastDrawCount = drawCount; initialized = true }
+                        return
                     }
-                    ForEach(displayed) { book in
-                        Button { onOpenBook(book) } label: { RandomPickerHistoryCard(book: book) }
-                            .buttonStyle(.plain).id(book.id)
-                            .transition(.asymmetric(insertion: .move(edge: .leading).combined(with: .opacity),
-                                removal: .offset(y: -36).combined(with: .opacity)))
+                    let newDraw = lastDrawCount != drawCount
+                    lastDrawCount = drawCount
+                    guard let first = target.first else { withoutAnimation { displayed = [] }; return }
+                    guard newDraw || displayed.map(\.book.id) != target.map(\.id) else {
+                        withoutAnimation {
+                            displayed = displayed.map { old in
+                                var card = old
+                                if let book = target.first(where: { $0.id == old.book.id }) { card.book = book }
+                                return card
+                            }
+                        }
+                        return
                     }
-                }.padding(14).frame(minHeight: 118, alignment: .topLeading)
+                    if reduceMotion { withoutAnimation { displayed = target.map { Card(book: $0) } }; return }
+                    let removed = displayed.filter { old in old.book.id == first.id || !target.contains(where: { $0.id == old.book.id }) }
+                    if !removed.isEmpty {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            displayed.removeAll { card in removed.contains(where: { $0.id == card.id }) }
+                        }
+                        do { try await Task.sleep(nanoseconds: 190_000_000) } catch { return }
+                    }
+                    guard !Task.isCancelled else { return }
+                    // 定位先完成且不参与动画；插入只负责推入，不与滚动叠加。
+                    withoutAnimation {
+                        // 新结果可打断上轮退出阶段，按最新尾部快照补齐，不让旧任务留下缺卡。
+                        displayed = target.dropFirst().map { book in
+                            if var existing = displayed.first(where: { $0.book.id == book.id }) {
+                                existing.book = book
+                                return existing
+                            }
+                            return Card(book: book)
+                        }
+                        proxy.scrollTo("history-start", anchor: .leading)
+                    }
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    let inserted = Card(book: first)
+                    withAnimation(.easeOut(duration: 0.24)) {
+                        displayed.insert(inserted, at: 0)
+                    }
+                }
             }
-            .task(id: Update(ids: books.map(\.id), count: drawCount)) {
-                guard initialized else { displayed = books; lastDrawCount = drawCount; initialized = true; return }
-                let newDraw = lastDrawCount != drawCount
-                lastDrawCount = drawCount
-                let target = books
-                guard let first = target.first else { displayed = []; return }
-                guard newDraw || displayed.map(\.id) != target.map(\.id) else { displayed = target; return }
-                if reduceMotion { displayed = target; return }
-                // 不让同一本书横穿其他卡片：先移出旧位置，再从白卡左侧推入。
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    displayed.removeAll { old in old.id == first.id || !target.contains(where: { $0.id == old.id }) }
-                }
-                do { try await Task.sleep(nanoseconds: 190_000_000) } catch { return }
-                guard !Task.isCancelled else { return }
-                withAnimation(.easeOut(duration: 0.24)) {
-                    displayed = target
-                    proxy.scrollTo(first.id, anchor: .leading)
-                }
+            if books.isEmpty {
+                Text("randomPicker.history.empty").font(.subheadline).foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 118).allowsHitTesting(false)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 118, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 118)
         .clipped()
+    }
+
+    private func withoutAnimation(_ update: () -> Void) {
+        var transaction = Transaction()
+        transaction.animation = nil
+        transaction.disablesAnimations = true
+        withTransaction(transaction, update)
     }
 }
