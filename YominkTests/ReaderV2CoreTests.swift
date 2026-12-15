@@ -6771,6 +6771,9 @@ final class ReaderV2CoreTests: XCTestCase {
             + "第二章 继续\n" + String(repeating: "后续正文。\n", count: 100)).utf8).write(to: source)
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository).importBook(from: source)
+        let chapters = try await repository.fetchChapters(bookID: book.id)
+        XCTAssertFalse(chapters.isEmpty, "必须先确认导入的章节存在，不能把数据问题报成界面等待超时")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try fixture.fileStore.url(forRelativePath: book.sourcePath).path))
         var settings = ReaderSettings.default
         settings.pageMode = .scroll
         settings.theme = .paper
@@ -6785,8 +6788,13 @@ final class ReaderV2CoreTests: XCTestCase {
         reader.loadViewIfNeeded()
         reader.beginAppearanceTransition(true, animated: false)
         reader.endAppearanceTransition()
+        // 从保存的滚动模式开始开书，并在首次显示前改变宽度，验证布局重入不会丢掉开书请求。
         try await waitForImportUI {
-            reader.view.frame = window.bounds
+            reader.children.contains { $0 is ReaderScrollContainer }
+        }
+        let resizedBounds = CGRect(x: 0, y: 0, width: 370, height: 844)
+        try await waitForImportUI {
+            reader.view.frame = resizedBounds
             reader.view.setNeedsLayout()
             reader.view.layoutIfNeeded()
             guard let container = reader.children.compactMap({ $0 as? ReaderScrollContainer }).first else { return false }

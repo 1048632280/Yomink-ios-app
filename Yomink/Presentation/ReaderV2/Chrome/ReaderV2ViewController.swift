@@ -63,6 +63,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     private var loadedScrollChapterIndexes: [Int] = []
     private var currentPageModel: ReaderPageModel?
     private var pendingInitialRecord: ReaderRecord?
+    private var openingRecord: ReaderRecord?
     private var lastPaginationSize = CGSize.zero
     private var isViewVisible = false
     private var closesMenuAfterAuxiliaryReturn = false
@@ -557,7 +558,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     private func recordForCurrentPage() -> ReaderRecord? {
         let model = (activeContainer as? ReaderScrollContainer)?.topVisiblePageModel() ?? currentPageModel
         guard let model else {
-            return pendingInitialRecord
+            return openingRecord ?? pendingInitialRecord
         }
         guard model.isNormal else {
             return nil
@@ -832,6 +833,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         loadedScrollChapterIndexes.removeAll()
         currentPageModel = nil
         pendingInitialRecord = nil
+        openingRecord = nil
         progressWriter = nil
         openedAt = Date()
         lastPaginationSize = .zero
@@ -885,7 +887,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         guard changed else {
             return
         }
-        let record = pendingInitialRecord == nil ? recordForCurrentPage() : nil
+        let record = pendingInitialRecord == nil ? (openingRecord ?? recordForCurrentPage()) : nil
         clearTextSelection()
         lastPaginationSize = size
         openTask?.cancel()
@@ -916,6 +918,8 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         cancelPendingAutoRead()
         openGeneration += 1
         let generation = openGeneration
+        // 首屏完成前还没有 currentPageModel，尺寸变化时必须沿用正在打开的原文锚点。
+        openingRecord = record
         if showsLoading {
             showLoading(true)
         }
@@ -925,6 +929,10 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             loadedScrollChapterIndexes.removeAll()
         }
         openTask = Task { [weak self] in
+            defer {
+                // 旧任务取消后不能清掉新一轮开书的锚点。
+                if let self, self.openGeneration == generation { self.openingRecord = nil }
+            }
             do {
                 guard let self else {
                     return
