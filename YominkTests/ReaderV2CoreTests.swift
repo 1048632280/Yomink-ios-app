@@ -616,10 +616,10 @@ final class ReaderV2CoreTests: XCTestCase {
     @MainActor
     func testBookSearchTextFieldPreservesMarkedTextAndCancelsPendingFocus() async throws {
         var draft = ""
-        var submissions = 0
+        var submittedKeywords: [String] = []
         let controller = UIHostingController(rootView: FocusableSearchTextField(
             text: Binding(get: { draft }, set: { draft = $0 }), placeholder: "搜索书籍", focusToken: 0,
-            isActive: true, onSubmit: { submissions += 1 }).frame(height: 44))
+            isActive: true, onSubmit: { submittedKeywords.append(draft) }).frame(height: 44))
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = controller
         window.makeKeyAndVisible()
@@ -639,13 +639,18 @@ final class ReaderV2CoreTests: XCTestCase {
         field.synchronizeText("历史加载导致重绘")
         XCTAssertEqual(field.text, "nvdi")
         XCTAssertEqual(draft, "")
-        field.unmarkText()
+        XCTAssertTrue(coordinator.textFieldShouldReturn(field))
+        XCTAssertNil(field.markedTextRange)
+        XCTAssertFalse(field.isFirstResponder)
+        XCTAssertEqual(draft, "nvdi")
+        XCTAssertEqual(submittedKeywords, ["nvdi"], "组字中直接按搜索也必须先同步关键词再提交")
+        XCTAssertTrue(field.becomeFirstResponder())
         field.text = "女帝"
         coordinator.textDidChange(field)
         XCTAssertEqual(draft, "女帝")
         XCTAssertTrue(coordinator.textFieldShouldReturn(field))
         XCTAssertFalse(field.isFirstResponder)
-        XCTAssertEqual(submissions, 1)
+        XCTAssertEqual(submittedKeywords, ["nvdi", "女帝"])
         field.focusWhenReady()
         field.isSearchActive = false
         for _ in 0..<20 { await Task.yield() }

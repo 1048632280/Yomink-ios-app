@@ -1054,30 +1054,31 @@ final class BookSearchEscapingTests: XCTestCase {
         XCTAssertEqual(favoriteBooksAfterCancel.map(\.id), [firstBook.id])
     }
 
-    private func insertBook(
-        title: String,
-        contentHash: String,
-        repository: GRDBLibraryRepository
-    ) async throws -> Book {
-        let bookID = UUID()
-        return try await repository.insertImportedBook(
-            ImportedBookDraft(
-                id: bookID,
-                title: title,
-                author: nil,
-                intro: nil,
-                fileName: "\(bookID.uuidString).txt",
-                fileSize: 10,
-                encoding: "utf-8",
-                wordCount: 2,
-                contentHash: contentHash,
-                chapters: [],
-                importedAt: Date(timeIntervalSince1970: 0),
-                importSourceDisplayPath: nil,
-                sourcePath: "Books/\(bookID.uuidString.lowercased())/content.txt"
-            )
+}
+
+private func insertBook(
+    title: String,
+    contentHash: String,
+    repository: GRDBLibraryRepository
+) async throws -> Book {
+    let bookID = UUID()
+    return try await repository.insertImportedBook(
+        ImportedBookDraft(
+            id: bookID,
+            title: title,
+            author: nil,
+            intro: nil,
+            fileName: "\(bookID.uuidString).txt",
+            fileSize: 10,
+            encoding: "utf-8",
+            wordCount: 2,
+            contentHash: contentHash,
+            chapters: [],
+            importedAt: Date(timeIntervalSince1970: 0),
+            importSourceDisplayPath: nil,
+            sourcePath: "Books/\(bookID.uuidString.lowercased())/content.txt"
         )
-    }
+    )
 }
 
 final class ImportServiceDuplicateTests: XCTestCase {

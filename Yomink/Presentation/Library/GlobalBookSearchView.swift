@@ -334,9 +334,11 @@ struct FocusableSearchTextField: UIViewRepresentable {
         }
         func textFieldDidChangeSelection(_ textField: UITextField) { textDidChange(textField) }
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-            textDidChange(textField)
             (textField as? SearchTextField)?.cancelPendingFocus()
+            // 搜索键显式结束组字并同步最终文本，不依赖收键盘后的编辑事件。
+            textField.unmarkText()
             textField.resignFirstResponder()
+            text = textField.text ?? ""
             onSubmit()
             return true
         }
