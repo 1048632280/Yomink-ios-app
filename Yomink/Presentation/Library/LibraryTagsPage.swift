@@ -115,7 +115,10 @@ struct LibraryTagsPage: View {
             HStack {
                 Text(verbatim: usage.tag.name).foregroundColor(.primary).lineLimit(1)
                 Spacer()
-                Text(verbatim: countText(for: usage.bookCount)).foregroundColor(.secondary)
+                Text(verbatim: countText(for: usage.bookCount))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(Color(uiColor: .tertiaryLabel))

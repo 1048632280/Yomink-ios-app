@@ -152,6 +152,7 @@ final class LibraryNavigationTransitions: NSObject, UINavigationControllerDelega
     private var drawerPushAnimator: LibraryDrawerPagePushAnimator?
 
     func install(on navigation: UINavigationController, root: UIViewController) {
+        let isNewNavigation = self.navigation !== navigation
         self.root = root
         self.navigation = navigation
         // 返回文字属于上一页的导航项，仅覆盖书架，不修改二级页面的默认标题。
@@ -160,7 +161,9 @@ final class LibraryNavigationTransitions: NSObject, UINavigationControllerDelega
             popGesture = navigation.interactivePopGestureRecognizer
             previousPopDelegate = popGesture?.delegate
         }
-        if navigation.delegate !== self {
+        // 子页面可临时接管代理并转发给本对象，重复安装不能反过来保存子页面形成闭环。
+        if navigation.delegate !== self,
+           isNewNavigation || navigation.delegate == nil || navigation.delegate === previousDelegate {
             previousDelegate = navigation.delegate
             navigation.delegate = self
         }

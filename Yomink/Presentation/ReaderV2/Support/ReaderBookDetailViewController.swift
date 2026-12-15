@@ -13,6 +13,7 @@ final class ReaderBookDetailViewController: UIViewController {
     private let scrollView = UIScrollView()
     private let stackView = UIStackView()
     private let introLabel = UILabel()
+    private var introMeasuredWidth: CGFloat = 0
     private let tagBubbleWrapView = ReaderTagBubbleWrapView()
     private var tags: [BookTag] = []
 
@@ -185,6 +186,7 @@ final class ReaderBookDetailViewController: UIViewController {
 
     private func introCard() -> UIView {
         let titleLabel = sectionTitle(NSLocalizedString("reader.bookDetail.intro", comment: ""))
+        introMeasuredWidth = 0
         introLabel.text = displayedIntro
         introLabel.font = .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
         introLabel.adjustsFontForContentSizeCategory = true
@@ -199,8 +201,18 @@ final class ReaderBookDetailViewController: UIViewController {
     }
 
     private func updateIntroLayout() {
-        // 只显示 160pt 内的完整行，末行由 UILabel 原生尾部省略，不改变保存的全文。
-        introLabel.numberOfLines = max(1, Int(160 / introLabel.font.lineHeight))
+        let width = introLabel.bounds.width
+        guard width > 0, width != introMeasuredWidth, let font = introLabel.font else { return }
+        introMeasuredWidth = width
+        // UIFont 行高只给出起始行数，最终用 UILabel 自身测量中文、Emoji 等字体回退后的高度。
+        var lines = max(1, Int(160 / font.lineHeight))
+        let measuringBounds = CGRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude)
+        while lines > 1,
+              ceil(introLabel.textRect(forBounds: measuringBounds, limitedToNumberOfLines: lines).height) > 160 {
+            lines -= 1
+        }
+        // 省略仍交给 UILabel，不修改保存的简介全文。
+        introLabel.numberOfLines = lines
     }
 
     private func catalogCard() -> UIView {

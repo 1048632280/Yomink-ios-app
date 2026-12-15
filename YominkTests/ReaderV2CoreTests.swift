@@ -2522,6 +2522,9 @@ final class ReaderV2CoreTests: XCTestCase {
             XCTAssertLessThanOrEqual(label.bounds.height, 160)
             XCTAssertEqual(label.lineBreakMode, .byTruncatingTail)
             XCTAssertGreaterThan(label.numberOfLines, 0)
+            let textBounds = CGRect(x: 0, y: 0, width: label.bounds.width, height: .greatestFiniteMagnitude)
+            XCTAssertLessThanOrEqual(ceil(label.textRect(forBounds: textBounds, limitedToNumberOfLines: label.numberOfLines).height), 160,
+                                     "实际文字行必须完整容纳，不能只靠高度约束压住")
             XCTAssertFalse(views(page.view).contains { $0.accessibilityIdentifier == "book-detail-intro-toggle" })
             XCTAssertNil(page.navigationItem.leftBarButtonItem, "返回项应由系统导航栏生成")
             XCTAssertEqual(page.navigationItem.backButtonTitle, NSLocalizedString("common.back", comment: ""))
@@ -2633,6 +2636,10 @@ final class ReaderV2CoreTests: XCTestCase {
         let fixture = makeBookFixture()
         let root = UIViewController()
         let navigation = UINavigationController(rootViewController: root)
+        let originalDelegate = BookEditorNavigationTestDelegate()
+        navigation.delegate = originalDelegate
+        let transitions = LibraryNavigationTransitions()
+        transitions.install(on: navigation, root: root)
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = navigation
         window.makeKeyAndVisible()
@@ -2658,6 +2665,14 @@ final class ReaderV2CoreTests: XCTestCase {
         author.text = "修改后的作者"
         XCTAssertTrue(editor.hasUnsavedChanges)
         XCTAssertTrue(navigation.delegate === editor, "离场起手前必须由编辑页保护导航")
+        // 模拟旋转和 SwiftUI 重绘反复安装书架代理，不能抢占编辑页或改变原代理链。
+        for _ in 0..<3 {
+            transitions.install(on: navigation, root: root)
+            XCTAssertTrue(navigation.delegate === editor)
+            XCTAssertEqual(editor.navigationControllerSupportedInterfaceOrientations(navigation), .portrait)
+            XCTAssertEqual(editor.navigationControllerPreferredInterfaceOrientationForPresentation(navigation), .portrait)
+            XCTAssertNil(editor.navigationController(navigation, animationControllerFor: .push, from: editor, to: UIViewController()))
+        }
         navigation.popViewController(animated: true)
         try await waitForImportUI { editor.presentedViewController is UIAlertController && navigation.transitionCoordinator == nil }
         let alert = try XCTUnwrap(editor.presentedViewController as? UIAlertController)
@@ -2678,7 +2693,78 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertFalse(editor.hasUnsavedChanges)
         navigation.popViewController(animated: true)
         try await waitForImportUI { navigation.topViewController === root && navigation.transitionCoordinator == nil }
-        XCTAssertNil(navigation.delegate, "真正离场后应归还原来的导航代理")
+        XCTAssertTrue(navigation.delegate === transitions, "真正离场后应归还书架代理")
+        transitions.install(on: navigation, root: root)
+        XCTAssertEqual(transitions.navigationControllerSupportedInterfaceOrientations(navigation), .portrait)
+        XCTAssertEqual(transitions.navigationControllerPreferredInterfaceOrientationForPresentation(navigation), .portrait)
+        XCTAssertGreaterThan(originalDelegate.orientationQueries, 3, "最初的代理必须保留并继续接收转发")
+    }
+
+    @MainActor
+    func testBookEditorKeepsNativeReturnBlockedUntilDelayedSaveCompletes() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: repository, bookDetailsSaveGate: gate)
+        let root = UIViewController()
+        let navigation = UINavigationController(rootViewController: root)
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        var saved: Book?
+        let editor = ReaderBookDetailEditViewController(book: book, repository: delayed) { saved = $0 }
+        navigation.pushViewController(editor, animated: false)
+        try await waitForImportUI { editor.navigationItem.rightBarButtonItem?.isEnabled == true }
+        func views(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { views($0) } }
+        let title = try XCTUnwrap(views(editor.view).compactMap { $0 as? UITextField }.first)
+        title.text = "延迟写入的新书名"
+        title.sendActions(for: .editingChanged)
+        _ = editor.perform(try XCTUnwrap(editor.navigationItem.rightBarButtonItem?.action))
+        try await waitForReviewGate(gate)
+        XCTAssertNotNil(editor.navigationController(navigation, animationControllerFor: .pop, from: editor, to: root))
+        navigation.popViewController(animated: true)
+        try await waitForImportUI { navigation.transitionCoordinator == nil && navigation.topViewController === editor }
+        XCTAssertNil(editor.presentedViewController, "保存途中阻止返回，不弹出放弃保存提示")
+        XCTAssertNil(saved)
+        XCTAssertFalse(editor.gestureRecognizerShouldBegin(try XCTUnwrap(navigation.interactivePopGestureRecognizer)))
+        await gate.release()
+        try await waitForImportUI { saved != nil && navigation.topViewController === root && navigation.transitionCoordinator == nil }
+        XCTAssertEqual(saved?.title, "延迟写入的新书名")
+        XCTAssertNil(navigation.delegate)
+    }
+
+    @MainActor
+    func testBookEditorOuterScrollFollowsCaretAfterGrowingIntroAndMovingSelection() async throws {
+        let fixture = makeBookFixture()
+        let editor = ReaderBookDetailEditViewController(book: fixture.book, repository: PreviewLibraryRepository(), onSaved: { _ in })
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = editor
+        window.makeKeyAndVisible()
+        defer { editor.view.endEditing(true); window.isHidden = true; window.rootViewController = nil }
+        try await waitForImportUI { editor.viewIfLoaded?.window != nil }
+        editor.view.layoutIfNeeded()
+        func views(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { views($0) } }
+        let intro = try XCTUnwrap(views(editor.view).compactMap { $0 as? UITextView }.first)
+        let scroll = try XCTUnwrap(editor.view.subviews.compactMap { $0 as? UIScrollView }.first)
+        XCTAssertTrue(intro.becomeFirstResponder())
+        intro.text = String(repeating: "持续输入的长简介。\n", count: 100)
+        intro.selectedRange = NSRange(location: (intro.text as NSString).length, length: 0)
+        editor.textViewDidChange(intro)
+        editor.view.layoutIfNeeded()
+        let end = try XCTUnwrap(intro.selectedTextRange?.end)
+        let bottomCaret = intro.convert(intro.caretRect(for: end), to: scroll)
+        XCTAssertLessThanOrEqual(bottomCaret.maxY, scroll.bounds.maxY + 1)
+        XCTAssertGreaterThan(scroll.contentOffset.y, 0)
+        intro.selectedRange = NSRange(location: 0, length: 0)
+        editor.textViewDidChangeSelection(intro)
+        let start = try XCTUnwrap(intro.selectedTextRange?.end)
+        let topCaret = intro.convert(intro.caretRect(for: start), to: scroll)
+        XCTAssertGreaterThanOrEqual(topCaret.minY, scroll.bounds.minY - 1)
+        XCTAssertFalse(intro.isScrollEnabled)
     }
 
     @MainActor
@@ -6201,6 +6287,7 @@ private actor ModuleReviewGate {
 
 private struct ModuleReviewRepository: LibraryRepository {
     let base: any LibraryRepository
+    var bookDetailsSaveGate: ModuleReviewGate? = nil
     var tagsGate: ModuleReviewGate? = nil
     var tagLoadAttempts: TagLoadAttempts? = nil
     var moveGate: ModuleReviewGate? = nil
@@ -6300,6 +6387,7 @@ private struct ModuleReviewRepository: LibraryRepository {
     }
 
     func updateBookDetails(id: UUID, title: String, author: String?, intro: String?, tagIDs: Set<UUID>?) async throws -> Book {
+        if let bookDetailsSaveGate { await bookDetailsSaveGate.wait() }
         return try await base.updateBookDetails(id: id, title: title, author: author, intro: intro, tagIDs: tagIDs)
     }
 
@@ -6653,5 +6741,18 @@ private actor TagLoadAttempts {
     func read() throws {
         count += 1
         if count == 1 { throw NSError(domain: "标签读取测试", code: 1) }
+    }
+}
+
+/// 验证书架与编辑页临时代理不会丢失最初的系统代理。
+@MainActor
+private final class BookEditorNavigationTestDelegate: NSObject, UINavigationControllerDelegate {
+    var orientationQueries = 0
+    func navigationControllerSupportedInterfaceOrientations(_ navigationController: UINavigationController) -> UIInterfaceOrientationMask {
+        orientationQueries += 1
+        return .portrait
+    }
+    func navigationControllerPreferredInterfaceOrientationForPresentation(_ navigationController: UINavigationController) -> UIInterfaceOrientation {
+        .portrait
     }
 }

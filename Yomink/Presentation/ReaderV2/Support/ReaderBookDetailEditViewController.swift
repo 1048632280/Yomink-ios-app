@@ -23,7 +23,8 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     private weak var previousPopDelegate: UIGestureRecognizerDelegate?
     private weak var previousNavigationDelegate: UINavigationControllerDelegate?
     private weak var protectedNavigationController: UINavigationController?
-    private var discardsChanges = false
+    private var allowsExit = false
+    private var lastScrollViewportSize = CGSize.zero
 
     init(
         book: Book,
@@ -103,6 +104,10 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         updateIntroLayout()
+        if scrollView.bounds.size != lastScrollViewportSize {
+            lastScrollViewportSize = scrollView.bounds.size
+            revealIntroCaret()
+        }
     }
 
     var hasUnsavedChanges: Bool {
@@ -127,7 +132,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     func navigationController(_ navigationController: UINavigationController,
                               animationControllerFor operation: UINavigationController.Operation,
                               from fromVC: UIViewController, to toVC: UIViewController) -> UIViewControllerAnimatedTransitioning? {
-        if operation == .pop, fromVC === self, !isSaving, !discardsChanges, hasUnsavedChanges {
+        if operation == .pop, fromVC === self, !allowsExit, isSaving || hasUnsavedChanges {
             return self
         }
         return previousNavigationDelegate?.navigationController?(navigationController, animationControllerFor: operation, from: fromVC, to: toVC)
@@ -175,7 +180,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     }
 
     private func confirmDiscardChanges() {
-        guard presentedViewController == nil else { return }
+        guard !isSaving, presentedViewController == nil else { return }
         view.endEditing(true)
         let alert = UIAlertController(
             title: NSLocalizedString("reader.bookDetail.unsavedTitle", comment: ""),
@@ -183,7 +188,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
         )
         alert.addAction(UIAlertAction(title: NSLocalizedString("reader.bookDetail.keepEditing", comment: ""), style: .cancel))
         alert.addAction(UIAlertAction(title: NSLocalizedString("reader.bookDetail.discardChanges", comment: ""), style: .destructive) { [weak self] _ in
-            self?.discardsChanges = true
+            self?.allowsExit = true
             self?.navigationController?.popViewController(animated: true)
         })
         present(alert, animated: true)
@@ -200,6 +205,20 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
 
     func textViewDidChange(_ textView: UITextView) {
         updateIntroLayout()
+        view.layoutIfNeeded()
+        revealIntroCaret()
+    }
+
+    func textViewDidChangeSelection(_ textView: UITextView) {
+        revealIntroCaret()
+    }
+
+    private func revealIntroCaret() {
+        guard introTextView.isFirstResponder, let selection = introTextView.selectedTextRange else { return }
+        // 简介由整页滚动，输入、移动光标和键盘压缩视口时都保持插入点可见。
+        let caret = introTextView.caretRect(for: selection.end)
+        let rect = introTextView.convert(caret, to: scrollView).insetBy(dx: 0, dy: -12)
+        scrollView.scrollRectToVisible(rect, animated: false)
     }
 
     private func updateIntroLayout(width proposedWidth: CGFloat? = nil) {
@@ -475,8 +494,16 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
                 )
                 await MainActor.run {
                     self.book = updated
+                    self.allowsExit = true
                     self.onSaved(updated)
-                    self.navigationController?.popViewController(animated: true)
+                    // 保存可能恰好在一次被拦截的返回期间完成，等取消落地后再正常退出。
+                    if let coordinator = self.navigationController?.transitionCoordinator {
+                        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                            DispatchQueue.main.async { self?.navigationController?.popViewController(animated: true) }
+                        }
+                    } else {
+                        self.navigationController?.popViewController(animated: true)
+                    }
                 }
             } catch {
                 await MainActor.run {
