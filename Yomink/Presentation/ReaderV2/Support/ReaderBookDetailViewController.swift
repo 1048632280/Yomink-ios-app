@@ -241,6 +241,11 @@ final class ReaderBookDetailViewController: UIViewController {
             )
         )
 
+        for label in [latestLabel, currentLabel] {
+            label.numberOfLines = 1
+            label.lineBreakMode = .byTruncatingTail
+        }
+
         let allCatalogButton = UIButton(type: .system)
         allCatalogButton.setTitle(NSLocalizedString("reader.bookDetail.showAllCatalog", comment: ""), for: .normal)
         allCatalogButton.contentHorizontalAlignment = .leading

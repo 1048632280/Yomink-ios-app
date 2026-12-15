@@ -280,8 +280,8 @@
 "reader.bookDetail.introPlaceholder" = "填写书籍简介";
 "reader.bookDetail.retryTags" = "重试加载标签";
 "reader.bookDetail.catalogCount" = "目录(%d章)";
-"reader.bookDetail.latestChapter" = "最新:%@";
-"reader.bookDetail.readingChapter" = "阅读至%@";
+"reader.bookDetail.latestChapter" = "最新：%@";
+"reader.bookDetail.readingChapter" = "阅读至：%@";
 "reader.bookDetail.showAllCatalog" = "查看所有目录";
 "reader.bookDetail.emptyIntro" = "暂无简介";
 "reader.bookDetail.editTitle" = "编辑书籍详情";

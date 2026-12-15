@@ -3099,6 +3099,8 @@ final class ReaderV2CoreTests: XCTestCase {
         field.text = "并发创建标签"
         field.sendActions(for: .editingChanged)
         let prompt = try XCTUnwrap(field.allTargets.compactMap { $0.base as? LibraryTextPrompt.Coordinator }.first)
+        // 直接调用协调器不包含 UIKit 点击 UIAlertAction 时的自动关闭，显式模拟该生命周期。
+        alert.dismiss(animated: false)
         prompt.confirm()
         try await waitForReviewGate(createGate)
         XCTAssertTrue(actions.isSaving)
@@ -3116,7 +3118,7 @@ final class ReaderV2CoreTests: XCTestCase {
         let tags = try await base.fetchTagsWithUsage()
         XCTAssertEqual(tags.map { $0.tag.name }, ["并发创建标签"])
         actions.createTagButtonTapped()
-        try await waitForImportUI { presentedAlert(host) != nil }
+        try await waitForImportUI { presentedAlert(host) != nil && presentedAlert(host) !== alert }
         XCTAssertEqual(presentedAlert(host)?.textFields?.first?.text, "")
     }
 
