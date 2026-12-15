@@ -722,6 +722,59 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testNativeGroupInsertRenameAndDeleteKeepOtherRowsAndHandleEmptyPlaceholder() async throws {
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let model = LibraryGroupsModel(repository: repository, onGroupsChanged: { _ in })
+        await model.load()
+        let controller = LibraryGroupsTableController(model: model)
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        func render() {
+            UIView.performWithoutAnimation {
+                controller.render(isSorting: false, onRename: { _ in }, onDelete: { _ in })
+                controller.tableView.layoutIfNeeded()
+            }
+        }
+        render()
+        let table = try XCTUnwrap(controller.tableView)
+        let firstPath = IndexPath(row: 0, section: 1)
+        XCTAssertEqual(table.numberOfRows(inSection: 1), 1)
+        XCTAssertEqual(table.cellForRow(at: firstPath)?.textLabel?.text, NSLocalizedString("groups.empty.message", comment: ""))
+        model.saveName("A", groupID: nil)
+        await model.waitForPendingWrites()
+        render()
+        let first = try XCTUnwrap(table.cellForRow(at: firstPath))
+        XCTAssertEqual(first.textLabel?.text, "A")
+        let firstGroup = try XCTUnwrap(model.groups.first)
+        XCTAssertNotNil(first.backgroundConfiguration, "分组背景由系统状态配置负责，不能用整块 cell 底色覆盖")
+        model.saveName("B", groupID: nil)
+        await model.waitForPendingWrites()
+        render()
+        XCTAssertEqual(table.numberOfRows(inSection: 1), 2)
+        XCTAssertTrue(table.cellForRow(at: firstPath) === first, "新增只插入新行，已有行不重建")
+        let secondPath = IndexPath(row: 1, section: 1)
+        let second = try XCTUnwrap(table.cellForRow(at: secondPath))
+        model.saveName("改名后的 A", groupID: firstGroup.id)
+        await model.waitForPendingWrites()
+        render()
+        XCTAssertEqual(first.textLabel?.text, "改名后的 A")
+        XCTAssertTrue(table.cellForRow(at: secondPath) === second, "改名不刷新其他行")
+        let secondGroup = try XCTUnwrap(model.groups.last)
+        model.delete(secondGroup)
+        await model.waitForPendingWrites()
+        render()
+        XCTAssertEqual(table.numberOfRows(inSection: 1), 1)
+        XCTAssertTrue(table.cellForRow(at: firstPath) === first, "删除只移除目标行")
+        model.delete(firstGroup)
+        await model.waitForPendingWrites()
+        render()
+        XCTAssertEqual(table.numberOfRows(inSection: 1), 1)
+        XCTAssertEqual(table.cellForRow(at: firstPath)?.textLabel?.text, NSLocalizedString("groups.empty.message", comment: ""))
+    }
+
+    @MainActor
     func testGroupsInitialLoadFailureCanRetryWithoutPublishingPartialCounts() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())

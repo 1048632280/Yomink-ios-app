@@ -122,6 +122,7 @@ struct LibraryGroupsPage: View {
     @State private var groupNameEditor: GroupNameEditor?
     @State private var groupPendingDeletion: BookGroup?
     @State private var nameDraft = ""
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum GroupAlert: Identifiable {
         case delete(BookGroup)
@@ -156,26 +157,35 @@ struct LibraryGroupsPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("groups.page.title")
         .toolbar {
-            ToolbarItemGroup(placement: .navigationBarTrailing) {
-                if isSorting {
-                    Button("common.done") { isSorting = false }
-                } else {
-                    if model.groups.count > 1 {
-                        Button { isSorting = true } label: {
-                            Label("groups.reorder", systemImage: "arrow.up.arrow.down")
-                        }
-                        .labelStyle(.iconOnly)
-                        .disabled(model.isSaving || model.isLoading)
-                    }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                HStack(spacing: 8) {
                     Button {
                         nameDraft = ""
                         groupNameEditor = .new
                     } label: {
-                        Label("groups.new", systemImage: "plus")
+                        Image(systemName: "plus").font(.system(size: 20))
+                            .frame(width: 44, height: 44)
                     }
-                    .labelStyle(.iconOnly)
-                    .disabled(model.isSaving || model.isLoading || !model.hasLoadedData)
+                    .accessibilityLabel(Text("groups.new"))
+                    .disabled(isSorting || model.isSaving || model.isLoading || !model.hasLoadedData)
+                    .opacity(isSorting ? 0 : 1)
+                    .accessibilityHidden(isSorting)
+                    if model.groups.count > 1 {
+                        // 保持同一个按钮和固定右侧位置，图标与完成文字原位淡入淡出。
+                        Button { isSorting.toggle() } label: {
+                            ZStack {
+                                Image(systemName: "arrow.up.arrow.down")
+                                    .font(.system(size: 16, weight: .regular))
+                                    .opacity(isSorting ? 0 : 1)
+                                Text("common.done").font(.body.weight(.semibold))
+                                    .opacity(isSorting ? 1 : 0)
+                            }.frame(minWidth: 44, minHeight: 44)
+                        }
+                        .accessibilityLabel(Text(LocalizedStringKey(isSorting ? "common.done" : "groups.reorder")))
+                        .disabled(!isSorting && (model.isSaving || model.isLoading))
+                    }
                 }
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: isSorting)
             }
         }
         .task { await model.load() }
@@ -255,9 +265,11 @@ final class LibraryGroupsTableController: UITableViewController {
         self.isSorting = isSorting
         loadViewIfNeeded()
         let statusLoading = (!model.hasLoadedData || model.loadError != nil) && model.isLoading
-        // 排序落盘后的 sortOrder 数值变化不改变行内容，也不需要 reloadData。
-        let changed = groups.map(\.id) != model.groups.map(\.id)
-            || groups.map(\.name) != model.groups.map(\.name)
+        let oldRows = groupRows(groups)
+        let newRows = groupRows(model.groups)
+        let stableSections = hasLoadedData && model.hasLoadedData
+            && loadError == model.loadError && showsLoading == statusLoading
+        let changed = oldRows != newRows || groups.map(\.name) != model.groups.map(\.name)
             || counts != model.groupCounts || ungroupedCount != model.ungroupedCount
             || hasLoadedData != model.hasLoadedData || loadError != model.loadError
             || showsLoading != statusLoading
@@ -267,10 +279,47 @@ final class LibraryGroupsTableController: UITableViewController {
         hasLoadedData = model.hasLoadedData
         loadError = model.loadError
         showsLoading = statusLoading
-        if changed { tableView.reloadData() }
+        if changed {
+            if stableSections {
+                // 首个/最后一个分组与空态行同样参与差异，保持行数和数据源一致。
+                let difference = newRows.difference(from: oldRows)
+                let deletes = difference.removals.compactMap { change -> IndexPath? in
+                    if case .remove(let offset, _, _) = change { return IndexPath(row: offset, section: 1) }
+                    return nil
+                }
+                let inserts = difference.insertions.compactMap { change -> IndexPath? in
+                    if case .insert(let offset, _, _) = change { return IndexPath(row: offset, section: 1) }
+                    return nil
+                }
+                let animation: UITableView.RowAnimation = UIAccessibility.isReduceMotionEnabled ? .none : .automatic
+                if !difference.isEmpty {
+                    tableView.performBatchUpdates {
+                        tableView.deleteRows(at: deletes, with: animation)
+                        tableView.insertRows(at: inserts, with: animation)
+                    }
+                }
+                for cell in tableView.visibleCells {
+                    if let path = tableView.indexPath(for: cell),
+                       path.section != 1 || newRows.indices.contains(path.row) {
+                        configure(cell, at: path)
+                    }
+                }
+            } else {
+                tableView.reloadData()
+            }
+        }
         if tableView.isEditing != isSorting {
             tableView.setEditing(isSorting, animated: tableView.window != nil)
         }
+    }
+
+    private enum GroupRow: Equatable {
+        case empty
+        case group(UUID)
+    }
+
+    private func groupRows(_ groups: [BookGroup]) -> [GroupRow] {
+        groups.isEmpty ? [.empty] : groups.map { .group($0.id) }
     }
 
     override func numberOfSections(in tableView: UITableView) -> Int {
@@ -288,12 +337,16 @@ final class LibraryGroupsTableController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "group") ?? UITableViewCell(style: .value1, reuseIdentifier: "group")
+        let cell = tableView.dequeueReusableCell(withIdentifier: "group") ?? LibraryGroupCell(style: .value1, reuseIdentifier: "group")
+        configure(cell, at: indexPath)
+        return cell
+    }
+
+    private func configure(_ cell: UITableViewCell, at indexPath: IndexPath) {
         cell.selectionStyle = .none
         cell.shouldIndentWhileEditing = false
         cell.showsReorderControl = hasLoadedData && indexPath.section == 1 && groups.indices.contains(indexPath.row)
         cell.indentationWidth = 0
-        cell.backgroundColor = .secondarySystemGroupedBackground
         cell.accessoryView = nil
         cell.textLabel?.font = .preferredFont(forTextStyle: .body)
         cell.textLabel?.adjustsFontForContentSizeCategory = true
@@ -332,7 +385,6 @@ final class LibraryGroupsTableController: UITableViewController {
                 cell.accessoryView = spinner
             }
         }
-        return cell
     }
 
     private func countText(_ count: Int) -> String {
@@ -400,6 +452,14 @@ final class LibraryGroupsTableController: UITableViewController {
         let statusSection = hasLoadedData ? 2 : 0
         guard indexPath.section == statusSection, indexPath.row == 1, !showsLoading, loadError != nil else { return }
         Task { await model.load() }
+    }
+}
+
+/// 使用系统分组背景的状态配置，抬起时由 UIKit 一起更新背景和圆角。
+private final class LibraryGroupCell: UITableViewCell {
+    override func updateConfiguration(using state: UICellConfigurationState) {
+        super.updateConfiguration(using: state)
+        backgroundConfiguration = UIBackgroundConfiguration.listGroupedCell().updated(for: state)
     }
 }
 
