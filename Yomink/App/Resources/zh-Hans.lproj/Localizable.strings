@@ -400,3 +400,5 @@
 "library.group.empty.title" = "当前分组暂无书籍";
 "library.group.empty.message" = "可以将书架中的书籍移动到此分组，或直接导入。";
 "import.batch.cancelling" = "正在取消…";
+"storage.book.exporting" = "正在导出…";
+"storage.book.deleting" = "正在删除…";

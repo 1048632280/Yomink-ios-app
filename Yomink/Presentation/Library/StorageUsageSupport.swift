@@ -2,138 +2,86 @@ import Foundation
 import SwiftUI
 
 enum StorageUsageScanner {
-    static func snapshot(
-        fileStore: AppFileStore,
-        books: [Book],
-        groups: [BookGroup]
-    ) async -> StorageUsageSnapshot {
-        await Task.detached(priority: .utility) {
-            let fileManager = FileManager.default
-            let bookUsages = books.map { book in
-                StorageBookUsage(
-                    book: book,
-                    bytes: Self.contentSize(for: book, fileStore: fileStore, fileManager: fileManager)
-                )
+    static func snapshot(fileStore: AppFileStore, books: [Book], groups: [BookGroup]) async throws -> StorageUsageSnapshot {
+        let worker = Task.detached(priority: .utility) {
+            let manager = FileManager.default
+            var contentIDs: [String: [UUID]] = [:]
+            for book in books {
+                try Task.checkCancellation()
+                if let url = try? fileStore.url(forRelativePath: book.sourcePath) {
+                    contentIDs[url.standardizedFileURL.path, default: []].append(book.id)
+                }
             }
-
-            let txtBytes = bookUsages.reduce(Int64(0)) { $0 + $1.bytes }
-            let booksDirectoryBytes = Self.directorySize(at: fileStore.booksURL, fileManager: fileManager)
-            let applicationSupportBytes = Self.directorySize(
-                at: fileStore.applicationSupportURL,
-                fileManager: fileManager
-            )
-            let databaseBytes = Self.databaseSize(fileStore: fileStore, fileManager: fileManager)
-            let temporaryExportBytes = Self.temporaryExportSize(fileManager: fileManager)
-            let indexCacheBytes = max(0, booksDirectoryBytes - txtBytes)
-            let otherBytes = max(0, applicationSupportBytes - booksDirectoryBytes - databaseBytes)
-
-            let categories = [
-                StorageUsageCategory(kind: .txt, bytes: txtBytes),
-                StorageUsageCategory(kind: .database, bytes: databaseBytes),
-                StorageUsageCategory(kind: .temporaryExport, bytes: temporaryExportBytes),
-                StorageUsageCategory(kind: .indexCache, bytes: indexCacheBytes),
-                StorageUsageCategory(kind: .other, bytes: otherBytes)
-            ]
-
-            return StorageUsageSnapshot(
-                categories: categories,
-                books: bookUsages,
-                groups: groups
-            )
-        }.value
-    }
-
-    private static func contentSize(
-        for book: Book,
-        fileStore: AppFileStore,
-        fileManager: FileManager
-    ) -> Int64 {
-        guard let url = try? fileStore.url(forRelativePath: book.sourcePath) else {
-            return 0
-        }
-        return fileSize(at: url, fileManager: fileManager)
-    }
-
-    private static func databaseSize(
-        fileStore: AppFileStore,
-        fileManager: FileManager
-    ) -> Int64 {
-        [
-            fileStore.databaseURL,
-            URL(fileURLWithPath: fileStore.databaseURL.path + "-wal"),
-            URL(fileURLWithPath: fileStore.databaseURL.path + "-shm")
-        ].reduce(Int64(0)) { result, url in
-            result + fileSize(at: url, fileManager: fileManager)
-        }
-    }
-
-    private static func temporaryExportSize(fileManager: FileManager) -> Int64 {
-        guard let exportURLs = try? fileManager.contentsOfDirectory(
-            at: fileManager.temporaryDirectory,
-            includingPropertiesForKeys: [.isDirectoryKey]
-        ) else {
-            return 0
-        }
-
-        return exportURLs
-            .filter { $0.lastPathComponent.hasPrefix("YominkExports") }
-            .reduce(Int64(0)) { result, url in
-                result + Self.directorySize(at: url, fileManager: fileManager)
+            let booksPrefix = fileStore.booksURL.standardizedFileURL.path + "/"
+            let databasePath = fileStore.databaseURL.standardizedFileURL.path
+            let databasePaths: Set<String> = [databasePath, databasePath + "-wal", databasePath + "-shm"]
+            var bookSizes: [UUID: Int64] = [:]
+            var txt: Int64 = 0
+            var database: Int64 = 0
+            var indexCache: Int64 = 0
+            var other: Int64 = 0
+            // 每个实际文件只读取一次大小，同一遍扫描完成正文、数据库、索引和其他分类。
+            try enumerateFiles(at: fileStore.applicationSupportURL, manager: manager) { url, bytes in
+                let path = url.standardizedFileURL.path
+                if let ids = contentIDs[path] {
+                    txt += bytes
+                    for id in ids { bookSizes[id] = bytes }
+                } else if databasePaths.contains(path) { database += bytes }
+                else if path.hasPrefix(booksPrefix) { indexCache += bytes }
+                else { other += bytes }
             }
-    }
-
-    private static func directorySize(at url: URL, fileManager: FileManager) -> Int64 {
-        guard fileManager.fileExists(atPath: url.path),
-              let enumerator = fileManager.enumerator(
-                at: url,
-                includingPropertiesForKeys: [
-                    .isRegularFileKey,
-                    .totalFileAllocatedSizeKey,
-                    .fileAllocatedSizeKey,
-                    .fileSizeKey
-                ]
-              )
-        else {
-            return 0
-        }
-
-        var total: Int64 = 0
-        for case let fileURL as URL in enumerator {
-            guard let values = try? fileURL.resourceValues(forKeys: [
-                .isRegularFileKey,
-                .totalFileAllocatedSizeKey,
-                .fileAllocatedSizeKey,
-                .fileSizeKey
-            ]),
-                  values.isRegularFile == true else {
-                continue
+            var temporary: Int64 = 0
+            let exports = try manager.contentsOfDirectory(at: manager.temporaryDirectory,
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            for url in exports where url.lastPathComponent.hasPrefix("YominkExports-") {
+                try Task.checkCancellation()
+                guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                      values.isDirectory == true, values.isSymbolicLink != true else { continue }
+                // 分享会话可能刚好结束，已经消失的临时目录不计入本次统计。
+                guard manager.fileExists(atPath: url.path) else { continue }
+                do { try enumerateFiles(at: url, manager: manager) { _, bytes in temporary += bytes } }
+                catch {
+                    try Task.checkCancellation()
+                    if manager.fileExists(atPath: url.path) { throw error }
+                }
             }
-            total += Int64(
-                values.totalFileAllocatedSize
-                    ?? values.fileAllocatedSize
-                    ?? values.fileSize
-                    ?? 0
-            )
+            try Task.checkCancellation()
+            return StorageUsageSnapshot(categories: [
+                StorageUsageCategory(kind: .txt, bytes: txt),
+                StorageUsageCategory(kind: .database, bytes: database),
+                StorageUsageCategory(kind: .temporaryExport, bytes: temporary),
+                StorageUsageCategory(kind: .indexCache, bytes: indexCache),
+                StorageUsageCategory(kind: .other, bytes: other)
+            ], books: books.map { StorageBookUsage(book: $0, bytes: bookSizes[$0.id, default: 0]) }, groups: groups)
         }
-        return total
+        return try await withTaskCancellationHandler(operation: {
+            let result = try await worker.value
+            try Task.checkCancellation()
+            return result
+        }, onCancel: { worker.cancel() })
     }
 
-    private static func fileSize(at url: URL, fileManager: FileManager) -> Int64 {
-        guard fileManager.fileExists(atPath: url.path),
-              let values = try? url.resourceValues(forKeys: [
-                .totalFileAllocatedSizeKey,
-                .fileAllocatedSizeKey,
-                .fileSizeKey
-              ])
-        else {
-            return 0
+    private static func enumerateFiles(at root: URL, manager: FileManager,
+                                       visit: (URL, Int64) -> Void) throws {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey,
+            .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey]
+        var scanError: Error?
+        guard let enumerator = manager.enumerator(at: root, includingPropertiesForKeys: Array(keys),
+            errorHandler: { url, error in
+                if !manager.fileExists(atPath: url.path) { return true }
+                scanError = error
+                return false
+            }) else {
+            throw CocoaError(.fileReadUnknown)
         }
-        return Int64(
-            values.totalFileAllocatedSize
-                ?? values.fileAllocatedSize
-                ?? values.fileSize
-                ?? 0
-        )
+        for case let url as URL in enumerator {
+            try Task.checkCancellation()
+            guard let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true,
+                  values.isSymbolicLink != true else { continue }
+            let bytes = Int64(values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? values.fileSize ?? 0)
+            visit(url, max(0, bytes))
+        }
+        if let scanError { throw scanError }
     }
 }
 
@@ -317,21 +265,25 @@ enum StorageBookFilter: Equatable {
         case .unread:
             return book.isUnread
         case .longUnread:
-            guard let lastReadAt = book.lastReadAt else {
-                return false
-            }
-            return lastReadAt < now.addingTimeInterval(-Self.longUnreadInterval)
+            return (book.lastReadAt ?? book.importedAt) < now.addingTimeInterval(-Self.longUnreadInterval)
         }
     }
 }
 
 enum StorageByteCountFormatter {
-    static func string(from bytes: Int64) -> String {
+    private static let lock = NSLock()
+    private static let formatter: ByteCountFormatter = {
         let formatter = ByteCountFormatter()
         formatter.allowedUnits = [.useKB, .useMB, .useGB]
         formatter.countStyle = .file
         formatter.includesUnit = true
         formatter.isAdaptive = true
+        return formatter
+    }()
+
+    static func string(from bytes: Int64) -> String {
+        lock.lock()
+        defer { lock.unlock() }
         return formatter.string(fromByteCount: max(bytes, 0))
     }
 }
@@ -347,11 +299,4 @@ enum StorageDateFormatter {
         formatter.timeStyle = .short
         return formatter
     }()
-}
-
-
-struct StorageExportPayload: Identifiable, Equatable {
-    let id = UUID()
-    let url: URL
-    let directoryURL: URL
 }

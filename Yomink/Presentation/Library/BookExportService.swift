@@ -90,11 +90,11 @@ enum BookExportService {
         let fileExtension = contentExtension.isEmpty ? "txt" : contentExtension
         var candidate = "\(baseName).\(fileExtension)"
         var suffix = 2
-        while usedFileNames.contains(candidate) {
+        while usedFileNames.contains(candidate.precomposedStringWithCanonicalMapping.lowercased()) {
             candidate = "\(baseName) \(suffix).\(fileExtension)"
             suffix += 1
         }
-        usedFileNames.insert(candidate)
+        usedFileNames.insert(candidate.precomposedStringWithCanonicalMapping.lowercased())
         return candidate
     }
 
@@ -106,7 +106,8 @@ enum BookExportService {
             .components(separatedBy: illegalCharacters)
             .joined(separator: "_")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return sanitized.isEmpty ? NSLocalizedString("library.untitledBook", comment: "") : sanitized
+            .drop(while: { $0 == "." || $0.isWhitespace })
+        return sanitized.isEmpty ? NSLocalizedString("library.untitledBook", comment: "") : String(sanitized)
     }
 }
 

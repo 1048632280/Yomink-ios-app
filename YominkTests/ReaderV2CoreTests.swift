@@ -8,6 +8,75 @@ import UniformTypeIdentifiers
 
 final class ReaderV2CoreTests: XCTestCase {
     @MainActor
+    func testStorageLoadFailureCanRetryAndStaleGroupFilterResets() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let attempts = StartupSettingsReads(failsFirst: true)
+        let delayed = ModuleReviewRepository(base: repository, storageReadAttempts: attempts)
+        let model = StorageManagementModel(repository: delayed, fileStore: fixture.fileStore)
+        await model.reloadStorage()
+        XCTAssertNil(model.snapshot)
+        XCTAssertNotNil(model.loadError)
+        XCTAssertNil(model.refreshError)
+        XCTAssertFalse(model.isLoading)
+        model.filter = .group(UUID())
+        await model.reloadStorage()
+        XCTAssertNotNil(model.snapshot)
+        XCTAssertNil(model.loadError)
+        XCTAssertEqual(model.filter, .all)
+    }
+
+    @MainActor
+    func testStorageOlderReloadCannotReplaceNewSnapshotAndCancellationStaysSilent() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let attempts = StartupSettingsReads()
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: repository, storageReadGate: gate, storageReadAttempts: attempts)
+        let model = StorageManagementModel(repository: delayed, fileStore: fixture.fileStore)
+        let old = Task { await model.reloadStorage() }
+        try await waitForReviewGate(gate)
+        _ = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        await model.reloadStorage()
+        XCTAssertEqual(model.snapshot?.bookCount, 1)
+        await gate.release()
+        await old.value
+        XCTAssertEqual(model.snapshot?.bookCount, 1, "旧扫描不能覆盖新快照")
+        let cancelled = Task { await model.reloadStorage() }
+        cancelled.cancel()
+        await cancelled.value
+        XCTAssertNil(model.refreshError)
+        XCTAssertNil(model.loadError)
+        XCTAssertEqual(model.snapshot?.bookCount, 1)
+    }
+
+    @MainActor
+    func testStorageDeletionLocksReentryAndRemovesRowOnlyAfterCommit() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: repository, deletionGate: gate)
+        let model = StorageManagementModel(repository: delayed, fileStore: fixture.fileStore)
+        await model.reloadStorage()
+        let deleting = Task { try await model.deleteBook(book) }
+        try await waitForReviewGate(gate)
+        XCTAssertTrue(model.isDeleting)
+        XCTAssertEqual(model.snapshot?.bookCount, 1)
+        do { try await model.deleteBook(book); XCTFail("删除中不得重复进入") }
+        catch is CancellationError { }
+        await gate.release()
+        try await deleting.value
+        XCTAssertFalse(model.isDeleting)
+        XCTAssertEqual(model.snapshot?.bookCount, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.fileStore.contentURL(for: book.id).path))
+    }
+
+    @MainActor
     func testSelectionLongPressPreservesExistingChoicesAndMutationLocksSelection() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
@@ -2533,8 +2602,8 @@ final class ReaderV2CoreTests: XCTestCase {
             ))),
             ("tag_picker_empty", AnyView(BookTagPickerPage(repository: repository, selectedTagIDs: .constant([])))),
             ("storage_empty", AnyView(StorageBookManagementCard(
-                repository: repository, snapshot: snapshot, sort: .constant(.size), filter: .constant(.all),
-                onOpenBook: { _ in }, onExportBook: { _ in }, onDeleteBook: { _ in }
+                repository: repository, fileStore: fixture.fileStore, snapshot: snapshot, sort: .constant(.size), filter: .constant(.all),
+                onOpenBook: { _ in }, onDeleteBook: { _ in }
             ).navigationTitle("storage.title"))),
             ("import", AnyView(ImportBookEditPage(
                 preview: ImportBookPreview(sourceURL: fixture.fileStore.contentURL(for: fixture.book.id),
@@ -7722,6 +7791,8 @@ private struct ModuleReviewRepository: LibraryRepository {
     var settingsSaveGate: ModuleReviewGate? = nil
     var settingsReads: StartupSettingsReads? = nil
     var bookReads: LibraryBookReads? = nil
+    var storageReadGate: ModuleReviewGate? = nil
+    var storageReadAttempts: StartupSettingsReads? = nil
     var librarySettingsWrites: LibrarySettingsWrites? = nil
     var failedLibraryAppearance: LibrarySettings.Appearance? = nil
     var readerSettingsReads: StartupSettingsReads? = nil
@@ -7738,7 +7809,15 @@ private struct ModuleReviewRepository: LibraryRepository {
 
     func fetchBooks(scope: LibraryScope, sortOrder: LibrarySettings.SortOrder) async throws -> [Book] {
         if let bookReads { await bookReads.record(sortOrder) }
-        return try await base.fetchBooks(scope: scope, sortOrder: sortOrder)
+        if let storageReadAttempts { try await storageReadAttempts.read() }
+        let books = try await base.fetchBooks(scope: scope, sortOrder: sortOrder)
+        if let storageReadGate {
+            if let storageReadAttempts {
+                let attempt = await storageReadAttempts.count
+                if attempt == 1 { await storageReadGate.wait() }
+            } else { await storageReadGate.wait() }
+        }
+        return books
     }
 
     func fetchBooksMissingContentHash() async throws -> [Book] {

@@ -141,7 +141,7 @@ struct LibrarySettingsPage: View {
                 let loadedBooks = try await books
                 let loadedGroups = try await groups
                 try Task.checkCancellation()
-                let snapshot = await StorageUsageScanner.snapshot(fileStore: fileStore, books: loadedBooks, groups: loadedGroups)
+                let snapshot = try await StorageUsageScanner.snapshot(fileStore: fileStore, books: loadedBooks, groups: loadedGroups)
                 try Task.checkCancellation()
                 storageBytes = snapshot.totalBytes
             } catch is CancellationError {

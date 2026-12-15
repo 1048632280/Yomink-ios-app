@@ -672,6 +672,55 @@ final class AppFileStoreDeletionStagingTests: XCTestCase {
 }
 
 final class BookExportServiceTests: XCTestCase {
+    func testExportNamesIgnoreCaseNormalizeUnicodeAndNeverStartWithDot() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = try AppFileStore.preview(rootURL: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let titles = ["Test", "test", "Café", "Cafe\u{301}", "..", ".秘密"]
+        let books = try titles.enumerated().map { try makeBook(title: $0.element, content: "正文 \($0.offset)", fileStore: store) }
+        let files = try BookExportService.exportURLs(for: books, fileStore: store)
+        defer { BookExportService.cleanupExportDirectory(files.directoryURL) }
+        let names = files.urls.map(\.lastPathComponent)
+        XCTAssertEqual(names.prefix(2), ["Test.txt", "test 2.txt"])
+        XCTAssertTrue(names[3].contains(" 2.txt"))
+        XCTAssertTrue(names.allSatisfy { !$0.hasPrefix(".") })
+        XCTAssertEqual(Set(names.map { $0.precomposedStringWithCanonicalMapping.lowercased() }).count, titles.count)
+        for (index, url) in files.urls.enumerated() {
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "正文 \(index)")
+        }
+    }
+
+    func testStorageScannerClassifiesEachFileAndCancelsWithoutAResult() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = try AppFileStore.preview(rootURL: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let book = try makeBook(title: "正文", content: String(repeating: "中文", count: 4_000), fileStore: store)
+        let index = store.bookDirectoryURL(for: book.id).appendingPathComponent("index.cache")
+        let other = store.applicationSupportURL.appendingPathComponent("metadata.bin")
+        try Data(repeating: 2, count: 5_000).write(to: index)
+        try Data(repeating: 3, count: 6_000).write(to: other)
+        try Data(repeating: 4, count: 7_000).write(to: store.databaseURL)
+        func size(_ url: URL) throws -> Int64 {
+            let values = try url.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey])
+            return Int64(values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? values.fileSize ?? 0)
+        }
+        let scan = try await StorageUsageScanner.snapshot(fileStore: store, books: [book], groups: [])
+        let categories = Dictionary(uniqueKeysWithValues: scan.categories.map { ($0.kind.rawValue, $0.bytes) })
+        XCTAssertEqual(categories["txt"], try size(store.contentURL(for: book.id)))
+        XCTAssertEqual(categories["database"], try size(store.databaseURL))
+        XCTAssertEqual(categories["indexCache"], try size(index))
+        XCTAssertEqual(categories["other"], try size(other))
+        XCTAssertEqual(scan.books.first?.bytes, categories["txt"])
+        let task = Task { try await StorageUsageScanner.snapshot(fileStore: store, books: [book], groups: []) }
+        task.cancel()
+        do { _ = try await task.value; XCTFail("取消扫描不能返回成功快照") }
+        catch is CancellationError { }
+        let unread = StorageBookUsage(book: book, bytes: 0)
+        XCTAssertTrue(StorageBookFilter.longUnread.includes(unread, groups: [], now: Date()))
+        XCTAssertTrue(StorageBookFilter.unread.includes(unread, groups: [], now: Date()))
+    }
+
+
     func testAsyncExportReturnsFilesAndCleansFailedCopies() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("AsyncExport-\(UUID())")
         let fileStore = try AppFileStore.preview(rootURL: root)

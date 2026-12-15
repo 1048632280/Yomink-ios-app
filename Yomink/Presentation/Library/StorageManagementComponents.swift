@@ -8,10 +8,6 @@ struct StorageUsageChartCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("storage.usage.title")
-                .font(.headline)
-                .foregroundColor(.primary)
-
             if sizeCategory.isAccessibilityCategory {
                 total
                 chart
@@ -150,10 +146,6 @@ struct StorageDashboardCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("storage.dashboard.title")
-                .font(.headline)
-                .foregroundColor(.primary)
-
             if sizeCategory.isAccessibilityCategory {
                 VStack(spacing: 12) { metrics }
             } else {
@@ -195,14 +187,15 @@ private struct StorageMetricTile: View {
 struct StorageBookManagementCard: View {
     @Environment(\.sizeCategory) private var sizeCategory
     let repository: any LibraryRepository
+    let fileStore: AppFileStore
     let snapshot: StorageUsageSnapshot
     private var books: [StorageBookUsage] { snapshot.books }
     private var groups: [BookGroup] { snapshot.groups }
     @Binding var sort: StorageBookSort
     @Binding var filter: StorageBookFilter
+    @State private var selectedBook: StorageBookUsage?
     let onOpenBook: (Book) -> Void
-    let onExportBook: (Book) -> Void
-    let onDeleteBook: (Book) -> Void
+    let onDeleteBook: (Book) async throws -> Void
 
     private var visibleBooks: [StorageBookUsage] {
         let now = Date()
@@ -214,19 +207,18 @@ struct StorageBookManagementCard: View {
     var body: some View {
         let visibleBooks = self.visibleBooks
         LibraryGroupedList {
-            Section {
+            Section("storage.usage.title") {
                 StorageUsageChartCard(snapshot: snapshot)
                     .listRowInsets(EdgeInsets())
                     .libraryGroupedRow()
             }
-            Section {
+            Section("storage.dashboard.title") {
                 StorageDashboardCard(snapshot: snapshot)
                     .listRowInsets(EdgeInsets())
                     .libraryGroupedRow()
             }
-            Section {
+            Section("storage.books.title") {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("storage.books.title").font(.headline).foregroundColor(.primary)
                     if sizeCategory.isAccessibilityCategory {
                         VStack(spacing: 10) { selectors }
                     } else {
@@ -244,18 +236,27 @@ struct StorageBookManagementCard: View {
                         .libraryGroupedRow()
                 } else {
                     ForEach(visibleBooks) { book in
-                        NavigationLink {
-                            StorageBookDetailPage(
-                                repository: repository, bookUsage: book, groups: groups,
-                                onOpenBook: onOpenBook, onExportBook: onExportBook, onDeleteBook: onDeleteBook
-                            )
-                        } label: {
-                            StorageBookUsageRow(book: book)
+                        Button { selectedBook = book } label: {
+                            HStack {
+                                StorageBookUsageRow(book: book)
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundColor(Color(uiColor: .tertiaryLabel))
+                            }
                         }
+                        .buttonStyle(.plain)
                         .libraryGroupedRow()
                     }
                 }
             }
+        }
+        .background {
+            NavigationLink(isActive: Binding(get: { selectedBook != nil }, set: { if !$0 { selectedBook = nil } })) {
+                if let selectedBook {
+                    StorageBookDetailPage(repository: repository, fileStore: fileStore,
+                        bookUsage: selectedBook, groups: groups, onOpenBook: onOpenBook, onDeleteBook: onDeleteBook)
+                }
+            } label: { EmptyView() }
         }
     }
 
@@ -396,17 +397,11 @@ private struct StorageSelectorLabel: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundColor(.accentColor)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-
-                value
-                    .font(.subheadline.weight(.medium))
-                    .foregroundColor(.primary)
-                    .lineLimit(sizeCategory.isAccessibilityCategory ? nil : 1)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            value
+                .font(.subheadline.weight(.medium))
+                .foregroundColor(.primary)
+                .lineLimit(sizeCategory.isAccessibilityCategory ? nil : 1)
+                .fixedSize(horizontal: false, vertical: true)
 
             Spacer(minLength: 4)
 
@@ -418,7 +413,9 @@ private struct StorageSelectorLabel: View {
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, minHeight: LibraryPageStyle.rowHeight, alignment: .leading)
         .background(LibraryPageStyle.background)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(title) + Text("，") + value)
     }
 }
 
@@ -438,6 +435,7 @@ private struct StorageBookUsageRow: View {
                 .font(.body.monospacedDigit())
                 .foregroundColor(.secondary)
                 .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
 
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -453,15 +451,21 @@ private struct StorageBookDetailPage: View {
     @Environment(\.dismiss) private var dismiss
 
     let repository: any LibraryRepository
+    let fileStore: AppFileStore
     let bookUsage: StorageBookUsage
     let groups: [BookGroup]
     let onOpenBook: (Book) -> Void
-    let onExportBook: (Book) -> Void
-    let onDeleteBook: (Book) -> Void
+    let onDeleteBook: (Book) async throws -> Void
 
-    @State private var showsDeleteConfirmation = false
     @State private var tags: [BookTag] = []
-    @State private var errorMessage: String?
+    @State private var activeAlert: StorageBookDetailAlert?
+    @State private var isExporting = false
+    @State private var isDeleting = false
+    @State private var exportTask: Task<Void, Never>?
+    @State private var exportPayload: ExportPayload?
+    @State private var pendingExport: ExportPayload?
+
+    private var isBusy: Bool { isExporting || isDeleting || exportPayload != nil }
 
     var body: some View {
         ZStack {
@@ -476,51 +480,48 @@ private struct StorageBookDetailPage: View {
                 .padding(.horizontal, LibraryPageStyle.horizontalInset)
                 .padding(.vertical, LibraryPageStyle.topInset)
             }
+            .disabled(isBusy)
+            if isExporting || isDeleting {
+                ProgressView(LocalizedStringKey(isDeleting ? "storage.book.deleting" : "storage.book.exporting"))
+                    .padding(20).background(.regularMaterial).cornerRadius(10)
+            }
         }
+        .navigationBarBackButtonHidden(isDeleting)
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("storage.book.detail.title")
         .task(id: bookUsage.id) {
             await reloadTags()
         }
-        .alert(
-            "storage.book.delete.title",
-            isPresented: $showsDeleteConfirmation
-        ) {
-            Button("common.cancel", role: .cancel) {}
-            Button("storage.book.delete.action", role: .destructive) {
-                dismiss()
-                onDeleteBook(bookUsage.book)
-            }
-        } message: {
-            Text("storage.book.delete.message")
+        .sheet(item: $exportPayload, onDismiss: cleanupExport) { payload in
+            ActivityPresenter(activityItems: payload.urls.map { $0 as Any }, onComplete: { cleanupExport(payload) })
         }
-        .alert(
-            "tags.error.title",
-            isPresented: Binding(
-                get: { errorMessage != nil },
-                set: { isPresented in
-                    if !isPresented {
-                        errorMessage = nil
-                    }
-                }
-            )
-        ) {
-            Button("common.ok", role: .cancel) {
-                errorMessage = nil
+        .onDisappear { exportTask?.cancel() }
+        .alert(item: $activeAlert) { alert in
+            switch alert {
+            case .deleteConfirmation:
+                return Alert(title: Text("storage.book.delete.title"), message: Text("storage.book.delete.message"),
+                    primaryButton: .destructive(Text("storage.book.delete.action")) { deleteBook() },
+                    secondaryButton: .cancel(Text("common.cancel")))
+            case let .error(title, message):
+                return Alert(title: Text(title), message: Text(verbatim: message), dismissButton: .default(Text("common.ok")))
             }
-        } message: {
-            Text(errorMessage ?? "")
         }
     }
 
     private var detailCard: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 8) {
             Text(displayTitle)
-                .font(.headline)
-                .foregroundColor(.primary)
+                .font(.footnote)
+                .foregroundColor(.secondary)
                 .lineLimit(2)
-                .padding(.bottom, 12)
+                .padding(.horizontal, LibraryPageStyle.cardInset)
 
+            metadataCard
+        }
+    }
+
+    private var metadataCard: some View {
+        VStack(spacing: 0) {
             StorageBookDetailRow(
                 title: "storage.book.size",
                 value: StorageByteCountFormatter.string(from: bookUsage.bytes)
@@ -573,7 +574,7 @@ private struct StorageBookDetailPage: View {
             SettingsPageStyle.separator
 
             Button {
-                onExportBook(bookUsage.book)
+                exportBook()
             } label: {
                 StorageBookActionRow(
                     title: "storage.book.action.export",
@@ -586,7 +587,8 @@ private struct StorageBookDetailPage: View {
             SettingsPageStyle.separator
 
             Button(role: .destructive) {
-                showsDeleteConfirmation = true
+                guard !isBusy else { return }
+                activeAlert = .deleteConfirmation
             } label: {
                 StorageBookActionRow(
                     title: "storage.book.action.delete",
@@ -597,7 +599,7 @@ private struct StorageBookDetailPage: View {
             .buttonStyle(.plain)
         }
         .background(LibraryPageStyle.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     private var displayTitle: String {
@@ -613,13 +615,60 @@ private struct StorageBookDetailPage: View {
             ?? NSLocalizedString("sidebar.untitledGroup", comment: "")
     }
 
+    private func exportBook() {
+        guard !isBusy else { return }
+        isExporting = true
+        exportTask = Task { @MainActor in
+            defer { isExporting = false; exportTask = nil }
+            do {
+                let files = try await BookExportService.prepareExport(for: [bookUsage.book], fileStore: fileStore)
+                let payload = ExportPayload(urls: files.urls, directoryURL: files.directoryURL)
+                try Task.checkCancellation()
+                guard !files.urls.isEmpty else { payload.cleanup(); return }
+                pendingExport = payload
+                exportPayload = payload
+            } catch is CancellationError {
+            } catch {
+                guard !Task.isCancelled else { return }
+                activeAlert = .error("library.export.error.title", error.localizedDescription)
+            }
+        }
+    }
+
+    private func cleanupExport() {
+        if let payload = pendingExport { cleanupExport(payload) }
+    }
+
+    private func cleanupExport(_ payload: ExportPayload) {
+        payload.cleanup()
+        if pendingExport?.id == payload.id { pendingExport = nil }
+    }
+
+    private func deleteBook() {
+        guard !isBusy else { return }
+        isDeleting = true
+        Task { @MainActor in
+            defer { isDeleting = false }
+            do {
+                try await onDeleteBook(bookUsage.book)
+                dismiss()
+            } catch is CancellationError {
+            } catch {
+                activeAlert = .error("library.delete.error.title", error.localizedDescription)
+            }
+        }
+    }
+
     @MainActor
     private func reloadTags() async {
         do {
             let fetchedTags = try await repository.fetchTags(bookID: bookUsage.id)
+            try Task.checkCancellation()
             tags = fetchedTags
+        } catch is CancellationError {
         } catch {
-            errorMessage = error.localizedDescription
+            guard !Task.isCancelled else { return }
+            activeAlert = .error("tags.error.title", error.localizedDescription)
         }
     }
 }
@@ -703,17 +752,32 @@ private struct StorageBookActionRow: View {
 
 struct StorageLoadingCard: View {
     let isLoading: Bool
+    let errorMessage: String?
+    let onRetry: () -> Void
 
     var body: some View {
         VStack(spacing: 12) {
             if isLoading {
                 ProgressView()
-                Text("storage.loading")
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
+                Text("storage.loading").font(.subheadline).foregroundColor(.secondary)
+            } else if let errorMessage {
+                Text(verbatim: errorMessage).font(.subheadline).foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+                Button("bootstrap.retry", action: onRetry).buttonStyle(.borderedProminent)
             }
         }
         .frame(maxWidth: .infinity, minHeight: 180)
         .libraryCardStyle()
+    }
+}
+
+private enum StorageBookDetailAlert: Identifiable {
+    case deleteConfirmation
+    case error(LocalizedStringKey, String)
+    var id: String {
+        switch self {
+        case .deleteConfirmation: return "delete"
+        case let .error(_, message): return "error-" + message
+        }
     }
 }
