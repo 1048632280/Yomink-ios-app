@@ -87,6 +87,16 @@ final class ReaderV2SettingsPanelView: UIView {
     }
 
     func setPanelVisible(_ visible: Bool, animated: Bool) {
+        if visible && !isPanelVisible {
+            // 屏幕外的面板可能收不到安全区变化；入场前先按承载页的最新尺寸布局。
+            UIView.performWithoutAnimation {
+                invalidateIntrinsicContentSize()
+                superview?.layoutIfNeeded()
+                layoutIfNeeded()
+                // 正在关闭时保留呈现层位置，由 beginFromCurrentState 连续反向，不能重置起点。
+                if !isAnimatingPanel { applyPanelPosition() }
+            }
+        }
         panelTransitionID += 1
         let transitionID = panelTransitionID
         isAnimatingPanel = true

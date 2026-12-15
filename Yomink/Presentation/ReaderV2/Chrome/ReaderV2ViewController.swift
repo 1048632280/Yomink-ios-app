@@ -219,6 +219,12 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         refreshHomeIndicatorDeferralPreferencesOnNextRunLoop()
     }
 
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        settingsPanelView.invalidateIntrinsicContentSize()
+        settingsPanelView.setNeedsLayout()
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         reopenIfPaginationSizeChanged()

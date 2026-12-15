@@ -6692,6 +6692,41 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testHiddenSettingsPanelUsesLatestHostSafeAreaBeforeOpeningAnimation() async throws {
+        let host = UIViewController()
+        let panel = ReaderV2SettingsPanelView()
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        host.view.addSubview(panel)
+        NSLayoutConstraint.activate([
+            panel.leadingAnchor.constraint(equalTo: host.view.leadingAnchor),
+            panel.trailingAnchor.constraint(equalTo: host.view.trailingAnchor),
+            panel.bottomAnchor.constraint(equalTo: host.view.bottomAnchor),
+            panel.topAnchor.constraint(greaterThanOrEqualTo: host.view.safeAreaLayoutGuide.topAnchor)
+        ])
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        host.view.layoutIfNeeded()
+        let firstHeight = panel.intrinsicContentSize.height
+        XCTAssertTrue(panel.isHidden)
+        // 通用承载页不主动转发安全区更新，验证面板自身的入场准备也能处理隐藏期间的变化。
+        for extraBottom in [CGFloat(34), 0] {
+            host.additionalSafeAreaInsets.bottom = extraBottom
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            panel.setPanelVisible(true, animated: true)
+            let openingHeight = panel.bounds.height
+            XCTAssertEqual(openingHeight, firstHeight + extraBottom, accuracy: 1)
+            XCTAssertEqual(openingHeight, panel.intrinsicContentSize.height, accuracy: 1)
+            try await Task.sleep(nanoseconds: 300_000_000)
+            host.view.layoutIfNeeded()
+            XCTAssertEqual(panel.bounds.height, openingHeight, accuracy: 1, "到位后不能再跳变高度")
+            panel.setPanelVisible(false, animated: false)
+        }
+    }
+
+    @MainActor
     func testReaderPanelsRapidReopenSurvivesLayoutAndOldCompletion() async throws {
         let controller = UIViewController()
         let settings = ReaderV2SettingsPanelView(frame: CGRect(x: 0, y: 250, width: 390, height: 594))
