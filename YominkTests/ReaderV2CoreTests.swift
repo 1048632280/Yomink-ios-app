@@ -3708,6 +3708,67 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testFilterDeletionUsesCapturedIdentityRejectsConcurrentActionsAndReportsFailure() async throws {
+        for fails in [false, true] {
+            let fixture = try makeFileBackedBookFixture()
+            let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+            let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+                .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            let first = try await repository.createFilterRule(bookID: book.id, source: "第一个", replacement: nil)
+            let second = try await repository.createFilterRule(bookID: book.id, source: "第二个", replacement: nil)
+            let gate = ModuleReviewGate()
+            addTeardownBlock { await gate.release() }
+            let delayed = ModuleReviewRepository(base: repository, filterDeleteGate: gate,
+                failedFilterDeletionID: fails ? second.id : nil)
+            var updates: [[TextFilterRule]] = []
+            let controller = ReaderFilterRulesViewController(bookID: book.id, repository: delayed,
+                rules: [first, second], onRulesChanged: { updates.append($0) })
+            let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            window.rootViewController = controller
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil }
+            controller.view.layoutIfNeeded()
+            let table = try XCTUnwrap(controller.tableView)
+            let path = IndexPath(row: 0, section: 0)
+            XCTAssertNil(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: IndexPath(row: 99, section: 0)))
+            let configuration = try XCTUnwrap(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: path))
+            let action = try XCTUnwrap(configuration.actions.first)
+            XCTAssertEqual(action.style, .normal)
+            XCTAssertEqual(action.backgroundColor, UIColor.systemRed)
+            var completions: [Bool] = []
+            action.handler(action, UIView()) { completions.append($0) }
+            try await waitForReviewGate(gate)
+            action.handler(action, UIView()) { completions.append($0) }
+            XCTAssertEqual(completions, [false])
+            XCTAssertNil(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: path))
+            controller.tableView(table, didSelectRowAt: path)
+            XCTAssertNil(controller.presentedViewController)
+            XCTAssertEqual(table.numberOfRows(inSection: 0), 2)
+            await gate.release()
+            try await waitForImportUI { completions.count == 2 }
+            let attempts = await gate.entries
+            XCTAssertEqual(attempts, 1)
+            if fails {
+                try await waitForImportUI { controller.presentedViewController is UIAlertController }
+                XCTAssertEqual(completions.last, false)
+                XCTAssertEqual(table.numberOfRows(inSection: 0), 2)
+                XCTAssertTrue(updates.isEmpty)
+                XCTAssertEqual((controller.presentedViewController as? UIAlertController)?.message,
+                    NSError(domain: "过滤删除测试", code: 1).localizedDescription)
+            } else {
+                XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
+                XCTAssertEqual(updates.last?.map(\.id), [first.id])
+                action.handler(action, UIView()) { XCTAssertFalse($0) }
+                let last = try XCTUnwrap(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: path)?.actions.first)
+                last.handler(last, UIView()) { XCTAssertTrue($0) }
+                try await waitForImportUI { table.numberOfRows(inSection: 0) == 0 }
+                XCTAssertEqual(updates.last?.count, 0)
+                XCTAssertNotNil(table.backgroundView)
+            }
+        }
+    }
+
+    @MainActor
     func testCatalogFilteringKeepsOriginalChapterSelection() async throws {
         let fixture = makeBookFixture()
         let controller = ReaderContentsViewController(
@@ -4604,6 +4665,32 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testContentSearchCancelsDebounceDuringMarkedTextAndSearchesCommittedText() async throws {
+        let fixture = try makeSearchFixture(texts: ["目标正文。"])
+        let controller = ReaderContentSearchViewController(book: fixture.book, fileStore: fixture.fileStore,
+            chapters: fixture.chapters, filterRules: [], onSelect: { _ in })
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        controller.view.layoutIfNeeded()
+        let bar = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UISearchBar }.first)
+        let table = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UITableView }.first)
+        bar.text = "目标"
+        controller.searchBar(bar, textDidChange: "目标")
+        bar.searchTextField.becomeFirstResponder()
+        bar.searchTextField.setMarkedText("mubiao", selectedRange: NSRange(location: 6, length: 0))
+        XCTAssertNotNil(bar.searchTextField.markedTextRange)
+        controller.searchBar(bar, textDidChange: "mubiao")
+        try await Task.sleep(nanoseconds: 350_000_000)
+        XCTAssertEqual(table.numberOfSections, 0, "组词期间不能提交旧防抖结果或拼音扫描")
+        bar.searchTextField.unmarkText()
+        bar.text = "目标"
+        controller.searchBar(bar, textDidChange: "目标")
+        try await waitForImportUI { table.numberOfSections == 1 && table.numberOfRows(inSection: 0) == 1 }
+    }
+
+    @MainActor
     func testSearchRestartsWhenKeywordChangesBeforeInitialScanCompletes() async throws {
         let fixture = try makeFileBackedBookFixture()
         let controller = ReaderContentSearchViewController(
@@ -5262,7 +5349,10 @@ final class ReaderV2CoreTests: XCTestCase {
     @MainActor
     func testCancelledReflowClearsSpinnerAndFailedModeRestoreCanRetrySameSetting() async throws {
         var contentURL: URL?
-        let (reader, window) = try await makeReadyAutoReadReader(mode: .paged) { book, store in
+        var bookID: UUID?
+        let database = try AppDatabase.inMemory()
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .paged, databaseOverride: database) { book, store in
+            bookID = book.id
             contentURL = try? store.url(forRelativePath: book.sourcePath)
         }
         defer { window.isHidden = true; window.rootViewController = nil }
@@ -5283,6 +5373,23 @@ final class ReaderV2CoreTests: XCTestCase {
         try data.write(to: url)
         reader.presentedViewController?.dismiss(animated: false)
         try await waitForImportUI { reader.presentedViewController == nil }
+        let scroll = try XCTUnwrap(reader.children.compactMap { $0 as? ReaderScrollContainer }.first)
+        scroll.tableView.setContentOffset(CGPoint(x: 0, y: 180), animated: false)
+        scroll.tableView.layoutIfNeeded()
+        scroll.scrollViewDidEndDragging(scroll.tableView, willDecelerate: false)
+        let expected = try XCTUnwrap(scroll.topVisiblePageModel()?.originalByteOffset)
+        XCTAssertGreaterThan(expected, 0)
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        let repository = GRDBLibraryRepository(database: database)
+        var savedOffset: Int64?
+        for _ in 0..<200 {
+            savedOffset = try await repository.fetchReadingProgress(bookID: try XCTUnwrap(bookID))?.chapterOffset
+            if savedOffset == Int64(expected) { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(savedOffset, Int64(expected), "恢复失败后拖动和后台保存不能再被旧恢复锚点阻断")
+        XCTAssertTrue(reader.children.contains { $0 is ReaderScrollContainer }, "回前台不能自动跳回失败前的陈旧位置")
         let settings = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? ReaderV2SettingsPanelView }.first)
         settings.pageModeControl.selectedSegmentIndex = try XCTUnwrap(ReaderSettings.PageMode.allCases.firstIndex(of: .paged))
         settings.pageModeControl.sendActions(for: .valueChanged)
@@ -6830,6 +6937,34 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testTextHitRectsUseFrameRelativeOriginsWithNegativeIndentAndNonzeroMargins() throws {
+        let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 320, height: 420))
+        view.contentRectOverride = CGRect(x: 42, y: 63, width: 230, height: 280)
+        let style = NSMutableParagraphStyle()
+        style.firstLineHeadIndent = -16
+        style.headIndent = -16
+        let text = NSAttributedString(string: "斜体与负缩进的命中定位正文。", attributes: [
+            .font: UIFont.italicSystemFont(ofSize: 20), .paragraphStyle: style
+        ])
+        view.setAttributedText(text)
+        view.ensureFrameForCurrentLayout()
+        let frame = try XCTUnwrap(view.frameRef)
+        let lines = CTFrameGetLines(frame)
+        XCTAssertGreaterThan(CFArrayGetCount(lines), 0)
+        let line = unsafeBitCast(CFArrayGetValueAtIndex(lines, 0), to: CTLine.self)
+        var origin = CGPoint.zero
+        CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 1), &origin)
+        let bounds = CTFrameGetPath(frame).boundingBox
+        let range = CTLineGetStringRange(line)
+        let rect = try XCTUnwrap(view.textRects(for: NSRange(location: range.location, length: 1)).first)
+        var ascent: CGFloat = 0
+        CTLineGetTypographicBounds(line, &ascent, nil, nil)
+        XCTAssertEqual(rect.minX, bounds.minX + origin.x + CTLineGetOffsetForStringIndex(line, range.location, nil), accuracy: 1)
+        XCTAssertEqual(rect.minY, view.bounds.height - bounds.minY - origin.y - ascent - 1, accuracy: 2)
+        XCTAssertEqual(view.textLineStart(atOrBelow: rect.midY), range.location)
+    }
+
+    @MainActor
     func testDeferredTextFramePreservesUniformColorAndSupportsQueriesBeforeDrawing() throws {
         let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
         view.usesBoundsAsContentRect = true
@@ -7711,6 +7846,90 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testCurlCancelledTurnReleasesIdlePagesAndInvalidationRebuildsFollowingPage() throws {
+        let container = ReaderPageCurlContainer()
+        container.loadViewIfNeeded()
+        container.view.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
+        container.view.layoutIfNeeded()
+        let firstModel = readerV2PageModel(pageIndex: 0, pageCount: 2)
+        let nextModel = readerV2PageModel(pageIndex: 1, pageCount: 2)
+        let first = readerV2PageController(pageModel: firstModel)
+        var made = 0
+        container.adjacentPageModel = { model, delta in model.pageIndex == 0 && delta == 1 ? nextModel : nil }
+        container.makePageController = { model in made += 1; return self.readerV2PageController(pageModel: model) }
+        container.display(pageModel: firstModel, pageController: first, direction: .forward, animated: false)
+        first.view.frame = container.pageViewController.view.bounds
+        first.view.layoutIfNeeded()
+        let back = try XCTUnwrap(container.readerViewControllerAfter(first) as? ReaderPageCurlBackViewController)
+        var next = container.readerViewControllerAfter(back) as? ReaderPageViewController
+        weak var weakNext: ReaderPageViewController? = next
+        XCTAssertNotNil(back.followingPageController)
+        container.readerWillTransition(to: [back])
+        container.readerDidFinishPageTurn(in: container.pageViewController, transitionCompleted: false)
+        next = nil
+        XCTAssertNil(back.sourcePageController, "空闲纸背不能长持有整页")
+        XCTAssertNil(back.followingPageController)
+        XCTAssertNil(weakNext)
+        let reused = try XCTUnwrap(container.readerViewControllerAfter(first) as? ReaderPageCurlBackViewController)
+        XCTAssertTrue(reused === back)
+        _ = container.readerViewControllerAfter(reused)
+        let count = made
+        container.invalidateAdjacentPages()
+        let refreshed = try XCTUnwrap(container.readerViewControllerAfter(first) as? ReaderPageCurlBackViewController)
+        XCTAssertNil(refreshed.followingPageController)
+        let following = try XCTUnwrap(container.readerViewControllerAfter(refreshed) as? ReaderPageViewController)
+        XCTAssertEqual(following.pageModel, nextModel)
+        XCTAssertEqual(made, count + 1, "缓存失效后必须重取邻页")
+    }
+
+    @MainActor
+    func testScrollAnimationDefersTableMutationsAndKeepsTopAnchorAfterFinishing() throws {
+        let container = ReaderScrollContainer()
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = container
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        func section(_ chapter: Int) -> ReaderScrollSection {
+            let model = ReaderPageModel(chapterCount: 4, chapterIndex: chapter, pageCount: 1,
+                pageIndex: 0, chapterProgress: 0, usesPageIndex: false)
+            return ReaderScrollSection(chapterIndex: chapter, title: "章节\(chapter)", timestamp: Date(),
+                items: [NSAttributedString(string: String(repeating: "测试正文用于精确滚动锚点。\n", count: 80),
+                    attributes: [.font: UIFont.systemFont(ofSize: 18)])], heights: [2400], pageModels: [model], fullProgresses: [0])
+        }
+        container.reload(sections: [section(1)], layout: .phone, theme: .dark)
+        container.view.layoutIfNeeded()
+        let table = container.tableView
+        table.setContentOffset(CGPoint(x: 0, y: 800), animated: false)
+        let distance = table.bounds.height - table.adjustedContentInset.top - table.adjustedContentInset.bottom
+            - ReaderLayout.phone.fontSize - ReaderLayout.phone.lineSpacing
+        let target = CGPoint(x: 0, y: 800 - distance)
+        var previousLoads = 0
+        var saves = 0
+        container.onLoadPreviousChapter = { previousLoads += 1 }
+        container.onManualScrollFinished = { saves += 1 }
+        container.scrollByPage(delta: -1, animated: true)
+        XCTAssertEqual(previousLoads, 0, "动画未结束时不应同步插入上一章")
+        container.prependSections([section(0)])
+        container.appendSections([section(2)])
+        container.retainChapters([0, 1, 2])
+        container.updateWidgetVisibility(.hidden)
+        XCTAssertEqual(container.sections.map(\.chapterIndex), [1])
+        table.setContentOffset(target, animated: false)
+        table.layoutIfNeeded()
+        container.scrollViewDidEndScrollingAnimation(table)
+        XCTAssertEqual(container.sections.map(\.chapterIndex), [0, 1, 2])
+        XCTAssertTrue(container.chapterTitleLabel.isHidden)
+        let currentRect = table.rectForRow(at: IndexPath(row: 0, section: 1))
+        XCTAssertEqual(table.contentOffset.y - currentRect.minY, target.y, accuracy: 1)
+        XCTAssertEqual(saves, 1)
+        XCTAssertEqual(previousLoads, 0, "上一章已在动画结束后插入，不应再从新全局偏移误触发加载")
+        let before = table.contentOffset.y
+        container.scrollByPage(delta: 1, animated: false)
+        XCTAssertGreaterThan(table.contentOffset.y, before)
+        XCTAssertEqual(saves, 2, "同步更新结束不能留下幽灵动画状态")
+    }
+
+    @MainActor
     func testReaderPageContainerFiltersCurlBackPageWhenFindingContentPage() {
         let container = ReaderPageCurlContainer()
         container.loadViewIfNeeded()
@@ -7840,7 +8059,11 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertGreaterThan(table.contentOffset.y, -table.adjustedContentInset.top)
         container.scrollViewDidEndDragging(table, willDecelerate: false)
         XCTAssertEqual(finished, 1)
+        let start = table.contentOffset.y
+        let distance = table.bounds.height - table.adjustedContentInset.top - table.adjustedContentInset.bottom
+            - ReaderLayout.phone.fontSize - ReaderLayout.phone.lineSpacing
         container.scrollByPage(delta: 1, animated: true)
+        table.setContentOffset(CGPoint(x: 0, y: start + distance), animated: false)
         container.scrollViewDidEndScrollingAnimation(table)
         XCTAssertEqual(finished, 2, "有效的程序滚动结束仍须保存")
         container.scrollViewDidEndScrollingAnimation(table)
@@ -8274,6 +8497,29 @@ final class ReaderV2CoreTests: XCTestCase {
             for button in buttons where button.delta * direction > 0 { XCTAssertFalse(button.isEnabled) }
         }
         XCTAssertFalse(panel.fontValueButton.accessibilityHint?.isEmpty ?? true)
+    }
+
+    @MainActor
+    func testAccessibilitySliderValueChangeCommitsWithoutTouchEvents() {
+        let menu = ReaderV2MenuView()
+        var events: [String] = []
+        var values: [Double] = []
+        menu.onProgressSliderBegan = { events.append("开始") }
+        menu.onProgressSliderChanged = { _ in events.append("预览") }
+        menu.onProgressSliderFinished = { values.append($0); events.append("提交") }
+        menu.updateProgress(chapterTitle: "章节", chapterProgress: 0.2, globalProgress: 0.1, pageIndex: 1, pageCount: 8)
+        menu.progressSlider.value = 0.6
+        menu.progressSlider.sendActions(for: .valueChanged)
+        XCTAssertEqual(events, ["开始", "预览", "提交"])
+        XCTAssertEqual(values.first ?? -1, 0.6, accuracy: 0.0001)
+        menu.progressSlider.sendActions(for: .touchUpInside)
+        XCTAssertEqual(values.count, 1)
+        menu.progressSlider.sendActions(for: .touchDown)
+        menu.progressSlider.value = 0.7
+        menu.progressSlider.sendActions(for: .valueChanged)
+        XCTAssertEqual(values.count, 1, "手指拖动仍只预览")
+        menu.progressSlider.sendActions(for: .touchUpInside)
+        XCTAssertEqual(values.count, 2)
     }
 
     @MainActor
@@ -9651,6 +9897,8 @@ private struct ModuleReviewRepository: LibraryRepository {
     var groupWriteEvents: GroupWriteEvents? = nil
     var bookmarkReadGate: ModuleReviewGate? = nil
     var bookmarkReadAttempts: TagLoadAttempts? = nil
+    var filterDeleteGate: ModuleReviewGate? = nil
+    var failedFilterDeletionID: UUID? = nil
     var failedBookmarkDeletionID: UUID? = nil
     var bookmarkFailureGate: ModuleReviewGate? = nil
     var bookDetailsSaveGate: ModuleReviewGate? = nil
@@ -9842,6 +10090,8 @@ private struct ModuleReviewRepository: LibraryRepository {
     }
 
     func deleteFilterRule(id: UUID) async throws {
+        if let filterDeleteGate { await filterDeleteGate.wait() }
+        if id == failedFilterDeletionID { throw NSError(domain: "过滤删除测试", code: 1) }
         try await base.deleteFilterRule(id: id)
     }
 

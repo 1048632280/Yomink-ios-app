@@ -1000,6 +1000,14 @@ final class ReaderV2MenuView: UIView {
 
     @objc private func progressSliderChanged() {
         let progress = ReaderPageModel.clampedProgress(Double(progressSlider.value))
+        if !isTrackingProgressSlider {
+            // VoiceOver 等非触摸调节没有按下/抬起事件，单次调节直接完成提交。
+            onProgressSliderBegan?()
+            onProgressSliderChanged?(progress)
+            setProgressTooltipVisible(false)
+            onProgressSliderFinished?(progress)
+            return
+        }
         updateProgressPreview(
             chapterProgress: progress,
             globalProgress: lastGlobalProgress,

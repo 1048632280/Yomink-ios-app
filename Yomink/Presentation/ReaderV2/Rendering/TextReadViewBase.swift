@@ -449,12 +449,6 @@ class TextReadViewBase: UIView {
         var origins = Array(repeating: CGPoint.zero, count: lineCount)
         CTFrameGetLineOrigins(frameRef, CFRange(location: 0, length: 0), &origins)
         let frameBounds = CTFrameGetPath(frameRef).boundingBox
-        let originsAreRelative = origins.allSatisfy {
-            $0.x >= 0
-                && $0.x <= frameBounds.width
-                && $0.y >= 0
-                && $0.y <= frameBounds.height
-        }
 
         let infos: [TextLineInfo] = (0..<lineCount).compactMap { index in
             let line = unsafeBitCast(
@@ -473,9 +467,8 @@ class TextReadViewBase: UIView {
             CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
 
             let origin = origins[index]
-            let drawingOrigin = originsAreRelative
-                ? CGPoint(x: frameBounds.minX + origin.x, y: frameBounds.minY + origin.y)
-                : origin
+            // CoreText 行原点始终相对 frame 路径原点，负字距也不能改变坐标系。
+            let drawingOrigin = CGPoint(x: frameBounds.minX + origin.x, y: frameBounds.minY + origin.y)
             let coreTextRect = CGRect(
                 x: drawingOrigin.x,
                 y: drawingOrigin.y - descent - 1,

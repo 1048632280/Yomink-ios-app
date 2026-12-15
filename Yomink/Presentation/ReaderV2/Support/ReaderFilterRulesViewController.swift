@@ -10,6 +10,7 @@ final class ReaderFilterRulesViewController: UITableViewController {
     private var rules: [TextFilterRule]
     private let onRulesChanged: ([TextFilterRule]) -> Void
     private var didShowInitialRuleEditor = false
+    private var isSaving = false
 
     init(
         bookID: UUID,
@@ -79,6 +80,7 @@ final class ReaderFilterRulesViewController: UITableViewController {
         let reuseIdentifier = "filterRule"
         let cell = tableView.dequeueReusableCell(withIdentifier: reuseIdentifier)
             ?? UITableViewCell(style: .value1, reuseIdentifier: reuseIdentifier)
+        guard rules.indices.contains(indexPath.row) else { return cell }
         let rule = rules[indexPath.row]
         cell.textLabel?.text = rule.source
         cell.detailTextLabel?.text = rule.replacement ?? ""
@@ -89,7 +91,7 @@ final class ReaderFilterRulesViewController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        guard rules.indices.contains(indexPath.row) else {
+        guard !isSaving, rules.indices.contains(indexPath.row) else {
             return
         }
 
@@ -100,46 +102,45 @@ final class ReaderFilterRulesViewController: UITableViewController {
         _ tableView: UITableView,
         trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath
     ) -> UISwipeActionsConfiguration? {
-        let action = UIContextualAction(
-            style: .destructive,
-            title: NSLocalizedString("library.delete", comment: "")
-        ) { [weak self] _, _, completion in
-            guard let self else {
+        guard !isSaving, indexPath.section == 0, rules.indices.contains(indexPath.row) else { return nil }
+        let ruleID = rules[indexPath.row].id
+        let action = UIContextualAction(style: .normal, title: NSLocalizedString("library.delete", comment: "")) { [weak self] _, _, completion in
+            guard let self, !self.isSaving, self.rules.contains(where: { $0.id == ruleID }) else {
                 completion(false)
                 return
             }
-            let rule = self.rules[indexPath.row]
-            Task { [weak self] in
-                guard let self else {
-                    await MainActor.run {
-                        completion(false)
-                    }
-                    return
-                }
+            self.setSaving(true)
+            Task {
+                defer { self.setSaving(false) }
                 do {
-                    try await self.repository.deleteFilterRule(id: rule.id)
-                    await MainActor.run {
-                        guard let currentIndex = self.rules.firstIndex(where: { $0.id == rule.id }) else {
-                            completion(false)
-                            return
-                        }
-                        self.rules.remove(at: currentIndex)
-                        self.tableView.deleteRows(
-                            at: [IndexPath(row: currentIndex, section: indexPath.section)],
-                            with: .automatic
-                        )
-                        self.updateEmptyState()
-                        self.onRulesChanged(Array(self.rules.reversed()))
-                        completion(true)
-                    }
-                } catch {
-                    await MainActor.run {
+                    try await self.repository.deleteFilterRule(id: ruleID)
+                    guard let currentIndex = self.rules.firstIndex(where: { $0.id == ruleID }) else {
                         completion(false)
+                        return
                     }
+                    // 由数据源完成唯一一次删行，系统仅负责关闭普通侧滑动作。
+                    completion(true)
+                    self.rules.remove(at: currentIndex)
+                    self.tableView.deleteRows(at: [IndexPath(row: currentIndex, section: 0)], with: .automatic)
+                    self.updateEmptyState()
+                    self.onRulesChanged(Array(self.rules.reversed()))
+                } catch is CancellationError {
+                    completion(false)
+                } catch {
+                    completion(false)
+                    self.showError(error)
                 }
             }
         }
-        return UISwipeActionsConfiguration(actions: [action])
+        action.backgroundColor = .systemRed
+        let configuration = UISwipeActionsConfiguration(actions: [action])
+        configuration.performsFirstActionWithFullSwipe = false
+        return configuration
+    }
+
+    private func setSaving(_ saving: Bool) {
+        isSaving = saving
+        navigationItem.rightBarButtonItem?.isEnabled = !saving
     }
 
     @objc private func closeButtonTapped() {
@@ -155,6 +156,7 @@ final class ReaderFilterRulesViewController: UITableViewController {
     }
 
     private func showRuleEditor(rule: TextFilterRule?, initialSource: String?) {
+        guard !isSaving, presentedViewController == nil else { return }
         let alert = UIAlertController(
             title: NSLocalizedString(
                 rule == nil ? "reader.filter.addTitle" : "reader.filter.editTitle",
@@ -206,14 +208,16 @@ final class ReaderFilterRulesViewController: UITableViewController {
 
     private func createRule(source: String, replacement: String?) {
         let source = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !source.isEmpty else {
+        guard !isSaving, !source.isEmpty else {
             return
         }
 
+        setSaving(true)
         Task { [weak self] in
             guard let self else {
                 return
             }
+            defer { self.setSaving(false) }
             do {
                 let rule = try await repository.createFilterRule(
                     bookID: bookID,
@@ -239,14 +243,16 @@ final class ReaderFilterRulesViewController: UITableViewController {
 
     private func updateRule(id: UUID, source: String, replacement: String?) {
         let source = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !source.isEmpty else {
+        guard !isSaving, !source.isEmpty else {
             return
         }
 
+        setSaving(true)
         Task { [weak self] in
             guard let self else {
                 return
             }
+            defer { self.setSaving(false) }
             do {
                 let rule = try await repository.updateFilterRule(
                     id: id,
@@ -285,6 +291,7 @@ final class ReaderFilterRulesViewController: UITableViewController {
     }
 
     private func showError(_ error: Error) {
+        guard presentedViewController == nil, viewIfLoaded?.window != nil else { return }
         let alert = UIAlertController(
             title: NSLocalizedString("reader.error.title", comment: ""),
             message: error.localizedDescription,

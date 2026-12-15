@@ -36,6 +36,13 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
         scheduleCurrentBackPagePreparation(after: 0.08)
     }
 
+    override func invalidateAdjacentPages() {
+        super.invalidateAdjacentPages()
+        guard !isTransitioning else { return }
+        backPagePool.forEach { $0.followingPageController = nil }
+        releaseIdleBackPageReferences()
+    }
+
     override func apply(theme: ReaderTheme) {
         let colorChanged = !currentTheme.backgroundColor.isEqual(theme.backgroundColor)
             || !currentTheme.contentColor.isEqual(theme.contentColor)
@@ -81,6 +88,7 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
             ) { [weak self] _ in
                 guard let self, self.finishPageTransition(generation: transition) else { return }
                 self.reservedBackPageIDs.removeAll()
+                self.releaseIdleBackPageReferences()
                 self.refreshPrioritizedReturnGesture()
                 self.scheduleBackPagePreparation(for: pageController, after: 0.18)
             }
@@ -91,6 +99,8 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
                 animated: animated
             )
             finishPageTransition(generation: transition)
+            reservedBackPageIDs.removeAll()
+            releaseIdleBackPageReferences()
             refreshPrioritizedReturnGesture()
             scheduleBackPagePreparation(for: pageController, after: 0.05)
         }
@@ -117,6 +127,7 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
         super.readerDidFinishPageTurn(in: pageViewController, transitionCompleted: completed)
         reservedBackPageIDs.removeAll()
         isPageCurlTransitionActive = false
+        releaseIdleBackPageReferences()
         scheduleCurrentBackPagePreparation(after: completed ? 0.22 : 0.08)
     }
 
@@ -155,9 +166,11 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
         let contentID = ObjectIdentifier(contentPage)
         if let preparedPage = preparedBackPages[contentID],
            preparedPage.mirroredImage != nil,
+           preparedPage.mirroredSourcePageController === contentPage,
            preparedPage.parent == nil,
            preparedPage.view.superview == nil {
             preparedPage.sourcePageController = contentPage
+            preparedPage.followingPageController = nil
             reservedBackPageIDs.insert(ObjectIdentifier(preparedPage))
             return preparedPage
         }
@@ -181,6 +194,7 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
             protectedContentID: contentID
         )
         backPage.sourcePageController = contentPage
+        backPage.mirroredSourcePageController = contentPage
         backPage.followingPageController = nil
         backPage.apply(backgroundColor: currentTheme.backgroundColor)
         contentPage.view.layoutIfNeeded()
@@ -221,6 +235,18 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
         return page
     }
 
+    private func releaseIdleBackPageReferences() {
+        guard !isPageCurlTransitionActive, !isTransitioning else { return }
+        let displayed = Set((pageViewController.viewControllers ?? []).map(ObjectIdentifier.init))
+        for page in backPagePool {
+            let id = ObjectIdentifier(page)
+            guard !displayed.contains(id), !reservedBackPageIDs.contains(id),
+                  page.parent == nil, page.viewIfLoaded?.superview == nil else { continue }
+            page.sourcePageController = nil
+            page.followingPageController = nil
+        }
+    }
+
     private func scheduleCurrentBackPagePreparation(after delay: TimeInterval = 0.08) {
         guard let contentPage = currentPageController() else {
             return
@@ -233,9 +259,8 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
         after delay: TimeInterval = 0.08
     ) {
         let contentID = ObjectIdentifier(contentPage)
-        guard preparedBackPages[contentID]?.mirroredImage == nil else {
-            return
-        }
+        if let prepared = preparedBackPages[contentID], prepared.mirroredImage != nil,
+           prepared.mirroredSourcePageController === contentPage { return }
 
         scheduledBackPagePreparationID = contentID
         scheduledBackPagePreparationToken += 1
@@ -276,6 +301,7 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
             reservesPage: false,
             afterScreenUpdates: false
         )
+        releaseIdleBackPageReferences()
     }
 
     private func prunePreparedBackPages(keeping contentIDs: Set<ObjectIdentifier>) {
@@ -333,6 +359,7 @@ final class ReaderPageCurlBackViewController: UIViewController {
     private var pageBackgroundColor = ReaderTheme.standard.backgroundColor
     // 背面两侧的正文需存活到手势结束，回翻和取消时复用同一实例。
     var sourcePageController: ReaderPageViewController?
+    weak var mirroredSourcePageController: ReaderPageViewController?
     var followingPageController: ReaderPageViewController?
     private(set) var mirroredImage: UIImage?
 
@@ -365,6 +392,7 @@ final class ReaderPageCurlBackViewController: UIViewController {
     }
 
     func clearMirroredImage() {
+        mirroredSourcePageController = nil
         mirroredImage = nil
         imageView.image = nil
     }

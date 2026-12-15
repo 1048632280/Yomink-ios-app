@@ -29,7 +29,10 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
     private var layout = ReaderLayout.notchedPhone
     private var theme = ReaderTheme.standard
     private var widgetVisibility = ReaderSettings.WidgetVisibility.default
-    private var isProgrammaticScroll = false
+    private var suppressScrollCallbackDepth = 0
+    private var isAnimatingProgrammaticScroll = false
+    private var programmaticScrollTarget: CGPoint?
+    private var deferredTableUpdates: [() -> Void] = []
     private var pendingPageStep: (delta: Int, animated: Bool)?
     private var lastManualOffsetY: CGFloat = 0
     private var pageStepGeneration = 0
@@ -73,10 +76,11 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         preservesVisualPosition: Bool = false
     ) {
         cancelPendingPageStep()
+        stopProgrammaticScroll()
+        deferredTableUpdates.removeAll()
         let anchor = preservesVisualPosition ? visualAnchor() : nil
-        let wasProgrammatic = isProgrammaticScroll
-        isProgrammaticScroll = true
-        defer { isProgrammaticScroll = wasProgrammatic }
+        suppressScrollCallbackDepth += 1
+        defer { suppressScrollCallbackDepth -= 1 }
 
         self.sections = sections
         self.layout = layout
@@ -101,13 +105,16 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         _ newSections: [ReaderScrollSection],
         completion: (() -> Void)? = nil
     ) {
+        if isAnimatingProgrammaticScroll {
+            deferredTableUpdates.append { [weak self] in self?.appendSections(newSections, completion: completion) }
+            return
+        }
         guard newSections.isEmpty == false else {
             completion?()
             return
         }
-        let wasProgrammatic = isProgrammaticScroll
-        isProgrammaticScroll = true
-        defer { isProgrammaticScroll = wasProgrammatic }
+        suppressScrollCallbackDepth += 1
+        defer { suppressScrollCallbackDepth -= 1 }
         let start = sections.count
         UIView.performWithoutAnimation {
             tableView.beginUpdates()
@@ -128,14 +135,17 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         _ newSections: [ReaderScrollSection],
         completion: (() -> Void)? = nil
     ) {
+        if isAnimatingProgrammaticScroll {
+            deferredTableUpdates.append { [weak self] in self?.prependSections(newSections, completion: completion) }
+            return
+        }
         guard newSections.isEmpty == false else {
             completion?()
             return
         }
         let anchor = visualAnchor()
-        let wasProgrammatic = isProgrammaticScroll
-        isProgrammaticScroll = true
-        defer { isProgrammaticScroll = wasProgrammatic }
+        suppressScrollCallbackDepth += 1
+        defer { suppressScrollCallbackDepth -= 1 }
         UIView.performWithoutAnimation {
             tableView.beginUpdates()
             sections.insert(contentsOf: newSections, at: 0)
@@ -157,6 +167,11 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
     }
 
     func retainChapters(_ chapterIndexes: Set<Int>) {
+        if isAnimatingProgrammaticScroll {
+            deferredTableUpdates.append { [weak self] in self?.retainChapters(chapterIndexes) }
+            return
+        }
+        let chapterIndexes = chapterIndexes.union(visibleChapterIndexes)
         let removedIndexes = IndexSet(sections.indices.filter {
             !chapterIndexes.contains(sections[$0].chapterIndex)
         })
@@ -164,9 +179,8 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
             return
         }
         let anchor = visualAnchor()
-        let wasProgrammatic = isProgrammaticScroll
-        isProgrammaticScroll = true
-        defer { isProgrammaticScroll = wasProgrammatic }
+        suppressScrollCallbackDepth += 1
+        defer { suppressScrollCallbackDepth -= 1 }
         // 只删除离屏章节，保留可见单元格及其 CoreText 排版，避免整表重建造成卡顿。
         UIView.performWithoutAnimation {
             tableView.beginUpdates()
@@ -211,7 +225,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         }
         // 使用同一行的局部偏移，顶部插入、底部追加和淘汰章节都不会改变阅读位置。
         let rowRect = tableView.rectForRow(at: IndexPath(row: row, section: section))
-        tableView.setContentOffset(
+        setScrollOffset(
             clampedContentOffset(CGPoint(x: anchor.offset.x, y: rowRect.minY + anchor.offset.y)),
             animated: false
         )
@@ -224,6 +238,8 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         animated: Bool
     ) {
         cancelPendingPageStep()
+        stopProgrammaticScroll()
+        flushDeferredTableUpdates()
         loadViewIfNeeded()
         view.layoutIfNeeded()
         currentPageModel = pageModel
@@ -233,7 +249,8 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
             return
         }
 
-        isProgrammaticScroll = true
+        suppressScrollCallbackDepth += 1
+        defer { suppressScrollCallbackDepth -= 1 }
         tableView.layoutIfNeeded()
         let rowRect = tableView.rectForRow(at: indexPath)
         let targetOffset = clampedContentOffset(
@@ -243,7 +260,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
             )
         )
         // 先让目标行进入可见区域，再按原文字节锚点恢复到对应文本行。
-        tableView.setContentOffset(targetOffset, animated: false)
+        setScrollOffset(targetOffset, animated: false)
         tableView.layoutIfNeeded()
         var finalOffset = targetOffset
         if let byteOffset = pageModel.originalByteOffset,
@@ -265,10 +282,39 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
             }
         }
         let animates = animated && abs(tableView.contentOffset.y - finalOffset.y) > 0.5
-        tableView.setContentOffset(finalOffset, animated: animates)
-        if !animates {
-            isProgrammaticScroll = false
+        setScrollOffset(finalOffset, animated: animates)
+    }
+
+    // 同步位置修正会终止动画；回调抑制独立计数，不能在退出同步更新时恢复旧动画状态。
+    private func setScrollOffset(_ offset: CGPoint, animated: Bool) {
+        stopProgrammaticScroll()
+        if animated {
+            isAnimatingProgrammaticScroll = true
+            programmaticScrollTarget = offset
         }
+        tableView.setContentOffset(offset, animated: animated)
+    }
+
+    private func stopProgrammaticScroll() {
+        let wasAnimating = isAnimatingProgrammaticScroll
+        isAnimatingProgrammaticScroll = false
+        programmaticScrollTarget = nil
+        if wasAnimating {
+            suppressScrollCallbackDepth += 1
+            tableView.setContentOffset(tableView.contentOffset, animated: false)
+            suppressScrollCallbackDepth -= 1
+        }
+    }
+
+    private func flushDeferredTableUpdates() {
+        let updates = deferredTableUpdates
+        deferredTableUpdates.removeAll()
+        updates.forEach { $0() }
+    }
+
+    private func loadChaptersNearViewport() {
+        maybeLoadMoreForAutoRead()
+        loadPreviousChapterNearTop()
     }
 
     func cancelPendingPageStep() {
@@ -279,6 +325,8 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
     // 点击翻屏按可读视口移动并保留一行重叠，不能用内部切片高度代替屏幕高度。
     func scrollByPage(delta: Int, animated: Bool) {
         cancelPendingPageStep()
+        stopProgrammaticScroll()
+        flushDeferredTableUpdates()
         let overlap = max(1, layout.fontSize + max(0, layout.lineSpacing))
         let distance = max(1, readableViewportHeight() - overlap)
         let target = clampedContentOffset(CGPoint(x: tableView.contentOffset.x,
@@ -292,14 +340,12 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
             if delta > 0 { onLoadNextChapter?() } else { onLoadPreviousChapter?() }
             return
         }
-        isProgrammaticScroll = animated
-        tableView.setContentOffset(target, animated: animated)
+        setScrollOffset(target, animated: animated)
         if !animated {
             notifyVisiblePageFromAutoRead()
             onManualScrollFinished?()
         }
-        if delta > 0 { maybeLoadMoreForAutoRead() }
-        else if target.y <= -tableView.adjustedContentInset.top + tableView.bounds.height { onLoadPreviousChapter?() }
+        if !animated { loadChaptersNearViewport() }
     }
 
     private func resumePendingPageStep() {
@@ -328,12 +374,15 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
     }
 
     func updateWidgetVisibility(_ visibility: ReaderSettings.WidgetVisibility) {
+        if isAnimatingProgrammaticScroll {
+            deferredTableUpdates.append { [weak self] in self?.updateWidgetVisibility(visibility) }
+            return
+        }
         guard visibility != widgetVisibility else { return }
         // 只改变上下覆盖层和阅读 inset，不重载正文，也不跳到分页切片开头。
         let anchor = visualAnchor()
-        let wasProgrammatic = isProgrammaticScroll
-        isProgrammaticScroll = true
-        defer { isProgrammaticScroll = wasProgrammatic }
+        suppressScrollCallbackDepth += 1
+        defer { suppressScrollCallbackDepth -= 1 }
         widgetVisibility = visibility
         updateWidgetAppearance()
         updateTableInsets()
@@ -775,7 +824,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         preferredPageModel: ReaderPageModel? = nil,
         allowsProgressChange: Bool = false
     ) {
-        guard !isProgrammaticScroll,
+        guard suppressScrollCallbackDepth == 0, !isAnimatingProgrammaticScroll,
               let pageModel = preferredPageModel ?? visiblePageModel(),
               pageModel.isNormal,
               shouldNotifyVisiblePage(
@@ -880,7 +929,7 @@ extension ReaderScrollContainer: UITableViewDataSource, UITableViewDelegate {
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         // 自动阅读由节流后的时钟预取，避免 setContentOffset 每帧重复触发加载检查。
-        guard !isProgrammaticScroll,
+        guard suppressScrollCallbackDepth == 0, !isAnimatingProgrammaticScroll,
               scrollView.isDragging || scrollView.isTracking || scrollView.isDecelerating else {
             return
         }
@@ -895,7 +944,8 @@ extension ReaderScrollContainer: UITableViewDataSource, UITableViewDelegate {
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
-        isProgrammaticScroll = false
+        stopProgrammaticScroll()
+        flushDeferredTableUpdates()
         cancelPendingPageStep()
         lastManualOffsetY = scrollView.contentOffset.y
         onScrollBegan?()
@@ -927,11 +977,15 @@ extension ReaderScrollContainer: UITableViewDataSource, UITableViewDelegate {
     }
 
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
-        // 用户接管后 UIKit 仍可能交付旧动画回调，不能把拖动中的位置当成已经停稳。
-        guard isProgrammaticScroll, !scrollView.isTracking,
-              !scrollView.isDragging, !scrollView.isDecelerating else { return }
-        isProgrammaticScroll = false
-        notifyVisiblePageIfNeeded()
+        guard suppressScrollCallbackDepth == 0, isAnimatingProgrammaticScroll,
+              !scrollView.isTracking, !scrollView.isDragging, !scrollView.isDecelerating,
+              let target = programmaticScrollTarget,
+              abs(tableView.contentOffset.y - target.y) <= 1 / max(view.window?.screen.scale ?? UIScreen.main.scale, 1) else { return }
+        isAnimatingProgrammaticScroll = false
+        programmaticScrollTarget = nil
+        flushDeferredTableUpdates()
+        notifyVisiblePageIfNeeded(preferredPageModel: topVisiblePageModel(), allowsProgressChange: true)
         onManualScrollFinished?()
+        loadChaptersNearViewport()
     }
 }

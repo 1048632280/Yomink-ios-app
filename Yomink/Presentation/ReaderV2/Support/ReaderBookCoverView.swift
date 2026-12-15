@@ -8,7 +8,7 @@ final class ReaderBookCoverView: UIView {
         super.init(frame: frame)
         layer.cornerRadius = 5
         backgroundColor = .systemGray5
-        titleLabel.textColor = UIColor.darkGray.withAlphaComponent(0.62)
+        titleLabel.textColor = .secondaryLabel
         titleLabel.textAlignment = .center
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(titleLabel)

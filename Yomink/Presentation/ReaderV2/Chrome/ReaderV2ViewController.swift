@@ -566,10 +566,12 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         }
 
         let currentRecord = pendingModeRestoreRecord ?? recordForCurrentPage()
-        if isRestoringAutoReadMode {
+        if isRestoringAutoReadMode || pendingModeRestoreRecord != nil {
             beginOpenOperation()
             openTask?.cancel()
             isRestoringAutoReadMode = false
+            pendingModeRestoreRecord = nil
+            autoReadEntryPageMode = nil
         }
         clearTextSelection()
         readerSettings = normalizedSettings
@@ -2631,6 +2633,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             }
             autoReadEntryPageMode = nil
             isRestoringAutoReadMode = false
+            pendingModeRestoreRecord = nil
         }
     }
 
@@ -2668,6 +2671,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             } catch {
                 guard self.openGeneration == generation else { return }
                 self.isRestoringAutoReadMode = false
+                self.pendingModeRestoreRecord = nil
                 self.autoReadEntryPageMode = nil
                 if self.pendingSettingsSaveError == nil, self.isViewVisible, self.isApplicationActive {
                     self.showError(error)

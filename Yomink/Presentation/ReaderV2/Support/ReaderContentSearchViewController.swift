@@ -354,6 +354,15 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         guard !isClearingSearchTextForCancel else {
             return
         }
+        guard searchBar.searchTextField.markedTextRange == nil else {
+            searchGeneration += 1
+            searchDebounceTask?.cancel()
+            searchTask?.cancel()
+            state = .idle
+            resetPull()
+            updateFooter()
+            return
+        }
         scheduleSearchRestart()
     }
 
@@ -419,7 +428,8 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
                 try Task.checkCancellation()
                 await MainActor.run {
                     guard let self,
-                          self.keyword == keyword
+                          self.keyword == keyword,
+                          self.searchBar.searchTextField.markedTextRange == nil
                     else {
                         return
                     }
@@ -439,6 +449,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
 
     private func loadNextBatch() {
         guard state != .scanning,
+              searchBar.searchTextField.markedTextRange == nil,
               !keyword.isEmpty,
               nextScanPosition.chapterIndex < chapters.count
         else {
