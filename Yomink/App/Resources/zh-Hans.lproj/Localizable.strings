@@ -88,12 +88,13 @@
 "randomPicker.stats.title" = "统计";
 "randomPicker.stats.empty" = "还没有抽取统计";
 "randomPicker.stats.count" = "%d次";
-"randomPicker.stats.podium" = "最常抽中";
 "randomPicker.stats.more" = "更多排行";
 "randomPicker.loading" = "正在加载书籍…";
 "randomPicker.load.error" = "书籍加载失败";
-"randomPicker.scope.selectAll" = "全选";
-"randomPicker.scope.deselectAll" = "取消全选";
+"randomPicker.scope.toggleAll" = "切换全部范围";
+"randomPicker.scope.all" = "已全选";
+"randomPicker.scope.none" = "未选择";
+"randomPicker.scope.partial" = "已选择部分";
 
 "tags.page.title" = "标签";
 "tags.select.title" = "选择标签";

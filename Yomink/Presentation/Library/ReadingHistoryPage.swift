@@ -56,7 +56,7 @@ struct ReadingHistoryPage: View {
                         }
                         .buttonStyle(.plain)
                         .libraryListRow()
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             // 普通红色动作只交付模型操作，列表统一负责实际删行与末行过渡。
                             Button { model.delete(item) } label: {
                                 Label("library.delete", systemImage: "trash")
@@ -76,7 +76,10 @@ struct ReadingHistoryPage: View {
         .navigationTitle("add.reading.history")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button("history.clear") { confirmsClear = true }
+                Button { confirmsClear = true } label: {
+                    Label("history.clear", systemImage: "trash")
+                }
+                    .labelStyle(.iconOnly)
                     .disabled(model.items.isEmpty || model.isMutating || model.isLoading)
             }
         }

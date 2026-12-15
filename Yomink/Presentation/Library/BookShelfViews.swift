@@ -169,7 +169,7 @@ struct BookGridItemView: View {
             initialFontSize: BookGridStyle.coverInitialFontSize,
             selectionPadding: 6
         )
-        .aspectRatio(3.0 / 4.0, contentMode: .fit)
+        .aspectRatio(BookCoverStyle.aspectRatio, contentMode: .fit)
     }
 
     private var displayTitle: String {
@@ -190,12 +190,12 @@ struct BookGridItemView: View {
     }
 }
 
-private struct BookCoverPlaceholder: View {
+struct BookCoverPlaceholder: View {
     let title: String
-    let isSelecting: Bool
-    let isSelected: Bool
+    var isSelecting = false
+    var isSelected = false
     let initialFontSize: CGFloat
-    let selectionPadding: CGFloat
+    var selectionPadding: CGFloat = 0
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -281,10 +281,11 @@ enum BookGridStyle {
     fileprivate static let coverInitialFontSize: CGFloat = 40
 }
 
-private enum BookCoverStyle {
+enum BookCoverStyle {
+    static let aspectRatio: CGFloat = 3.0 / 4.0
     static let cornerRadius: CGFloat = 5
     static let background = Color(.systemGray5)
-    static let coverText = Color(.darkGray).opacity(0.62)
+    static let coverText = Color(.secondaryLabel)
     static let progressText = Color(.systemGray)
 }
 

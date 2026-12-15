@@ -66,7 +66,6 @@ struct RandomPickerStatsPage: View {
 
     private var podiumSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("randomPicker.stats.podium").font(.footnote).foregroundColor(.secondary).padding(.leading, 14)
             HStack(alignment: .bottom, spacing: 10) {
                 podiumColumn(item: rankedBook(forRank: 2), rank: 2, coverWidth: 84, baseHeight: 58)
                 podiumColumn(item: rankedBook(forRank: 1), rank: 1, coverWidth: 105, baseHeight: 74)
@@ -105,11 +104,11 @@ struct RandomPickerStatsPage: View {
             if let item {
                 Button { onOpenBook(item.book) } label: {
                     VStack(spacing: 8) {
-                        RandomPickerCoverView(title: item.book.title, initialFontSize: rank == 1 ? 40 : 32)
-                            .aspectRatio(3.0 / 4.0, contentMode: .fit)
+                        BookCoverPlaceholder(title: item.book.title, initialFontSize: rank == 1 ? 40 : 32)
+                            .aspectRatio(BookCoverStyle.aspectRatio, contentMode: .fit)
                             .frame(maxWidth: coverWidth)
                             .overlay {
-                                RoundedRectangle(cornerRadius: RandomPickerCoverStyle.cornerRadius, style: .continuous)
+                                RoundedRectangle(cornerRadius: BookCoverStyle.cornerRadius, style: .continuous)
                                     .strokeBorder(podiumBorderColor(for: rank), lineWidth: 1)
                             }
                             .shadow(color: .black.opacity(0.1), radius: 5, x: 0, y: 3)
@@ -195,8 +194,8 @@ private struct RandomPickerStatsRow: View {
                     .foregroundColor(.secondary)
                     .frame(width: 24)
 
-                RandomPickerCoverView(title: item.book.title, initialFontSize: 22)
-                    .frame(width: 42, height: 56)
+                BookCoverPlaceholder(title: item.book.title, initialFontSize: 22)
+                    .frame(width: 42, height: 42 / BookCoverStyle.aspectRatio)
 
                 Text(displayTitle)
                     .font(.subheadline)
@@ -255,7 +254,8 @@ struct RandomPickerCarousel: View, Animatable {
                             .frame(width: cardWidth, height: cardHeight, alignment: .top)
                     }
                     .buttonStyle(.plain).allowsHitTesting(isResult).accessibilityHidden(!isResult)
-                    .scaleEffect(1 - distance * 0.08)
+                    .scaleEffect((1 - distance * 0.08) * (isResult ? 1.03 : 1))
+                    .animation(.easeOut(duration: 0.18), value: isResult)
                     .opacity(1 - Double(distance) * 0.24)
                 }
             }
@@ -277,8 +277,8 @@ struct RandomPickerBookCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            RandomPickerCoverView(title: displayTitle, initialFontSize: 42)
-                .frame(width: coverWidth, height: coverWidth * 4 / 3)
+            BookCoverPlaceholder(title: displayTitle, initialFontSize: 40)
+                .frame(width: coverWidth, height: coverWidth / BookCoverStyle.aspectRatio)
                 .shadow(color: .black.opacity(0.12), radius: 6, x: 0, y: 4)
             Text(displayTitle).font(.subheadline.weight(.medium)).foregroundColor(.primary)
                 .lineLimit(2).fixedSize(horizontal: false, vertical: true)
@@ -316,8 +316,8 @@ struct RandomPickerHistoryCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            RandomPickerCoverView(title: displayTitle, initialFontSize: 24)
-                .frame(width: 60, height: 80)
+            BookCoverPlaceholder(title: displayTitle, initialFontSize: 24)
+                .frame(width: 60, height: 60 / BookCoverStyle.aspectRatio)
 
             Text(displayTitle)
                 .font(.caption)
@@ -333,33 +333,4 @@ struct RandomPickerHistoryCard: View {
         let trimmed = book.title.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? NSLocalizedString("library.untitledBook", comment: "") : trimmed
     }
-}
-
-private struct RandomPickerCoverView: View {
-    let title: String
-    let initialFontSize: CGFloat
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: RandomPickerCoverStyle.cornerRadius, style: .continuous)
-            .fill(RandomPickerCoverStyle.background)
-            .overlay {
-                Text(verbatim: coverInitial)
-                    .font(.system(size: initialFontSize, weight: .semibold))
-                    .foregroundColor(RandomPickerCoverStyle.coverText)
-                    .minimumScaleFactor(0.7)
-                    .lineLimit(1)
-            }
-    }
-
-    private var coverInitial: String {
-        title.dedicatedFirstBookCoverCharacter
-            .map(String.init)
-            ?? NSLocalizedString("library.cover.fallbackInitial", comment: "")
-    }
-}
-
-private enum RandomPickerCoverStyle {
-    static let cornerRadius: CGFloat = 5
-    static let background = Color(.systemGray5)
-    static let coverText = Color(.secondaryLabel)
 }

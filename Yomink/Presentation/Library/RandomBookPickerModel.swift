@@ -9,6 +9,7 @@ final class RandomBookPickerModel: ObservableObject {
     @Published private(set) var pickerState = RandomPickerState.default
     @Published private(set) var carouselBooks: [Book] = []
     @Published private(set) var carouselOffset: CGFloat = 0
+    @Published private(set) var carouselOpacity: Double = 1
     @Published private(set) var resultBook: Book?
     @Published private(set) var highlightedIndex: Int?
     @Published private(set) var showsCooldownResetMessage = false
@@ -37,6 +38,7 @@ final class RandomBookPickerModel: ObservableObject {
     private var cooldownMessageTask: Task<Void, Never>?
 
     var isDrawing: Bool { activeDraw != nil }
+    var pendingWinner: Book? { activeDraw?.winner }
 
     init(repository: any LibraryRepository) {
         self.repository = repository
@@ -146,11 +148,20 @@ final class RandomBookPickerModel: ObservableObject {
     }
 
     private func refreshCarouselSeed() {
-        let sourceBooks = resultBook.map { [$0] } ?? Array(candidateBooks.prefix(8))
-        carouselID = UUID()
-        carouselBooks = sourceBooks
-        highlightedIndex = resultBook == nil ? nil : 0
-        carouselOffset = 0
+        let candidates = candidateBooks
+        let previous = resultBook.flatMap { result in candidates.first { $0.id == result.id } }
+            ?? pickerState.recentBookIDs.compactMap { id in candidates.first { $0.id == id } }.first
+        let anchor = previous ?? candidates.first
+        let sourceBooks = anchor.map { [$0] + Self.previewSequence(candidates: candidates, after: $0) } ?? []
+        var transaction = Transaction()
+        transaction.animation = nil
+        withTransaction(transaction) {
+            carouselID = UUID()
+            carouselBooks = sourceBooks
+            carouselOpacity = 1
+            highlightedIndex = resultBook == nil ? nil : 0
+            carouselOffset = 0
+        }
     }
 
     func toggleScope(_ scope: RandomPickerScope) {
@@ -168,6 +179,9 @@ final class RandomBookPickerModel: ObservableObject {
     }
 
     var allScopesSelected: Bool { !scopeOptions.isEmpty && selectedScopes == Set(scopeOptions) }
+    var scopeSelectionSymbol: String {
+        allScopesSelected ? "checkmark.circle.fill" : selectedScopes.isEmpty ? "circle" : "minus.circle.fill"
+    }
 
     func toggleAllScopes() {
         guard hasLoadedData, !isLoading, !isDrawing else { return }
@@ -221,16 +235,41 @@ final class RandomBookPickerModel: ObservableObject {
             return
         }
 
-        resultBook = nil
-        highlightedIndex = nil
+        withAnimation(.easeOut(duration: 0.18)) {
+            resultBook = nil
+            highlightedIndex = nil
+        }
 
-        let sequence = reduceMotion ? [winner] : Self.animationSequence(candidates: candidates, winner: winner)
-        let targetIndex = sequence.count - 1
+        // 保留当前视口中的书和位置，只在右侧画面之外追加本轮动画序列。
+        let stride = cardWidth + cardSpacing
+        let center = max(0, min(carouselBooks.count - 1, Int((-carouselOffset / stride).rounded())))
+        var sequence = carouselBooks
+        var startOffset = carouselOffset
+        if center > 8 {
+            // 丢弃已远离视口的旧卡，原子平移坐标，所有可见卡的屏幕位置保持不变。
+            let removed = center - 8
+            sequence.removeFirst(removed)
+            startOffset += CGFloat(removed) * stride
+        }
+        let targetIndex: Int
+        if candidates.count == 1, let index = sequence.firstIndex(where: { $0.id == winner.id }) {
+            targetIndex = index
+        } else {
+            let tail = reduceMotion ? [winner] : Self.animationSequence(candidates: candidates, winner: winner)
+            sequence.append(contentsOf: tail.first?.id == sequence.last?.id ? Array(tail.dropFirst()) : tail)
+            targetIndex = sequence.count - 1
+            // 中奖位右侧也提前备好邻卡，下次开始无需把可见空白突然换成书。
+            sequence.append(contentsOf: Self.previewSequence(candidates: candidates, after: winner))
+        }
         let draw = Draw(winner: winner, targetIndex: targetIndex, baseState: state.normalized)
-        activeDraw = draw
-        carouselID = UUID()
-        carouselBooks = sequence
-        carouselOffset = 0
+        var transaction = Transaction()
+        transaction.animation = nil
+        withTransaction(transaction) {
+            if startOffset != carouselOffset { carouselID = UUID() }
+            carouselBooks = sequence
+            carouselOffset = startOffset
+            activeDraw = draw
+        }
 
         drawTask = Task { [weak self] in
             guard let self else { return }
@@ -243,25 +282,31 @@ final class RandomBookPickerModel: ObservableObject {
             // 新一轮先提交起始布局，只在阶段切换发布位移，不再逐帧重建整页。
             try await Task.sleep(nanoseconds: 30_000_000)
             guard shouldContinueDraw(draw.id) else { return }
-            if reduceMotion || draw.targetIndex == 0 {
-                withAnimation(.easeInOut(duration: 0.2)) { highlightedIndex = draw.targetIndex }
-                try await Task.sleep(nanoseconds: 200_000_000)
-            } else {
-                let stride = cardWidth + cardSpacing
-                let target = -stride * CGFloat(draw.targetIndex)
-                withAnimation(.timingCurve(0.24, 0.0, 0.18, 1.0, duration: 2.72)) {
-                    carouselOffset = target - min(12, stride * 0.09)
+            let target = -(cardWidth + cardSpacing) * CGFloat(draw.targetIndex)
+            if reduceMotion {
+                withAnimation(.easeOut(duration: 0.12)) { carouselOpacity = 0 }
+                try await Task.sleep(nanoseconds: 120_000_000)
+                guard shouldContinueDraw(draw.id) else { return }
+                var transaction = Transaction()
+                transaction.animation = nil
+                withTransaction(transaction) {
+                    carouselID = UUID()
+                    carouselOffset = target
+                }
+                withAnimation(.easeIn(duration: 0.12)) { carouselOpacity = 1 }
+                try await Task.sleep(nanoseconds: 120_000_000)
+            } else if carouselOffset != target {
+                // 单调减速，目标就是中心点，不再越线或弹簧回退。
+                withAnimation(.timingCurve(0.18, 0.65, 0.24, 1.0, duration: 2.72)) {
+                    carouselOffset = target
                 }
                 try await Task.sleep(nanoseconds: 2_720_000_000)
-                guard shouldContinueDraw(draw.id) else { return }
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                    carouselOffset = target
-                    highlightedIndex = draw.targetIndex
-                }
-                try await Task.sleep(nanoseconds: 350_000_000)
             }
             guard shouldContinueDraw(draw.id) else { return }
-            finishDraw(draw)
+            withAnimation(.easeOut(duration: 0.18)) { highlightedIndex = draw.targetIndex }
+            try await Task.sleep(nanoseconds: 180_000_000)
+            guard shouldContinueDraw(draw.id) else { return }
+            withAnimation(.easeOut(duration: 0.18)) { finishDraw(draw) }
         } catch is CancellationError {
         } catch { }
     }
@@ -282,6 +327,7 @@ final class RandomBookPickerModel: ObservableObject {
         transaction.animation = nil
         withTransaction(transaction) {
             carouselID = UUID()
+            carouselOpacity = 1
             carouselOffset = -(cardWidth + cardSpacing) * CGFloat(draw.targetIndex)
             highlightedIndex = draw.targetIndex
         }
@@ -309,6 +355,18 @@ final class RandomBookPickerModel: ObservableObject {
         nextState.drawCounts[draw.winner.id, default: 0] += 1
         pickerState = nextState.normalized
         persistPickerState()
+    }
+
+    private static func previewSequence(candidates: [Book], after anchor: Book) -> [Book] {
+        guard candidates.count > 1 else { return [] }
+        var sequence: [Book] = []
+        var previous = anchor.id
+        for _ in 0..<8 {
+            guard let next = candidates.filter({ $0.id != previous }).randomElement() else { break }
+            sequence.append(next)
+            previous = next.id
+        }
+        return sequence
     }
 
     static func animationSequence(candidates: [Book], winner: Book) -> [Book] {

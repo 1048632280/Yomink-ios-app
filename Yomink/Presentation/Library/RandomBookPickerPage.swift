@@ -95,15 +95,20 @@ struct RandomBookPickerPage: View {
 
     private var scopePanelContent: some View {
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("randomPicker.scope.title").font(.headline)
-                    Spacer()
-                    Button("common.done") { showsScopePanel = false }
+            HStack {
+                Button { model.toggleAllScopes() } label: {
+                    Image(systemName: model.scopeSelectionSymbol)
+                        .foregroundColor(model.selectedScopes.isEmpty ? .secondary : .accentColor)
                 }
-                Button(LocalizedStringKey(model.allScopesSelected ? "randomPicker.scope.deselectAll" : "randomPicker.scope.selectAll")) {
-                    model.toggleAllScopes()
-                }.disabled(model.isDrawing || model.isLoading)
+                .accessibilityLabel(Text("randomPicker.scope.toggleAll"))
+                .accessibilityValue(Text(LocalizedStringKey(model.allScopesSelected ? "randomPicker.scope.all" :
+                    model.selectedScopes.isEmpty ? "randomPicker.scope.none" : "randomPicker.scope.partial")))
+                .disabled(model.isDrawing || model.isLoading)
+                Text("randomPicker.scope.title").font(.headline)
+                Spacer()
+                Button { showsScopePanel = false } label: {
+                    Label("common.close", systemImage: "xmark")
+                }.labelStyle(.iconOnly)
             }
             .padding(.horizontal, LibraryPageStyle.horizontalInset)
             LibraryPlainList {
@@ -146,13 +151,18 @@ struct RandomBookPickerPage: View {
                     resultID: model.resultBook?.id, highlightedIndex: model.highlightedIndex,
                     onOpenBook: onOpenBook)
                     .id(model.carouselID)
+                    .opacity(model.carouselOpacity)
                     .frame(height: 182 + carouselTextHeight)
             }
             if model.showsCooldownResetMessage {
                 Text("randomPicker.cooldownReset").font(.caption).foregroundColor(.secondary)
                     .transition(.opacity)
             }
-        }.frame(maxWidth: .infinity)
+        }
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity)
+        .background(LibraryPageStyle.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     @ViewBuilder private var actionSection: some View {

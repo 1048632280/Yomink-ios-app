@@ -3004,7 +3004,7 @@ final class ReaderV2CoreTests: XCTestCase {
         let model = RandomBookPickerModel(repository: repository)
         await model.loadPickerData()
         model.startDraw()
-        let winner = try XCTUnwrap(model.carouselBooks.last)
+        let winner = try XCTUnwrap(model.pendingWinner)
         model.skipAnimation()
         model.skipAnimation()
         await model.loadPickerData()
@@ -3036,7 +3036,7 @@ final class ReaderV2CoreTests: XCTestCase {
         var winners: [UUID] = []
         for _ in 0..<3 {
             model.startDraw()
-            let winner = try XCTUnwrap(model.carouselBooks.last)
+            let winner = try XCTUnwrap(model.pendingWinner)
             XCTAssertFalse(winners.contains(winner.id))
             model.skipAnimation()
             winners.append(winner.id)
@@ -3153,6 +3153,10 @@ final class ReaderV2CoreTests: XCTestCase {
         model.startDraw()
         try await waitForImportUI { model.carouselOffset < 0 }
         let afterStart = offsets.count
+        let stride = model.cardWidth + model.cardSpacing
+        let stopIndex = Int((-model.carouselOffset / stride).rounded())
+        XCTAssertEqual(model.carouselOffset, -CGFloat(stopIndex) * stride, "动画目标必须精确在中线，不能先设置过冲位置")
+        XCTAssertEqual(model.carouselBooks[stopIndex].id, model.pendingWinner?.id)
         try await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertEqual(offsets.count, afterStart, "滚动插值不得继续逐帧发布到整页模型")
         XCTAssertTrue(model.isDrawing)
@@ -3160,6 +3164,62 @@ final class ReaderV2CoreTests: XCTestCase {
         await model.loadPickerData()
         XCTAssertTrue(model.pickerState.drawCounts.isEmpty)
         subscription.cancel()
+    }
+
+    @MainActor
+    func testRandomPickerStartsFromPersistedCenterAndKeepsVisibleNeighborsWhenRedrawing() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        var books: [Book] = []
+        for index in 0..<3 {
+            let url = fixture.fileStore.contentURL(for: fixture.book.id).deletingLastPathComponent().appendingPathComponent("连续抽取\(index).txt")
+            try "第一章\n连续抽取\(index)的正文。".write(to: url, atomically: true, encoding: .utf8)
+            books.append(try await service.importBook(from: url))
+        }
+        try await repository.saveRandomPickerState(RandomPickerState(recentBookIDs: [books[1].id]))
+        let model = RandomBookPickerModel(repository: repository)
+        await model.loadPickerData()
+        XCTAssertEqual(model.carouselBooks.first?.id, books[1].id, "打开页面以上次抽中的书作为中心")
+        let stride = model.cardWidth + model.cardSpacing
+        var finalWinner: UUID?
+        for _ in 0..<8 {
+            let previous = model.carouselBooks
+            let oldCenter = Int((-model.carouselOffset / stride).rounded())
+            let visible = max(0, oldCenter - 3)...min(previous.count - 1, oldCenter + 3)
+            model.startDraw()
+            XCTAssertTrue(model.isDrawing)
+            let newCenter = Int((-model.carouselOffset / stride).rounded())
+            for index in visible {
+                let nextIndex = newCenter + index - oldCenter
+                XCTAssertEqual(model.carouselBooks[nextIndex].id, previous[index].id, "起步时不能替换可见书籍")
+                XCTAssertEqual(CGFloat(index) * stride - CGFloat(oldCenter) * stride,
+                    CGFloat(nextIndex) * stride + model.carouselOffset, "裁去屏幕外旧序列时必须保持屏幕位置")
+            }
+            finalWinner = try XCTUnwrap(model.pendingWinner).id
+            model.skipAnimation()
+            let resultCenter = Int((-model.carouselOffset / stride).rounded())
+            XCTAssertEqual(model.carouselBooks[resultCenter].id, finalWinner)
+            XCTAssertEqual(RandomPickerCarousel.cardCenterX(index: resultCenter, offset: model.carouselOffset,
+                viewportWidth: 343, cardWidth: model.cardWidth, spacing: model.cardSpacing), 171.5)
+            XCTAssertGreaterThan(model.carouselBooks.count, resultCenter + 3, "中奖位右侧提前准备邻卡")
+        }
+        await model.loadPickerData()
+        let reopened = RandomBookPickerModel(repository: repository)
+        await reopened.loadPickerData()
+        XCTAssertEqual(reopened.carouselBooks.first?.id, finalWinner)
+        XCTAssertEqual(reopened.carouselOffset, 0)
+        XCTAssertEqual(reopened.scopeSelectionSymbol, "checkmark.circle.fill")
+        reopened.toggleAllScopes()
+        XCTAssertEqual(reopened.scopeSelectionSymbol, "circle")
+        let group = try await repository.createGroup(name: "三态测试")
+        await reopened.loadPickerData()
+        reopened.toggleScope(.ungrouped)
+        XCTAssertEqual(reopened.scopeSelectionSymbol, "minus.circle.fill")
+        reopened.toggleAllScopes()
+        XCTAssertTrue(reopened.allScopesSelected, "半选点击必须变为全选")
+        XCTAssertTrue(reopened.selectedScopes.contains(.group(group.id)))
+        await reopened.loadPickerData()
     }
 
     @MainActor
