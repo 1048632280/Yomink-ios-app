@@ -320,22 +320,6 @@ final class ReaderBottomWidgetView: UIView {
         ).integral
     }
 
-    func apply(theme: ReaderTheme) {
-        self.theme = theme
-        guard isViewLoaded else { return }
-        view.backgroundColor = theme.backgroundColor
-        backgroundView.apply(theme: theme)
-        textView.contentColor = theme.contentColor
-        updateTheme(headerColor: theme.headerColor)
-    }
-
-    func updateWidgetVisibility(_ visibility: ReaderSettings.WidgetVisibility) {
-        widgetVisibility = visibility
-        updateSettings(showTime: visibility.time, showBatteryView: visibility.batteryIcon,
-            showBatteryLabel: visibility.batteryPercentage, showChapterTitle: visibility.chapterTitle,
-            showPageProgress: visibility.chapterPageProgress, showFullProgress: visibility.globalProgress)
-    }
-
     func updateTheme(headerColor: UIColor) {
         self.headerColor = headerColor
         [timeLabel, batteryLabel, progressLabel].forEach {
