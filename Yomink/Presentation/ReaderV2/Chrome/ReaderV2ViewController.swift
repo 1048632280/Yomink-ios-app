@@ -1347,7 +1347,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         result.pages.reduce(0) { partial, page in
             max(
                 partial,
-                page.sourceAttributedText.length,
+                page.sourceTextLength,
                 page.displayRange.location + page.displayRange.length
             )
         }

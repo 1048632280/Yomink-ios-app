@@ -52,17 +52,19 @@ enum ReaderTextFilter {
 
         var offset = 0
         offsets.append(offset)
-        for character in text {
-            let characterText = String(character)
+        var start = text.startIndex
+        while start < text.endIndex {
+            let end = text.index(after: start)
             let previousOffset = offset
-            offset += characterText.utf8.count
-            let utf16Length = characterText.utf16.count
-            if utf16Length > 1 {
-                offsets.append(
-                    contentsOf: Array(repeating: previousOffset, count: utf16Length - 1)
-                )
+            var utf16Length = 0
+            // 直接遍历原字符串中的标量，保留整组字符共用原文字节起点的定位语义。
+            for scalar in text.unicodeScalars[start..<end] {
+                offset += scalar.utf8.count
+                utf16Length += scalar.value <= 0xFFFF ? 1 : 2
             }
+            for _ in 1..<utf16Length { offsets.append(previousOffset) }
             offsets.append(offset)
+            start = end
         }
 
         return FilteredReaderText(

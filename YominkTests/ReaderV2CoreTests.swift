@@ -5426,7 +5426,7 @@ final class ReaderV2CoreTests: XCTestCase {
             let map = try XCTUnwrap(result.positionMap)
             let location = try XCTUnwrap(map.displayText.range(of: "唯一目标🙂"))
                 .lowerBound.utf16Offset(in: map.displayText)
-            XCTAssertEqual(result.pages.first?.sourceAttributedText.string, map.displayText)
+            XCTAssertEqual(result.pages.map { $0.attributedText.string }.joined(), map.displayText)
             let index = result.pageIndex(containingOriginalByteOffset: originalOffset)
             XCTAssertTrue(NSLocationInRange(location, result.pages[index].displayRange))
         }
@@ -5470,8 +5470,51 @@ final class ReaderV2CoreTests: XCTestCase {
                 text, chapterTitle: title, chapterIndex: 0, pageSize: CGSize(width: 200, height: 300)
             )
             let map = try XCTUnwrap(result.positionMap)
-            XCTAssertEqual(map.displayText, result.pages.first?.sourceAttributedText.string)
+            XCTAssertEqual(map.displayText, result.pages.map { $0.attributedText.string }.joined())
             XCTAssertEqual(map.originalByteOffsetsByUTF16Index.count, map.displayText.utf16.count + 1)
+        }
+    }
+
+    func testIdentityMappingPreservesWholeGraphemeAnchorsWithoutTemporaryStrings() {
+        let text = "Ae\u{301}👩🏽‍💻🇨🇳\r\nZ"
+        let map = ReaderTextFilter.identityFilteredText(for: text)
+        let expected = [0, 1, 1] + Array(repeating: 4, count: 7)
+            + Array(repeating: 19, count: 4) + [27, 27, 29, 30]
+        XCTAssertEqual(map.displayText, text)
+        XCTAssertEqual(map.originalByteOffsetsByUTF16Index, expected)
+        XCTAssertEqual(map.originalByteOffsetsByUTF16Index.count, text.utf16.count + 1)
+        XCTAssertEqual(map.displayUTF16Index(containingOriginalByteOffset: 4), 3)
+        for offset in 4..<19 {
+            let index = map.displayUTF16Index(containingOriginalByteOffset: offset)
+            XCTAssertEqual(map.originalByteOffset(atDisplayUTF16Index: index), 4)
+        }
+        XCTAssertEqual(map.originalByteOffset(atDisplayUTF16Index: text.utf16.count), text.utf8.count)
+        XCTAssertEqual(ReaderTextFilter.identityFilteredText(for: "").originalByteOffsetsByUTF16Index, [0])
+    }
+
+    func testPaginationRangesRemainContinuousAtTinyViewportAndUnicodeBoundaries() throws {
+        let text = String(repeating: "组合e\u{301}👩🏽‍💻🇨🇳\n短句。\n", count: 8)
+        for size in [CGSize(width: 1, height: 1), CGSize(width: 42, height: 26), CGSize(width: 240, height: 300)] {
+            for returnsHeights in [false, true] {
+                let result = PaibanManager().divideText(text, chapterTitle: "标题", chapterIndex: 0,
+                    pageSize: size, returnsHeights: returnsHeights)
+                let map = try XCTUnwrap(result.positionMap)
+                let nsText = map.displayText as NSString
+                var end = 0
+                XCTAssertFalse(result.pages.isEmpty)
+                for page in result.pages {
+                    XCTAssertEqual(page.sourceTextLength, nsText.length)
+                    XCTAssertEqual(page.displayRange.location, end)
+                    XCTAssertGreaterThan(page.displayRange.length, 0)
+                    end = NSMaxRange(page.displayRange)
+                    XCTAssertLessThanOrEqual(end, nsText.length)
+                    XCTAssertEqual(page.attributedText.string, nsText.substring(with: page.displayRange))
+                    XCTAssertNotNil(Range(page.displayRange, in: map.displayText), "分页不能截断组合字符")
+                }
+                XCTAssertEqual(end, nsText.length)
+                XCTAssertEqual(result.pages.map { $0.attributedText.string }.joined(), map.displayText)
+                XCTAssertEqual(result.pageIndex(for: ReaderRecord(chapterIndex: 0, progress: 1, chapterTitle: "标题")), result.pages.count - 1)
+            }
         }
     }
 
@@ -5510,7 +5553,7 @@ final class ReaderV2CoreTests: XCTestCase {
                 let range = NSRange(location: index * 100, length: 100)
                 return ReaderDivisionPage(
                     attributedText: source.attributedSubstring(from: range),
-                    displayRange: range, usedHeight: 100, sourceAttributedText: source
+                    displayRange: range, usedHeight: 100, sourceTextLength: source.length
                 )
             },
             positionMap: ReaderTextFilter.identityFilteredText(for: text)
@@ -5922,7 +5965,7 @@ final class ReaderV2CoreTests: XCTestCase {
             pageSize: CGSize(width: 180, height: 42)
         )
 
-        let sourceText = result.pages.first?.sourceAttributedText.string ?? ""
+        let sourceText = result.pages.map { $0.attributedText.string }.joined()
         guard let continuationPage = result.pages.first(where: { page in
             guard page.displayRange.location > 0 else {
                 return false
@@ -5943,7 +5986,7 @@ final class ReaderV2CoreTests: XCTestCase {
         ) as? NSParagraphStyle
         XCTAssertEqual(continuationParagraph?.firstLineHeadIndent ?? -1, 0, accuracy: 0.0001)
 
-        let originalParagraph = continuationPage.sourceAttributedText.attribute(
+        let originalParagraph = manager.attributedText(text: text, chapterTitle: "").attribute(
             .paragraphStyle,
             at: continuationPage.displayRange.location,
             effectiveRange: nil
@@ -6022,7 +6065,7 @@ final class ReaderV2CoreTests: XCTestCase {
             pageSize: CGSize(width: 260, height: 32),
             returnsHeights: true
         )
-        let source = result.pages.first?.sourceAttributedText.string ?? ""
+        let source = result.pages.map { $0.attributedText.string }.joined()
         let nsSource = source as NSString
 
         guard let boundaryPage = result.pages.first(where: { page in
@@ -6074,7 +6117,8 @@ final class ReaderV2CoreTests: XCTestCase {
                 Array(repeating: "短句正文。", count: 8).joined(separator: "\n"),
                 chapterTitle: "标题", chapterIndex: 0,
                 pageSize: CGSize(width: 260, height: 40), returnsHeights: true)
-            let source = try XCTUnwrap(result.pages.first?.sourceAttributedText)
+            let source = PaibanManager(layout: layout).attributedText(
+                text: Array(repeating: "短句正文。", count: 8).joined(separator: "\n"), chapterTitle: "标题")
             let nsText = source.string as NSString
             var checkedBody = false
             var checkedTitle = false
@@ -6448,7 +6492,8 @@ final class ReaderV2CoreTests: XCTestCase {
         let page = result.pages[1]
         let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 220, height: 260))
         view.contentRectOverride = view.bounds
-        view.setAttributedText(page.sourceAttributedText, displayRange: page.displayRange)
+        view.setAttributedText(manager.attributedText(text: readerV2LongText(repeating: 80),
+            chapterTitle: "Display Range"), displayRange: page.displayRange)
         view.layoutIfNeeded()
 
         let rects = view.textRects(for: NSRange(location: page.displayRange.location, length: 1))

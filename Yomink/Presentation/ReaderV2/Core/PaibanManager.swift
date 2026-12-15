@@ -5,18 +5,18 @@ struct ReaderDivisionPage: @unchecked Sendable {
     let attributedText: NSAttributedString
     let displayRange: NSRange
     let usedHeight: CGFloat
-    let sourceAttributedText: NSAttributedString
+    let sourceTextLength: Int
 
     init(
         attributedText: NSAttributedString,
         displayRange: NSRange,
         usedHeight: CGFloat,
-        sourceAttributedText: NSAttributedString? = nil
+        sourceTextLength: Int? = nil
     ) {
         self.attributedText = attributedText
         self.displayRange = displayRange
         self.usedHeight = usedHeight
-        self.sourceAttributedText = sourceAttributedText ?? attributedText
+        self.sourceTextLength = sourceTextLength ?? NSMaxRange(displayRange)
     }
 }
 
@@ -82,7 +82,7 @@ struct ReaderDivisionResult: @unchecked Sendable {
         guard !pages.isEmpty else {
             return 0
         }
-        let length = pages.reduce(0) { max($0, $1.sourceAttributedText.length, NSMaxRange($1.displayRange)) }
+        let length = pages.reduce(0) { max($0, $1.sourceTextLength, NSMaxRange($1.displayRange)) }
         let location = min(Int(Double(length) * ReaderPageModel.clampedProgress(record.progress)), max(length - 1, 0))
         return pages.firstIndex { NSLocationInRange(location, $0.displayRange) }
             ?? ReaderPageCalculator.pageIndex(
@@ -344,7 +344,7 @@ struct PaibanManager {
                     attributedText: pageAttributedText,
                     displayRange: range,
                     usedHeight: height,
-                    sourceAttributedText: attributedText
+                    sourceTextLength: attributedText.length
                 )
             )
             location = range.location + range.length
@@ -535,7 +535,8 @@ struct PaibanManager {
         textLength: Int,
         fullText: String
     ) -> NSRange {
-        let location = min(max(visible.location, fallbackLocation), textLength)
+        // 每页从上一页末尾开始；CoreText 返回的可见起点不能造成原文空洞。
+        let location = min(max(fallbackLocation, 0), textLength)
         let visibleEnd = min(max(visible.location + visible.length, location), textLength)
         let visibleLength = max(visibleEnd - location, 0)
         if visibleLength > 0 {
