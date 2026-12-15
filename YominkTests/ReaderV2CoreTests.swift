@@ -3635,7 +3635,7 @@ final class ReaderV2CoreTests: XCTestCase {
             preloader.load(3) {
                 started.fulfill()
                 await gate.wait()
-                if !evicted { throw ReaderV2Error.pageUnavailable }
+                if !evicted { throw NSError(domain: "章节预加载测试", code: 1) }
                 return ReaderDivisionResult(pages: [])
             } onLoaded: { _ in XCTFail("失败或淘汰的结果不能回写") } onError: { _ in errors += 1 }
             await fulfillment(of: [started], timeout: 2)
@@ -3651,6 +3651,10 @@ final class ReaderV2CoreTests: XCTestCase {
                 XCTFail("失败或淘汰必须结束等待并抛错")
             } catch {
                 XCTAssertEqual(error is CancellationError, evicted)
+                if !evicted {
+                    XCTAssertEqual((error as NSError).domain, "章节预加载测试")
+                    XCTAssertEqual((error as NSError).code, 1)
+                }
             }
             XCTAssertEqual(errors, evicted ? 0 : 1)
             XCTAssertFalse(preloader.isLoading(3))
