@@ -25,7 +25,7 @@ final class LibraryViewModel: ObservableObject {
     @Published private(set) var batchImportProgress: ImportBatchProgress?
     @Published private(set) var isBatchImporting = false
     @Published private(set) var isBatchImportPaused = false
-    @Published var showsBatchImportCard = false
+    @Published private(set) var showsBatchImportCard = false
     @Published private(set) var batchImportOutcome: LibraryBatchImportOutcome?
     @Published private(set) var batchRefreshRevision = 0
     private var currentImportTask: Task<Void, Never>?
@@ -460,6 +460,11 @@ final class LibraryViewModel: ObservableObject {
         return true
     }
 
+    func presentBatchImportCard() {
+        guard isBatchImporting || batchImportOutcome != nil else { return }
+        showsBatchImportCard = true
+    }
+
     func minimizeBatchImport() { showsBatchImportCard = false }
 
     func dismissBatchImportOutcome() {
@@ -571,8 +576,8 @@ final class LibraryViewModel: ObservableObject {
         batchPauseRequested = false
         batchImportProgress = nil
         batchImportOutcome = outcome
-        showsBatchImportCard = false
-        // 不弹 Alert；在阅读器或子页完成也只留下可主动展开的结果。
+        showsBatchImportCard = showsBatchImportCard && isShelfVisible
+        // 正在查看的卡片原地显示汇总；后台完成只留下可主动展开的结果。
         batchNeedsShelfRefresh = true
         publishBatchShelfChanges()
         job.onCompleted()
@@ -711,6 +716,8 @@ struct LibraryBatchImportOutcome {
     let summary: ImportBatchSummary
     var wasCancelled = false
     var errorMessage: String? = nil
+
+    var hasWarning: Bool { wasCancelled || errorMessage != nil || summary.failedCount > 0 }
 
     var title: String {
         NSLocalizedString(wasCancelled ? "import.batch.result.cancelled" :

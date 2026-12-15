@@ -5,7 +5,8 @@ import UniformTypeIdentifiers
 struct LibraryView: View {
     @EnvironmentObject private var environment: AppEnvironment
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
+    @State private var isApplicationActive = UIApplication.shared.applicationState == .active
+    @ScaledMetric(relativeTo: .caption) private var batchStatusBarHeight: CGFloat = 44
     @StateObject private var viewModel = LibraryViewModel()
     @State private var activeDrawer: LibraryDrawerSide?
     @State private var activeReaderBook: Book?
@@ -31,6 +32,11 @@ struct LibraryView: View {
     @State private var measuredDrawerWidth: CGFloat = 0
 
     init() {
+        Self.configureNavigationBarAppearance()
+    }
+
+    init(viewModel: LibraryViewModel) {
+        _viewModel = StateObject(wrappedValue: viewModel)
         Self.configureNavigationBarAppearance()
     }
 
@@ -127,13 +133,26 @@ struct LibraryView: View {
         } message: {
             Text(viewModel.importErrorMessage ?? "")
         }
-        .onAppear { viewModel.setShelfVisible(isShelfAtFront) }
+        .onAppear {
+            isApplicationActive = UIApplication.shared.applicationState == .active
+            viewModel.setShelfVisible(isShelfAtFront)
+            if isApplicationActive { viewModel.resumeBatchImportIfNeeded() }
+            else if UIApplication.shared.applicationState == .background { viewModel.batchImportDidEnterBackground() }
+        }
         .onDisappear { viewModel.setShelfVisible(false) }
         .onChange(of: isShelfAtFront) { viewModel.setShelfVisible($0) }
         .onChange(of: viewModel.batchRefreshRevision) { _ in reloadBooksIfReady() }
-        .onChange(of: scenePhase) { phase in
-            if phase == .active { viewModel.resumeBatchImportIfNeeded() }
-            if phase == .background { viewModel.batchImportDidEnterBackground() }
+        // AppDelegate 窗口使用 UIKit 生命周期；不能依赖 SwiftUI Scene 的默认环境值。
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            isApplicationActive = true
+            viewModel.resumeBatchImportIfNeeded()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            isApplicationActive = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            isApplicationActive = false
+            viewModel.batchImportDidEnterBackground()
         }
         .onChange(of: viewModel.settings.appearance) { environment.setAppearance($0) }
         .onReceive(NotificationCenter.default.publisher(for: .localTextBookImported)) { _ in
@@ -231,7 +250,8 @@ struct LibraryView: View {
                     selectionActionBar
                 }
             }
-            .disabled(viewModel.isImporting)
+            .disabled(viewModel.isImporting || isBatchCardVisible)
+            .allowsHitTesting(!viewModel.isImporting && !isBatchCardVisible)
             .accessibilityHidden(viewModel.isImporting || isBatchCardVisible)
 
             if viewModel.isImporting || isBatchCardVisible {
@@ -980,7 +1000,7 @@ struct LibraryView: View {
         activeRoute == nil && activeReaderBook == nil && pendingReaderBook == nil
             && environment.localTextImport == nil && !isLocalTextImportActive
             && activeSheet == nil && !isImportPickerPresented && !isBatchImportPickerPresented
-            && scenePhase == .active
+            && isApplicationActive
     }
 
     private var isBatchCardVisible: Bool { isShelfAtFront && viewModel.showsBatchImportCard }
@@ -991,62 +1011,85 @@ struct LibraryView: View {
         return viewModel.importProgressStatusText
     }
 
-    // 进度占据真实布局高度，既不盖住书架末行，也不与多选操作栏重叠。
+    // 各阶段使用相同高度，进度线只占左侧区域，右侧操作始终垂直居中。
     private var batchImportStatusBar: some View {
-        HStack(spacing: 8) {
-            Button {
-                closeDrawer()
-                viewModel.showsBatchImportCard = true
-            } label: {
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
-                        if let progress = viewModel.batchImportProgress {
-                            if progress.totalCount > 0 {
-                                Text("\(progress.processedCount)/\(progress.totalCount)").monospacedDigit().fixedSize()
-                                Text("·").accessibilityHidden(true)
+        HStack(spacing: 12) {
+            if let progress = viewModel.batchImportProgress {
+                Button(action: expandBatchImportCard) {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(spacing: 6) {
+                                if !viewModel.isBatchImportPaused {
+                                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                                }
+                                if let count = viewModel.importProgressCountText {
+                                    Text(count).monospacedDigit().fixedSize()
+                                    Text("·").accessibilityHidden(true)
+                                }
+                                Text(viewModel.isCancellingImport || viewModel.isBatchImportPaused
+                                    ? batchImportStatusText : (progress.currentFileName ?? batchImportStatusText))
+                                    .lineLimit(1).truncationMode(.tail)
                             }
-                            Text(progress.currentFileName ?? batchImportStatusText)
-                                .lineLimit(1).truncationMode(.tail)
-                        } else if let outcome = viewModel.batchImportOutcome {
-                            Text(outcome.title).lineLimit(1)
-                            Text(String(format: NSLocalizedString("import.batch.result.compact", comment: ""),
-                                outcome.summary.importedCount, outcome.summary.duplicateCount, outcome.summary.failedCount))
-                                .foregroundColor(.secondary).lineLimit(1)
+                            if progress.phase != .scanning, progress.totalCount > 0 {
+                                ProgressView(value: Double(progress.processedCount), total: Double(progress.totalCount))
+                                    .progressViewStyle(.linear).frame(height: 2)
+                            }
                         }
-                        Spacer(minLength: 0)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         Image(systemName: "chevron.right").font(.caption2).foregroundColor(.secondary)
+                            .accessibilityHidden(true)
                     }
-                    if let progress = viewModel.batchImportProgress {
-                        if progress.totalCount > 0 {
-                            ProgressView(value: Double(progress.processedCount), total: Double(progress.totalCount))
-                                .progressViewStyle(.linear).frame(height: 2)
-                        } else {
-                            ProgressView().controlSize(.small)
-                        }
-                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
                 }
-                .font(.caption)
-                .padding(.vertical, 9)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityHint(Text("import.batch.openProgress"))
-            .accessibilityIdentifier("batch-import-status")
-            if viewModel.batchImportOutcome != nil {
+                .buttonStyle(.plain)
+                .accessibilityHint(Text("import.batch.openProgress"))
+                .accessibilityIdentifier("batch-import-expand")
+            } else if let outcome = viewModel.batchImportOutcome {
+                HStack(spacing: 6) {
+                    Image(systemName: outcome.hasWarning ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                        .foregroundColor(outcome.hasWarning ? .orange : .green)
+                        .accessibilityHidden(true)
+                    Text(outcome.title).lineLimit(1)
+                    Text(String(format: NSLocalizedString("import.batch.result.compact", comment: ""),
+                        outcome.summary.importedCount, outcome.summary.duplicateCount, outcome.summary.failedCount))
+                        .foregroundColor(.secondary).lineLimit(1).truncationMode(.tail)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                Button(action: expandBatchImportCard) {
+                    Text("import.batch.details").fixedSize(horizontal: true, vertical: false).padding(.horizontal, 4)
+                        .frame(maxHeight: .infinity).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("batch-import-details")
                 Button { viewModel.dismissBatchImportOutcome() } label: {
-                    Image(systemName: "xmark").font(.caption).padding(8)
+                    Image(systemName: "xmark").font(.caption).padding(.horizontal, 8)
+                        .frame(maxHeight: .infinity).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).accessibilityLabel(Text("common.close"))
+                .accessibilityIdentifier("batch-import-dismiss")
             }
         }
+        .font(.caption)
         .padding(.horizontal, 16)
+        .frame(height: batchStatusBarHeight)
         .background(.regularMaterial)
         .overlay(alignment: .bottom) { Divider() }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("batch-import-status")
+    }
+
+    private func expandBatchImportCard() {
+        closeDrawer()
+        viewModel.presentBatchImportCard()
     }
 
     private var importingOverlay: some View {
         ZStack {
             Color.black.opacity(0.2).ignoresSafeArea().contentShape(Rectangle())
+                // 遮罩只接收触摸，收起操作统一通过卡片按钮完成。
+                .onTapGesture {}
             VStack(spacing: 0) {
                 if viewModel.isImporting {
                     VStack(spacing: 12) {
@@ -1061,8 +1104,8 @@ struct LibraryView: View {
                         if let progress = viewModel.batchImportProgress, progress.totalCount > 0 {
                             ProgressView(value: Double(progress.processedCount), total: Double(progress.totalCount))
                         } else { ProgressView() }
-                        if viewModel.isBatchImportPaused {
-                            Text("import.batch.paused").font(.subheadline).foregroundColor(.secondary)
+                        if viewModel.isCancellingImport || viewModel.isBatchImportPaused {
+                            Text(batchImportStatusText).font(.subheadline).foregroundColor(.secondary)
                         } else { importProgressStatusRow }
                     }.padding(20)
                     Divider()
@@ -1084,7 +1127,8 @@ struct LibraryView: View {
                     }.buttonStyle(.plain)
                 } else if let outcome = viewModel.batchImportOutcome {
                     VStack(spacing: 12) {
-                        Text(outcome.title).font(.headline)
+                        Label(outcome.title, systemImage: outcome.hasWarning ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                            .font(.headline)
                         ScrollView {
                             Text(outcome.message).font(.subheadline)
                                 .frame(maxWidth: .infinity, alignment: .leading)

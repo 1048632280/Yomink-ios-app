@@ -426,3 +426,4 @@
 "import.batch.result.cancelled" = "批量导入已取消";
 "import.batch.result.kept" = "已完成导入的书籍已保留。";
 "import.batch.result.compact" = "成功 %d · 重复 %d · 失败 %d";
+"import.batch.details" = "详情";

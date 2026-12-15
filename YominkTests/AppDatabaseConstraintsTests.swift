@@ -1632,6 +1632,37 @@ final class ImportServiceDuplicateTests: XCTestCase {
         XCTAssertEqual(Set(books.map(\.fileName)), Set(["0.txt", "1.txt", "2.txt"]))
     }
 
+    func testCompletedBatchWinsOverLateCancellationAndResumesWithoutWork() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try AppFileStore.preview(rootURL: root)
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: store, libraryRepository: repository)
+        let folder = root.appendingPathComponent("Input", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("第一章\n末本已完成后不应标记为取消。".utf8).write(to: folder.appendingPathComponent("Last.txt"))
+        let checkpoint = ImportBatchCheckpoint()
+        let task = Task {
+            try await service.importBooks(in: folder, checkpoint: checkpoint) { progress in
+                if progress.processedCount == 1, progress.currentFileName == nil {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+            }
+        }
+        let summary = try await task.value
+        XCTAssertEqual(summary.importedCount, 1)
+        XCTAssertEqual(summary.failedCount, 0)
+        try FileManager.default.removeItem(at: folder)
+        let resumed = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await service.importBooks(in: folder, checkpoint: checkpoint) { _ in
+                XCTFail("已完成检查点不应重新扫描或导入")
+            }
+        }
+        let resumedSummary = try await resumed.value
+        XCTAssertEqual(resumedSummary, summary)
+    }
+
     func testSingleAndBatchConcurrentDuplicateImportKeepOneBookAndDirectory() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }

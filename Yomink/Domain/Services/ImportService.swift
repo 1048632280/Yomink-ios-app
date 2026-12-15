@@ -141,7 +141,7 @@ final class ImportService {
         }
         let urls = saved.urls ?? []
         var importedCount = saved.summary.importedCount
-        guard !urls.isEmpty else { return saved.summary }
+        guard saved.nextIndex < urls.count else { return saved.summary }
         try await contentHashIndex.prepare()
         for index in saved.nextIndex..<urls.count {
             try Task.checkCancellation()
@@ -172,7 +172,7 @@ final class ImportService {
             await progress?(ImportBatchProgress(phase: .importing, processedCount: index + 1,
                 totalCount: urls.count, currentFileName: nil, importedCount: importedCount))
         }
-        try Task.checkCancellation()
+        // 队列已全部记账即视为完成，最后一刻的取消不能把完整结果改成暂停或取消。
         return await checkpoint.snapshot().summary
     }
 

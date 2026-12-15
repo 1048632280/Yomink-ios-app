@@ -3288,6 +3288,90 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testBatchCardUsesUIKitLifecycleBlocksShelfAndKeepsStatusHeightThroughCompletion() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let source = fixture.fileStore.contentURL(for: fixture.book.id)
+        _ = try await ImportService(fileStore: fixture.fileStore, libraryRepository: base).importBook(from: source)
+        let hashGate = ModuleReviewGate()
+        let insertGate = ModuleReviewGate()
+        addTeardownBlock { await hashGate.release(); await insertGate.release() }
+        let repository = ModuleReviewRepository(base: base, importInsertGate: insertGate,
+            gatedImportFileName: "New.txt", missingHashGate: hashGate)
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository, importService: service)
+        let environment = AppEnvironment(bootstrapState: .ready(services), makeServices: { services })
+        let model = LibraryViewModel()
+        // 模拟 AppDelegate 宿主没有 SwiftUI Scene 的情形，卡片不能被环境中的后台值挡住。
+        let root = UIHostingController(rootView: LibraryView(viewModel: model).environmentObject(environment)
+            .environment(\.scenePhase, .background).environment(\.dynamicTypeSize, .large))
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer { model.cancelBatchImport(); window.isHidden = true; window.rootViewController = nil }
+        func views(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { views($0) } }
+        try await waitForImportUI { model.hasLoadedInitialData && views(root.view).contains { $0 is UITableView } }
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        let shelf = try XCTUnwrap(views(root.view).compactMap { $0 as? UITableView }.first)
+        let first = IndexPath(row: 0, section: 0)
+        try await waitForImportUI { shelf.numberOfSections > 0 && shelf.numberOfRows(inSection: 0) > 0 }
+        func rowTop() -> CGFloat {
+            root.view.layoutIfNeeded()
+            shelf.layoutIfNeeded()
+            return shelf.convert(shelf.rectForRow(at: first), to: window).minY
+        }
+        func shelfReceivesTouch() -> Bool {
+            _ = rowTop()
+            let row = shelf.rectForRow(at: first)
+            let point = shelf.convert(CGPoint(x: row.midX, y: row.midY), to: root.view)
+            guard let target = root.view.hitTest(point, with: nil) else { return false }
+            return target === shelf || target.isDescendant(of: shelf)
+        }
+        try await waitForImportUI { shelfReceivesTouch() }
+        let baselineTop = rowTop()
+        let folder = fixture.fileStore.applicationSupportURL.appendingPathComponent("BatchInput", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("第一章\n卡片与原生生命周期回归正文。".utf8).write(to: folder.appendingPathComponent("New.txt"))
+        model.handleBatchImportResult(.success([folder]), importService: service, targetGroupID: nil) {}
+        try await waitForReviewGate(hashGate)
+        try await waitForImportUI { !shelfReceivesTouch() }
+        XCTAssertTrue(model.showsBatchImportCard, "开始导入必须显示卡片，不能只有顶栏状态条")
+        model.minimizeBatchImport()
+        try await waitForImportUI { shelfReceivesTouch() }
+        let scanningTop = rowTop()
+        XCTAssertEqual(scanningTop - baselineTop, 44, accuracy: 1)
+        model.presentBatchImportCard()
+        try await waitForImportUI { !shelfReceivesTouch() }
+        await hashGate.release()
+        try await waitForReviewGate(insertGate)
+        XCTAssertEqual(model.importProgressCountText, "1/1")
+        model.minimizeBatchImport()
+        try await waitForImportUI { shelfReceivesTouch() }
+        XCTAssertEqual(rowTop(), scanningTop, accuracy: 1, "扫描切为导入不能改变顶栏高度")
+        model.presentBatchImportCard()
+        try await waitForImportUI { !shelfReceivesTouch() }
+        await insertGate.release()
+        try await waitForImportUI { !model.isBatchImporting }
+        XCTAssertTrue(model.showsBatchImportCard, "正在查看的进度卡片应原地切为完成态")
+        XCTAssertEqual(model.batchImportOutcome?.summary.importedCount, 1)
+        XCTAssertFalse(shelfReceivesTouch(), "结果卡片的遮罩也必须阻止书架触摸")
+        model.minimizeBatchImport()
+        try await waitForImportUI { shelfReceivesTouch() }
+        XCTAssertEqual(rowTop(), scanningTop, accuracy: 1, "完成态与导入态使用同一高度")
+        model.presentBatchImportCard()
+        try await waitForImportUI { !shelfReceivesTouch() }
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        try await waitForImportUI { !model.showsBatchImportCard }
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        model.presentBatchImportCard()
+        try await waitForImportUI { !shelfReceivesTouch() }
+        model.dismissBatchImportOutcome()
+        try await waitForImportUI { shelfReceivesTouch() }
+        XCTAssertNil(model.batchImportOutcome)
+        XCTAssertEqual(rowTop(), baselineTop, accuracy: 1)
+    }
+
+    @MainActor
     func testBatchPublishesPartialShelfUpdatesBeforeCompletion() async throws {
         for completedCount in [1, 5] {
             let fixture = try makeFileBackedBookFixture()
