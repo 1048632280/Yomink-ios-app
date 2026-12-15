@@ -403,3 +403,6 @@
 "storage.book.exporting" = "正在导出…";
 "storage.book.deleting" = "正在删除…";
 "groups.error.notFound" = "目标分组已不存在，请重新选择。";
+"reader.settings.fontSize.resetHint" = "轻点恢复默认字号 18";
+"reader.autoRead.running" = "正在自动阅读";
+"reader.autoRead.stopped" = "自动阅读已停止";
