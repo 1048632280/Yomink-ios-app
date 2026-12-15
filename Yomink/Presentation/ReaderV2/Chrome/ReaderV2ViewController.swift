@@ -240,13 +240,16 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        // 消失完成后再对账：推入子页和取消侧滑仍保留栈节点，真正出栈只通知一次。
         guard !didNotifyNavigationRemoval, let navigation = lastReaderNavigation,
-              let page = lastReaderStackController,
-              !navigation.viewControllers.contains(where: { $0 === page }) else { return }
-        didNotifyNavigationRemoval = true
-        let close = onClose
-        DispatchQueue.main.async { close() }
+              let page = lastReaderStackController else { return }
+        // UIKit 可能在 didDisappear 返回后才提交导航数组，下一轮主循环再核对真正出栈。
+        // 短暂保留阅读器至核对结束，防止 SwiftUI 拆卸后漏回调；多个离场回调也只通知一次。
+        DispatchQueue.main.async { [self, weak navigation] in
+            guard !didNotifyNavigationRemoval, let navigation,
+                  !navigation.viewControllers.contains(where: { $0 === page }) else { return }
+            didNotifyNavigationRemoval = true
+            onClose()
+        }
     }
 
     override func viewSafeAreaInsetsDidChange() {

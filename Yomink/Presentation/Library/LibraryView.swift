@@ -26,17 +26,20 @@ struct LibraryView: View {
     @State private var isTouchAreasStatusBarHidden = false
     @State private var pendingReaderBook: Book?
     @State private var pendingReaderOpenID = UUID()
+    private let navigationDate: () -> Date
     @State private var readerNavigationGuardUntil: Date?
     @State private var readerNavigationSessionID = UUID()
     @State private var navigationBarHeight: CGFloat = 44
     @State private var measuredDrawerWidth: CGFloat = 0
 
     init() {
+        navigationDate = Date.init
         Self.configureNavigationBarAppearance()
     }
 
-    init(viewModel: LibraryViewModel) {
+    init(viewModel: LibraryViewModel, navigationDate: @escaping () -> Date = Date.init) {
         _viewModel = StateObject(wrappedValue: viewModel)
+        self.navigationDate = navigationDate
         Self.configureNavigationBarAppearance()
     }
 
@@ -712,7 +715,7 @@ struct LibraryView: View {
                     return
                 }
                 if let guardUntil = readerNavigationGuardUntil,
-                   Date() < guardUntil {
+                   navigationDate() < guardUntil {
                     return
                 }
                 closeReaderToShelf()
@@ -1426,14 +1429,14 @@ struct LibraryView: View {
                 return
             }
 
-            readerNavigationGuardUntil = Date().addingTimeInterval(Self.readerNavigationGuardDuration)
+            readerNavigationGuardUntil = navigationDate().addingTimeInterval(Self.readerNavigationGuardDuration)
             readerNavigationSessionID = UUID()
             activeReaderBook = bookToOpen
             self.pendingReaderBook = nil
 
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.readerNavigationGuardDuration) {
                 if let guardUntil = readerNavigationGuardUntil,
-                   Date() >= guardUntil {
+                   navigationDate() >= guardUntil {
                     readerNavigationGuardUntil = nil
                 }
             }

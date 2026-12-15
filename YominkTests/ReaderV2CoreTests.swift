@@ -3126,7 +3126,14 @@ final class ReaderV2CoreTests: XCTestCase {
     func testReaderPopNotifiesShelfOnlyAfterHostingControllerLeavesNavigationStack() async throws {
         let fixture = try makeFileBackedBookFixture()
         var closes = 0
-        let host = UIHostingController(rootView: ReaderV2HostView(book: fixture.book, fileStore: fixture.fileStore,
+        final class ReaderHost: UIHostingController<ReaderV2HostView> {
+            var appearances = 0
+            override func viewDidAppear(_ animated: Bool) {
+                super.viewDidAppear(animated)
+                appearances += 1
+            }
+        }
+        let host = ReaderHost(rootView: ReaderV2HostView(book: fixture.book, fileStore: fixture.fileStore,
             repository: PreviewLibraryRepository(), onClose: { closes += 1 }))
         let shelf = UIViewController()
         let navigation = UINavigationController(rootViewController: shelf)
@@ -3135,7 +3142,7 @@ final class ReaderV2CoreTests: XCTestCase {
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
         navigation.pushViewController(host, animated: false)
-        host.view.layoutIfNeeded()
+        try await waitForImportUI { host.appearances == 1 }
         let detail = UIViewController()
         navigation.pushViewController(detail, animated: false)
         let turn = expectation(description: "子页离场检查")
@@ -3143,7 +3150,7 @@ final class ReaderV2CoreTests: XCTestCase {
         await fulfillment(of: [turn], timeout: 2)
         XCTAssertEqual(closes, 0, "阅读器只是被子页覆盖，不能关闭阅读路由")
         navigation.popViewController(animated: false)
-        host.view.layoutIfNeeded()
+        try await waitForImportUI { host.appearances == 2 }
         navigation.popViewController(animated: false)
         try await waitForImportUI { closes == 1 }
         XCTAssertTrue(navigation.topViewController === shelf)
@@ -3157,7 +3164,10 @@ final class ReaderV2CoreTests: XCTestCase {
         let book = try await service.importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository, importService: service)
         let environment = AppEnvironment(bootstrapState: .ready(services), makeServices: { services })
-        let root = UIHostingController(rootView: LibraryView().environmentObject(environment))
+        // 冻结保护窗口的时钟，验证真正出栈能绕过保护；不能用模拟器加载耗时判断是否覆盖窗口。
+        let now = Date(timeIntervalSince1970: 1_000)
+        let root = UIHostingController(rootView: LibraryView(viewModel: LibraryViewModel(), navigationDate: { now })
+            .environmentObject(environment))
         let window = makeTestWindow(frame: UIScreen.main.bounds)
         let animationsEnabled = UIView.areAnimationsEnabled
         UIView.setAnimationsEnabled(false)
@@ -3167,17 +3177,21 @@ final class ReaderV2CoreTests: XCTestCase {
         func readers(_ controller: UIViewController) -> [ReaderV2ViewController] {
             (controller as? ReaderV2ViewController).map { [$0] } ?? controller.children.flatMap { readers($0) }
         }
+        func hasVisiblePage(_ controller: UIViewController) -> Bool {
+            if let page = controller as? ReaderPageViewController,
+               page.pageModel != nil, page.viewIfLoaded?.window != nil { return true }
+            return controller.children.contains { hasVisiblePage($0) }
+        }
         try await waitForImportUI { self.importNavigation(in: root) != nil }
         let navigation = try XCTUnwrap(importNavigation(in: root))
-        var deliveredAt: TimeInterval?
+        var delivered = false
         NotificationCenter.default.post(name: .localTextBookSelected, object: LocalTextBookSelection(book: book,
-            onOpened: { deliveredAt = ProcessInfo.processInfo.systemUptime }))
+            onOpened: { delivered = true }))
         try await waitForImportUI {
             root.view.layoutIfNeeded()
-            return navigation.viewControllers.count == 2 && navigation.transitionCoordinator == nil && !readers(root).isEmpty
+            return navigation.viewControllers.count == 2 && navigation.transitionCoordinator == nil && hasVisiblePage(root)
         }
-        let delay = ProcessInfo.processInfo.systemUptime - (try XCTUnwrap(deliveredAt))
-        XCTAssertLessThan(delay, 0.72, "本回归必须覆盖导航保护窗口")
+        XCTAssertTrue(delivered)
         navigation.popViewController(animated: false)
         try await waitForImportUI { navigation.viewControllers.count == 1 && readers(root).isEmpty }
         NotificationCenter.default.post(name: .localTextBookSelected,
