@@ -1,4 +1,5 @@
 import XCTest
+import Combine
 import CoreText
 import UIKit
 import SwiftUI
@@ -3011,12 +3012,154 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(model.pickerState.drawCounts[book.id], 1)
         XCTAssertEqual(model.pickerState.recentBookIDs, [book.id])
         model.startDraw()
-        XCTAssertTrue(model.showsCooldownResetMessage)
+        XCTAssertFalse(model.showsCooldownResetMessage, "单本书不提示冷却重置")
         model.skipAnimation()
         await model.loadPickerData()
         XCTAssertEqual(model.pickerState.drawCounts[book.id], 2)
         XCTAssertEqual(model.pickerState.recentBookIDs, [book.id])
         model.cancelDraw()
+    }
+
+    @MainActor
+    func testRandomPickerCooldownResetPreservesHistoryAndScopeShortcutsPersist() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        var books: [Book] = []
+        for index in 0..<3 {
+            let url = fixture.fileStore.contentURL(for: fixture.book.id).deletingLastPathComponent().appendingPathComponent("抽取\(index).txt")
+            try "第一章\n第\(index)本不同正文。".write(to: url, atomically: true, encoding: .utf8)
+            books.append(try await service.importBook(from: url))
+        }
+        let model = RandomBookPickerModel(repository: repository)
+        await model.loadPickerData()
+        var winners: [UUID] = []
+        for _ in 0..<3 {
+            model.startDraw()
+            let winner = try XCTUnwrap(model.carouselBooks.last)
+            XCTAssertFalse(winners.contains(winner.id))
+            model.skipAnimation()
+            winners.append(winner.id)
+        }
+        XCTAssertEqual(Set(model.pickerState.recentBookIDs), Set(books.map(\.id)))
+        model.startDraw()
+        XCTAssertTrue(model.showsCooldownResetMessage)
+        XCTAssertEqual(model.recentBooks.count, 3, "重置冷却不能清掉抽取记录")
+        model.skipAnimation()
+        let fourth = try XCTUnwrap(model.resultBook)
+        XCTAssertEqual(model.pickerState.recentBookIDs.count, 3)
+        XCTAssertEqual(model.pickerState.cooldownBookIDs, [fourth.id])
+        XCTAssertEqual(model.pickerState.drawCounts.values.reduce(0, +), 4)
+        await model.loadPickerData()
+        XCTAssertEqual(model.pickerState.cooldownBookIDs, [fourth.id], "冷却独立持久化")
+        XCTAssertTrue(model.allScopesSelected)
+        model.toggleAllScopes()
+        XCTAssertTrue(model.selectedScopes.isEmpty)
+        await model.loadPickerData()
+        XCTAssertTrue(model.selectedScopes.isEmpty)
+        model.toggleAllScopes()
+        XCTAssertEqual(model.selectedScopes, Set(model.scopeOptions))
+        await model.loadPickerData()
+        XCTAssertTrue(model.allScopesSelected)
+        model.cancelDraw()
+    }
+
+    @MainActor
+    func testRandomPickerSequenceAndCenteringForOneTwoAndManyCards() {
+        let books = (0..<5).map { _ in makeBookFixture().book }
+        for count in 1...5 {
+            let candidates = Array(books.prefix(count))
+            let winner = candidates[0]
+            for _ in 0..<20 {
+                let sequence = RandomBookPickerModel.animationSequence(candidates: candidates, winner: winner)
+                XCTAssertEqual(sequence.last?.id, winner.id)
+                if count == 1 { XCTAssertEqual(sequence.map(\.id), [winner.id]) }
+                else {
+                    XCTAssertFalse(zip(sequence, sequence.dropFirst()).contains { pair in pair.0.id == pair.1.id })
+                }
+            }
+        }
+        for width in [CGFloat(288), 343, 700] {
+            for count in [1, 2, 31] {
+                let last = count - 1
+                let offset = -CGFloat(last) * 138
+                XCTAssertEqual(RandomPickerCarousel.cardCenterX(index: 0, offset: 0, viewportWidth: width, cardWidth: 126, spacing: 12), width / 2)
+                XCTAssertEqual(RandomPickerCarousel.cardCenterX(index: last, offset: offset, viewportWidth: width, cardWidth: 126, spacing: 12), width / 2)
+            }
+        }
+    }
+
+    @MainActor
+    func testRandomPickerLoadCanRetryAndCancelledLoadDoesNotPublish() async throws {
+        let attempts = StartupSettingsReads(failsFirst: true)
+        let model = RandomBookPickerModel(repository: ModuleReviewRepository(base: PreviewLibraryRepository(), pickerReadAttempts: attempts))
+        model.startDraw()
+        XCTAssertFalse(model.isDrawing, "首次数据未就绪不能抽取")
+        await model.loadPickerData()
+        XCTAssertFalse(model.hasLoadedData)
+        XCTAssertFalse(model.isLoading)
+        XCTAssertNotNil(model.loadError)
+        XCTAssertNil(model.errorMessage)
+        await model.loadPickerData()
+        XCTAssertTrue(model.hasLoadedData)
+        XCTAssertNil(model.loadError)
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let suspended = RandomBookPickerModel(repository: ModuleReviewRepository(base: PreviewLibraryRepository(), pickerReadGate: gate))
+        let load = Task { await suspended.loadPickerData() }
+        try await waitForReviewGate(gate)
+        XCTAssertTrue(suspended.isLoading)
+        load.cancel()
+        await gate.release()
+        await load.value
+        XCTAssertFalse(suspended.hasLoadedData)
+        XCTAssertNil(suspended.loadError)
+        XCTAssertFalse(suspended.isLoading)
+    }
+
+    @MainActor
+    func testRandomPickerSkippedAnimationCannotFinishAgainAfterItsOriginalDeadline() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let model = RandomBookPickerModel(repository: repository)
+        await model.loadPickerData()
+        model.startDraw(reduceMotion: true)
+        try await Task.sleep(nanoseconds: 60_000_000)
+        model.skipAnimation()
+        model.startDraw(reduceMotion: true)
+        model.cancelDraw()
+        try await Task.sleep(nanoseconds: 300_000_000)
+        await model.loadPickerData()
+        XCTAssertEqual(model.pickerState.drawCounts[book.id], 1, "跳过只登记一次，新一轮取消也不登记")
+        XCTAssertNil(model.resultBook)
+        XCTAssertFalse(model.isDrawing)
+    }
+
+    @MainActor
+    func testRandomPickerSpinPublishesAnimationPhasesInsteadOfEveryFrame() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        _ = try await service.importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let secondURL = fixture.fileStore.contentURL(for: fixture.book.id).deletingLastPathComponent().appendingPathComponent("动画第二本.txt")
+        try "第一章\n不同的第二本正文。".write(to: secondURL, atomically: true, encoding: .utf8)
+        _ = try await service.importBook(from: secondURL)
+        let model = RandomBookPickerModel(repository: repository)
+        await model.loadPickerData()
+        var offsets: [CGFloat] = []
+        let subscription = model.$carouselOffset.sink { offsets.append($0) }
+        model.startDraw()
+        try await waitForImportUI { model.carouselOffset < 0 }
+        let afterStart = offsets.count
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(offsets.count, afterStart, "滚动插值不得继续逐帧发布到整页模型")
+        XCTAssertTrue(model.isDrawing)
+        model.cancelDraw()
+        await model.loadPickerData()
+        XCTAssertTrue(model.pickerState.drawCounts.isEmpty)
+        subscription.cancel()
     }
 
     @MainActor
@@ -7206,6 +7349,8 @@ private struct ModuleReviewRepository: LibraryRepository {
     var favoriteGate: ModuleReviewGate? = nil
     var deletionGate: ModuleReviewGate? = nil
     var pickerSaveGate: ModuleReviewGate? = nil
+    var pickerReadAttempts: StartupSettingsReads? = nil
+    var pickerReadGate: ModuleReviewGate? = nil
     var settingsReadGate: ModuleReviewGate? = nil
     var settingsSaveGate: ModuleReviewGate? = nil
     var settingsReads: StartupSettingsReads? = nil
@@ -7407,6 +7552,8 @@ private struct ModuleReviewRepository: LibraryRepository {
     }
 
     func fetchRandomPickerState() async throws -> RandomPickerState {
+        if let pickerReadGate { await pickerReadGate.wait() }
+        if let pickerReadAttempts { try await pickerReadAttempts.read() }
         return try await base.fetchRandomPickerState()
     }
 

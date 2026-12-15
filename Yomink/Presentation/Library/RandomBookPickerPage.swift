@@ -8,6 +8,8 @@ struct RandomBookPickerPage: View {
     @StateObject private var model: RandomBookPickerModel
     @State private var showsScopePanel = false
     @State private var showsStatsPage = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .caption) private var carouselTextHeight: CGFloat = 76
 
     init(repository: any LibraryRepository, onOpenBook: @escaping (Book) -> Void) {
         self.onOpenBook = onOpenBook
@@ -15,41 +17,28 @@ struct RandomBookPickerPage: View {
     }
 
     var body: some View {
-        GeometryReader { proxy in
-            ZStack(alignment: .bottom) {
-                LibraryPageStyle.background
-                    .ignoresSafeArea()
-
-                ScrollView(.vertical) {
-                    VStack(spacing: 0) {
+        ZStack {
+            LibraryPageStyle.background.ignoresSafeArea()
+            if model.hasLoadedData {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        if let message = model.loadError { loadFailure(message) }
                         scopeSection
-                        Spacer(minLength: 8)
                         carouselSection
-                        Spacer(minLength: 8)
                         actionSection
-                        Spacer(minLength: 8)
                         historySection
                     }
                     .padding(.horizontal, LibraryPageStyle.horizontalInset)
-                    .padding(.top, 12)
-                    .padding(.bottom, max(proxy.safeAreaInsets.bottom, 8))
-                    .frame(minHeight: max(proxy.size.height, 0), alignment: .top)
+                    .padding(.top, 16).padding(.bottom, 24)
                 }
-
-                NavigationLink(
-                    destination: RandomPickerStatsPage(
-                        books: model.books,
-                        pickerState: model.pickerState,
-                        onOpenBook: onOpenBook
-                    ),
-                    isActive: $showsStatsPage
-                ) {
-                    EmptyView()
-                }
-                .hidden()
-                .frame(width: 0, height: 0)
-
+            } else if let message = model.loadError {
+                loadFailure(message).padding()
+            } else {
+                ProgressView("randomPicker.loading")
             }
+            NavigationLink(destination: RandomPickerStatsPage(books: model.books, pickerState: model.pickerState,
+                onOpenBook: onOpenBook), isActive: $showsStatsPage) { EmptyView() }
+                .hidden().frame(width: 0, height: 0)
         }
         .background {
             LibrarySelectionSheet(isPresented: $showsScopePanel) { scopePanelContent }
@@ -59,87 +48,69 @@ struct RandomBookPickerPage: View {
         .navigationTitle("randomPicker.title")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button("randomPicker.stats.title") {
-                    showsStatsPage = true
+                Button { showsStatsPage = true } label: {
+                    Label("randomPicker.stats.title", systemImage: "chart.bar")
                 }
+                .labelStyle(.iconOnly)
+                .disabled(!model.hasLoadedData || model.isDrawing)
             }
         }
-        .task {
-            await model.loadPickerData()
+        .task { await model.loadPickerData() }
+        .onDisappear { model.cancelDraw() }
+        .onChange(of: model.resultBook?.id) { id in
+            if id != nil { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
         }
-        .onDisappear {
-            model.cancelDraw()
-        }
-        .alert(
-            "randomPicker.error.title",
-            isPresented: Binding(
-                get: { model.errorMessage != nil },
-                set: { isPresented in
-                    if !isPresented {
-                        model.errorMessage = nil
-                    }
-                }
-            )
-        ) {
-            Button("common.ok", role: .cancel) {
-                model.errorMessage = nil
-            }
-        } message: {
-            Text(model.errorMessage ?? "")
-        }
+        .alert("randomPicker.error.title", isPresented: Binding(get: { model.errorMessage != nil },
+            set: { if !$0 { model.errorMessage = nil } })) {
+            Button("common.ok", role: .cancel) { model.errorMessage = nil }
+        } message: { Text(model.errorMessage ?? "") }
+    }
+
+    private func loadFailure(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("randomPicker.load.error").font(.headline)
+            Text(message).foregroundColor(.secondary)
+            if model.isLoading { ProgressView() }
+            else { Button("common.retry") { Task { await model.loadPickerData() } } }
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var scopeSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        Button { showsScopePanel = true } label: {
             HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("randomPicker.scope.title")
-                        .font(.headline)
-                        .foregroundColor(.primary)
-
-                    Text(scopeSummaryText)
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 8)
-
-                Button {
-                    openScopePanel()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "slider.horizontal.3")
-                        Text("randomPicker.scope.choose")
-                    }
-                    .font(.subheadline.weight(.medium))
-                }
-                .buttonStyle(.bordered)
-                .disabled(model.isDrawing)
+                Text("randomPicker.scope.title").foregroundColor(.primary)
+                Text(scopeSummaryText).font(.footnote).foregroundColor(.secondary).lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: "line.3.horizontal.decrease.circle").foregroundColor(.accentColor)
             }
+            .padding(14).background(LibraryPageStyle.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(Rectangle())
         }
-        .padding(12)
-        .background(LibraryPageStyle.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("randomPicker.scope.choose"))
+        .accessibilityValue(Text(scopeSummaryText))
+        .disabled(model.isDrawing || model.isLoading)
     }
 
     private var scopePanelContent: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("randomPicker.scope.title").font(.headline).foregroundColor(.primary)
-                    Text(scopeSummaryText).font(.footnote).foregroundColor(.secondary).lineLimit(1)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("randomPicker.scope.title").font(.headline)
+                    Spacer()
+                    Button("common.done") { showsScopePanel = false }
                 }
-                Spacer()
-                Button("common.done") { closeScopePanel() }
-                    .font(.subheadline.weight(.medium))
+                Button(LocalizedStringKey(model.allScopesSelected ? "randomPicker.scope.deselectAll" : "randomPicker.scope.selectAll")) {
+                    model.toggleAllScopes()
+                }.disabled(model.isDrawing || model.isLoading)
             }
             .padding(.horizontal, LibraryPageStyle.horizontalInset)
             LibraryPlainList {
                 ForEach(model.scopeOptions, id: \.storageKey) { scope in
                     Button { model.toggleScope(scope) } label: {
                         HStack(spacing: 12) {
-                            Text(model.title(for: scope)).font(.body).foregroundColor(.primary)
+                            Text(model.title(for: scope)).foregroundColor(.primary)
                             Spacer()
                             Text(verbatim: "\(model.bookCount(for: scope))")
                                 .font(.subheadline.monospacedDigit()).foregroundColor(.secondary)
@@ -147,162 +118,86 @@ struct RandomBookPickerPage: View {
                                 .foregroundColor(model.selectedScopes.contains(scope) ? .accentColor : Color(uiColor: .tertiaryLabel))
                         }
                         .padding(.horizontal, LibraryPageStyle.horizontalInset)
-                        .frame(minHeight: LibraryPageStyle.rowHeight)
+                        .padding(.vertical, 12).frame(minHeight: LibraryPageStyle.rowHeight)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(model.isDrawing)
-                    .libraryListRow()
+                    .buttonStyle(.plain).disabled(model.isDrawing || model.isLoading).libraryListRow()
                 }
             }
-        }
-        .padding(.top, 28)
-        .background(LibraryPageStyle.surface)
+        }.padding(.top, 28).background(LibraryPageStyle.surface)
     }
 
     private var scopeSummaryText: String {
-        guard !model.selectedScopes.isEmpty else {
-            return NSLocalizedString("randomPicker.scope.emptySummary", comment: "")
-        }
-
-        return String(
-            format: NSLocalizedString("randomPicker.scope.selectedSummary", comment: ""),
-            model.selectedScopes.count,
-            model.candidateBooks.count
-        )
-    }
-
-    private func openScopePanel() {
-        showsScopePanel = true
-    }
-
-    private func closeScopePanel() {
-        showsScopePanel = false
+        guard !model.selectedScopes.isEmpty else { return NSLocalizedString("randomPicker.scope.emptySummary", comment: "") }
+        return String(format: NSLocalizedString("randomPicker.scope.selectedSummary", comment: ""),
+            model.selectedScopes.count, model.candidateBooks.count)
     }
 
     private var carouselSection: some View {
-        ZStack(alignment: .bottom) {
-            GeometryReader { proxy in
-                ZStack {
-                    if model.carouselBooks.isEmpty {
-                        RandomPickerPlaceholderCard(
-                            textKey: model.candidateBooks.isEmpty
-                                ? "randomPicker.empty.message"
-                                : "randomPicker.result.placeholder"
-                        )
-                        .frame(width: model.cardWidth, height: model.cardHeight)
-                    } else {
-                        HStack(spacing: model.cardSpacing) {
-                            ForEach(Array(model.carouselBooks.enumerated()), id: \.offset) { index, book in
-                                RandomPickerBookCard(
-                                    book: book,
-                                    isHighlighted: model.highlightedIndex == index
-                                )
-                                .frame(width: model.cardWidth, height: model.cardHeight)
-                                .scaleEffect(model.highlightedIndex == index ? 1.08 : 1)
-                                .shadow(
-                                    color: model.highlightedIndex == index
-                                        ? Color.accentColor.opacity(0.32)
-                                        : Color.black.opacity(0.08),
-                                    radius: model.highlightedIndex == index ? 18 : 8,
-                                    x: 0,
-                                    y: model.highlightedIndex == index ? 10 : 5
-                                )
-                            }
-                        }
-                        .offset(x: model.carouselOffset + (proxy.size.width - model.cardWidth) / 2)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipped()
+        VStack(spacing: 6) {
+            Image(systemName: "arrowtriangle.down.fill").font(.caption2).foregroundColor(.accentColor)
+                .accessibilityHidden(true)
+            if model.carouselBooks.isEmpty {
+                RandomPickerPlaceholderCard(textKey: model.candidateBooks.isEmpty ? "randomPicker.empty.message" : "randomPicker.result.placeholder")
+                    .frame(width: model.cardWidth, height: 200)
+                    .frame(maxWidth: .infinity)
+            } else {
+                RandomPickerCarousel(books: model.carouselBooks, offset: model.carouselOffset,
+                    cardWidth: model.cardWidth, cardHeight: 150 + carouselTextHeight, spacing: model.cardSpacing,
+                    resultID: model.resultBook?.id, highlightedIndex: model.highlightedIndex,
+                    onOpenBook: onOpenBook)
+                    .id(model.carouselID)
+                    .frame(height: 182 + carouselTextHeight)
             }
-
-            Text("randomPicker.cooldownReset")
-                .font(.caption.weight(.medium))
-                .foregroundColor(.orange)
-                .opacity(model.showsCooldownResetMessage ? 1 : 0)
-                .padding(.bottom, 2)
-        }
-        .frame(height: model.cardHeight + 34)
-        .padding(.vertical, 18)
-        .background(LibraryPageStyle.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            if model.showsCooldownResetMessage {
+                Text("randomPicker.cooldownReset").font(.caption).foregroundColor(.secondary)
+                    .transition(.opacity)
+            }
+        }.frame(maxWidth: .infinity)
     }
 
-    @ViewBuilder
-    private var actionSection: some View {
+    @ViewBuilder private var actionSection: some View {
         if model.isDrawing {
-            Button {
-                model.skipAnimation()
-            } label: {
-                Text("randomPicker.action.skip")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity, minHeight: 46)
-            }
-            .buttonStyle(.bordered)
+            Button { model.skipAnimation() } label: {
+                Text("randomPicker.action.skip").frame(maxWidth: .infinity, minHeight: 44)
+            }.buttonStyle(.bordered)
         } else if let resultBook = model.resultBook {
             HStack(spacing: 12) {
-                Button {
-                    onOpenBook(resultBook)
-                } label: {
-                    Text("randomPicker.action.read")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity, minHeight: 46)
-                }
-                .buttonStyle(.borderedProminent)
-
-                Button {
-                    model.startDraw()
-                } label: {
-                    Text("randomPicker.action.redraw")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity, minHeight: 46)
-                }
-                .buttonStyle(.bordered)
-                .disabled(model.candidateBooks.isEmpty)
-            }
+                Button { onOpenBook(resultBook) } label: {
+                    Text("randomPicker.action.read").frame(maxWidth: .infinity, minHeight: 44)
+                }.buttonStyle(.borderedProminent)
+                Button { model.startDraw(reduceMotion: reduceMotion) } label: {
+                    Text("randomPicker.action.redraw").frame(maxWidth: .infinity, minHeight: 44)
+                }.buttonStyle(.bordered).disabled(model.isLoading || model.candidateBooks.isEmpty)
+            }.frame(maxWidth: .infinity)
         } else {
-            Button {
-                model.startDraw()
-            } label: {
-                Text("randomPicker.action.draw")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity, minHeight: 46)
+            Button { model.startDraw(reduceMotion: reduceMotion) } label: {
+                Text("randomPicker.action.draw").frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(model.candidateBooks.isEmpty || model.selectedScopes.isEmpty)
+            .disabled(model.isLoading || model.candidateBooks.isEmpty || model.selectedScopes.isEmpty)
         }
     }
 
     private var historySection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("randomPicker.history.title")
-                .font(.headline)
-                .foregroundColor(.primary)
-
-            if model.recentBooks.isEmpty {
-                Text("randomPicker.history.empty")
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 90, alignment: .center)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        ForEach(model.recentBooks) { book in
-                            Button {
-                                onOpenBook(book)
-                            } label: {
-                                RandomPickerHistoryCard(book: book)
+            Text("randomPicker.history.title").font(.footnote).foregroundColor(.secondary).padding(.leading, 14)
+            Group {
+                if model.recentBooks.isEmpty {
+                    Text("randomPicker.history.empty").font(.subheadline).foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 90)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .top, spacing: 14) {
+                            ForEach(model.recentBooks) { book in
+                                Button { onOpenBook(book) } label: { RandomPickerHistoryCard(book: book) }
+                                    .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
-                        }
+                        }.padding(14)
                     }
-                    .padding(.vertical, 2)
                 }
             }
+            .background(LibraryPageStyle.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .padding(12)
-        .background(LibraryPageStyle.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
-
 }

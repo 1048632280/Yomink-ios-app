@@ -55,6 +55,26 @@ final class AppDatabaseConstraintsTests: XCTestCase {
         XCTAssertEqual(groups.count, 1)
     }
 
+    func testRandomPickerCooldownAndRecentHistoryNormalizeAndPersistIndependently() async throws {
+        let ids = (0..<14).map { _ in UUID() }
+        let state = RandomPickerState(recentBookIDs: ids + [ids[0]], cooldownBookIDs: [ids[13], ids[12], ids[13]],
+            drawCounts: [ids[0]: 3, ids[1]: -1]).normalized
+        XCTAssertEqual(state.recentBookIDs, Array(ids.prefix(RandomPickerState.historyLimit)))
+        XCTAssertEqual(state.cooldownBookIDs, [ids[13], ids[12]])
+        XCTAssertEqual(state.drawCounts, [ids[0]: 3])
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        try await repository.saveRandomPickerState(state)
+        let saved = try await repository.fetchRandomPickerState()
+        XCTAssertEqual(saved, state)
+        var reset = saved
+        reset.cooldownBookIDs = []
+        try await repository.saveRandomPickerState(reset)
+        let refreshed = try await repository.fetchRandomPickerState()
+        XCTAssertEqual(refreshed.recentBookIDs, state.recentBookIDs)
+        XCTAssertTrue(refreshed.cooldownBookIDs.isEmpty)
+        XCTAssertEqual(refreshed.drawCounts, state.drawCounts)
+    }
+
     func testReaderWidgetDefaultsAndSavedChoicesRemainIndependent() async throws {
         let defaults = ReaderSettings.WidgetVisibility.default
         XCTAssertTrue(defaults.chapterTitle)

@@ -13,10 +13,13 @@ final class RandomBookPickerModel: ObservableObject {
     @Published private(set) var highlightedIndex: Int?
     @Published private(set) var showsCooldownResetMessage = false
     @Published var errorMessage: String?
+    @Published private(set) var hasLoadedData = false
+    @Published private(set) var isLoading = false
+    @Published private(set) var loadError: String?
+    @Published private(set) var carouselID = UUID()
     @Published private var activeDraw: Draw?
 
     let cardWidth: CGFloat = 126
-    let cardHeight: CGFloat = 226
     let cardSpacing: CGFloat = 12
 
     private struct Draw {
@@ -28,6 +31,7 @@ final class RandomBookPickerModel: ObservableObject {
 
     private let repository: any LibraryRepository
     private var drawTask: Task<Void, Never>?
+    private var loadGeneration = 0
     private var saveTask: Task<Void, Never>?
     private var saveID = UUID()
     private var cooldownMessageTask: Task<Void, Never>?
@@ -71,12 +75,16 @@ final class RandomBookPickerModel: ObservableObject {
     }
 
     var recentBooks: [Book] {
-        pickerState.recentBookIDs.compactMap { id in
-            books.first { $0.id == id }
-        }
+        let lookup = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0) })
+        return pickerState.recentBookIDs.compactMap { lookup[$0] }
     }
 
     func loadPickerData() async {
+        guard !isDrawing else { return }
+        loadGeneration += 1
+        let generation = loadGeneration
+        isLoading = true
+        defer { if loadGeneration == generation { isLoading = false } }
         await saveTask?.value
         do {
             async let fetchedGroups = repository.fetchGroups()
@@ -86,15 +94,20 @@ final class RandomBookPickerModel: ObservableObject {
             let books = try await fetchedBooks
             let state = try await fetchedState
             try Task.checkCancellation()
+            guard generation == loadGeneration else { return }
             self.groups = groups
             self.books = books
             pickerState = state
             applyPersistedScopes()
             pruneMissingPickerStateEntries()
-            if !isDrawing { refreshCarouselSeed() }
+            if let resultBook { self.resultBook = books.first { $0.id == resultBook.id } }
+            refreshCarouselSeed()
+            hasLoadedData = true
+            loadError = nil
         } catch is CancellationError {
         } catch {
-            errorMessage = error.localizedDescription
+            guard generation == loadGeneration, !Task.isCancelled else { return }
+            loadError = error.localizedDescription
         }
     }
 
@@ -119,6 +132,7 @@ final class RandomBookPickerModel: ObservableObject {
         let bookIDs = Set(books.map(\.id))
         var nextState = pickerState
         nextState.recentBookIDs = nextState.recentBookIDs.filter { bookIDs.contains($0) }
+        nextState.cooldownBookIDs = nextState.cooldownBookIDs.filter { bookIDs.contains($0) }
         nextState.drawCounts = nextState.drawCounts.filter { entry in
             bookIDs.contains(entry.key) && entry.value > 0
         }
@@ -133,18 +147,32 @@ final class RandomBookPickerModel: ObservableObject {
 
     private func refreshCarouselSeed() {
         let sourceBooks = resultBook.map { [$0] } ?? Array(candidateBooks.prefix(8))
+        carouselID = UUID()
         carouselBooks = sourceBooks
         highlightedIndex = resultBook == nil ? nil : 0
         carouselOffset = 0
     }
 
     func toggleScope(_ scope: RandomPickerScope) {
-        guard !isDrawing else { return }
+        guard hasLoadedData, !isLoading, !isDrawing, scopeOptions.contains(scope) else { return }
         if selectedScopes.contains(scope) {
             selectedScopes.remove(scope)
         } else {
             selectedScopes.insert(scope)
         }
+        clearCooldownMessage()
+        resultBook = nil
+        highlightedIndex = nil
+        refreshCarouselSeed()
+        persistPickerState()
+    }
+
+    var allScopesSelected: Bool { !scopeOptions.isEmpty && selectedScopes == Set(scopeOptions) }
+
+    func toggleAllScopes() {
+        guard hasLoadedData, !isLoading, !isDrawing else { return }
+        selectedScopes = allScopesSelected ? [] : Set(scopeOptions)
+        clearCooldownMessage()
         resultBook = nil
         highlightedIndex = nil
         refreshCarouselSeed()
@@ -172,20 +200,21 @@ final class RandomBookPickerModel: ObservableObject {
         }.count
     }
 
-    func startDraw() {
-        guard !isDrawing else { return }
+    func startDraw(reduceMotion: Bool = false) {
+        guard hasLoadedData, !isLoading, !isDrawing else { return }
         let candidates = candidateBooks
         guard !candidates.isEmpty else {
             return
         }
 
+        clearCooldownMessage()
         var state = pickerState.normalized
         let candidateIDs = Set(candidates.map(\.id))
-        var availableBooks = candidates.filter { !state.recentBookIDs.contains($0.id) }
+        var availableBooks = candidates.filter { !state.cooldownBookIDs.contains($0.id) }
         if availableBooks.isEmpty {
-            state.recentBookIDs.removeAll { candidateIDs.contains($0) }
+            state.cooldownBookIDs.removeAll { candidateIDs.contains($0) }
             availableBooks = candidates
-            showCooldownResetMessage()
+            if candidates.count > 1 { showCooldownResetMessage() }
         }
 
         guard let winner = availableBooks.randomElement() else {
@@ -195,74 +224,53 @@ final class RandomBookPickerModel: ObservableObject {
         resultBook = nil
         highlightedIndex = nil
 
-        let sequence = animationSequence(candidates: candidates, winner: winner)
+        let sequence = reduceMotion ? [winner] : Self.animationSequence(candidates: candidates, winner: winner)
         let targetIndex = sequence.count - 1
         let draw = Draw(winner: winner, targetIndex: targetIndex, baseState: state.normalized)
         activeDraw = draw
+        carouselID = UUID()
         carouselBooks = sequence
         carouselOffset = 0
 
         drawTask = Task { [weak self] in
             guard let self else { return }
-            await self.runDrawAnimation(draw)
+            await self.runDrawAnimation(draw, reduceMotion: reduceMotion)
         }
     }
 
-    private func runDrawAnimation(_ draw: Draw) async {
-        let targetIndex = draw.targetIndex
-        let stride = cardWidth + cardSpacing
-        let targetOffset = -stride * CGFloat(targetIndex)
-        let overshootOffset = targetOffset - min(18, stride * 0.14)
-        let duration: TimeInterval = 2.72
-        let startDate = Date()
-
-        while shouldContinueDraw(draw.id) {
-            let elapsed = Date().timeIntervalSince(startDate)
-            let progress = min(max(elapsed / duration, 0), 1)
-            let easedProgress = drawAnimationProgress(progress)
-
-            var transaction = Transaction()
-            transaction.animation = nil
-            withTransaction(transaction) {
-                carouselOffset = overshootOffset * CGFloat(easedProgress)
+    private func runDrawAnimation(_ draw: Draw, reduceMotion: Bool) async {
+        do {
+            // 新一轮先提交起始布局，只在阶段切换发布位移，不再逐帧重建整页。
+            try await Task.sleep(nanoseconds: 30_000_000)
+            guard shouldContinueDraw(draw.id) else { return }
+            if reduceMotion || draw.targetIndex == 0 {
+                withAnimation(.easeInOut(duration: 0.2)) { highlightedIndex = draw.targetIndex }
+                try await Task.sleep(nanoseconds: 200_000_000)
+            } else {
+                let stride = cardWidth + cardSpacing
+                let target = -stride * CGFloat(draw.targetIndex)
+                withAnimation(.timingCurve(0.24, 0.0, 0.18, 1.0, duration: 2.72)) {
+                    carouselOffset = target - min(12, stride * 0.09)
+                }
+                try await Task.sleep(nanoseconds: 2_720_000_000)
+                guard shouldContinueDraw(draw.id) else { return }
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                    carouselOffset = target
+                    highlightedIndex = draw.targetIndex
+                }
+                try await Task.sleep(nanoseconds: 350_000_000)
             }
-
-            if progress >= 1 {
-                break
-            }
-
-            try? await Task.sleep(nanoseconds: 16_000_000)
-        }
-
-        guard shouldContinueDraw(draw.id) else {
-            return
-        }
-
-        withAnimation(.interpolatingSpring(stiffness: 210, damping: 18)) {
-            carouselOffset = targetOffset
-            highlightedIndex = targetIndex
-        }
-        try? await Task.sleep(nanoseconds: 260_000_000)
-        guard shouldContinueDraw(draw.id) else {
-            return
-        }
-
-        finishDraw(draw)
-    }
-
-    private func drawAnimationProgress(_ progress: Double) -> Double {
-        let clampedProgress = min(max(progress, 0), 1)
-        return clampedProgress * clampedProgress * clampedProgress
-            * (clampedProgress * (clampedProgress * 6 - 15) + 10)
+            guard shouldContinueDraw(draw.id) else { return }
+            finishDraw(draw)
+        } catch is CancellationError {
+        } catch { }
     }
 
     func cancelDraw() {
         drawTask?.cancel()
         drawTask = nil
         activeDraw = nil
-        cooldownMessageTask?.cancel()
-        cooldownMessageTask = nil
-        showsCooldownResetMessage = false
+        clearCooldownMessage()
         refreshCarouselSeed()
     }
 
@@ -273,6 +281,7 @@ final class RandomBookPickerModel: ObservableObject {
         var transaction = Transaction()
         transaction.animation = nil
         withTransaction(transaction) {
+            carouselID = UUID()
             carouselOffset = -(cardWidth + cardSpacing) * CGFloat(draw.targetIndex)
             highlightedIndex = draw.targetIndex
         }
@@ -294,22 +303,30 @@ final class RandomBookPickerModel: ObservableObject {
         nextState.selectedScopes = selectedScopeList
         nextState.recentBookIDs.removeAll { $0 == draw.winner.id }
         nextState.recentBookIDs.insert(draw.winner.id, at: 0)
-        nextState.recentBookIDs = Array(nextState.recentBookIDs.prefix(RandomPickerState.cooldownLimit))
+        nextState.recentBookIDs = Array(nextState.recentBookIDs.prefix(RandomPickerState.historyLimit))
+        nextState.cooldownBookIDs.removeAll { $0 == draw.winner.id }
+        nextState.cooldownBookIDs.insert(draw.winner.id, at: 0)
         nextState.drawCounts[draw.winner.id, default: 0] += 1
         pickerState = nextState.normalized
         persistPickerState()
     }
 
-    private func animationSequence(candidates: [Book], winner: Book) -> [Book] {
-        var sequence: [Book] = []
+    static func animationSequence(candidates: [Book], winner: Book) -> [Book] {
+        guard candidates.count > 1 else { return [winner] }
+        // 从中奖卡往前生成，连最终两张也不会重复，且不会改变已选定的中奖书。
+        var reversed = [winner]
         let spinCount = max(18, min(30, candidates.count * 6))
         for _ in 0..<spinCount {
-            if let book = candidates.randomElement() {
-                sequence.append(book)
-            }
+            let alternatives = candidates.filter { $0.id != reversed.last?.id }
+            if let next = alternatives.randomElement() { reversed.append(next) }
         }
-        sequence.append(winner)
-        return sequence
+        return Array(reversed.reversed())
+    }
+
+    private func clearCooldownMessage() {
+        cooldownMessageTask?.cancel()
+        cooldownMessageTask = nil
+        showsCooldownResetMessage = false
     }
 
     private func showCooldownResetMessage() {

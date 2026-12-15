@@ -223,14 +223,17 @@ enum RandomPickerScope: Hashable, Codable, Sendable {
 struct RandomPickerState: Codable, Equatable, Sendable {
     var selectedScopes: [RandomPickerScope]?
     var recentBookIDs: [UUID]
+    var cooldownBookIDs: [UUID]
     var drawCounts: [UUID: Int]
 
     static let storageKey = "randomPicker.state"
     static let cooldownLimit = 10
+    static let historyLimit = 10
 
     private enum CodingKeys: String, CodingKey {
         case selectedScopes
         case recentBookIDs
+        case cooldownBookIDs
         case drawCounts
     }
 
@@ -245,10 +248,12 @@ struct RandomPickerState: Codable, Equatable, Sendable {
     init(
         selectedScopes: [RandomPickerScope]? = nil,
         recentBookIDs: [UUID] = [],
+        cooldownBookIDs: [UUID] = [],
         drawCounts: [UUID: Int] = [:]
     ) {
         self.selectedScopes = selectedScopes
         self.recentBookIDs = recentBookIDs
+        self.cooldownBookIDs = cooldownBookIDs
         self.drawCounts = drawCounts
     }
 
@@ -256,6 +261,7 @@ struct RandomPickerState: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         selectedScopes = try container.decodeIfPresent([RandomPickerScope].self, forKey: .selectedScopes)
         recentBookIDs = (try? container.decodeIfPresent([UUID].self, forKey: .recentBookIDs)) ?? []
+        cooldownBookIDs = try container.decodeIfPresent([UUID].self, forKey: .cooldownBookIDs) ?? []
         drawCounts = (try? container.decodeIfPresent([UUID: Int].self, forKey: .drawCounts)) ?? [:]
     }
 
@@ -267,7 +273,8 @@ struct RandomPickerState: Codable, Equatable, Sendable {
                 seenKeys.insert(scope.storageKey).inserted
             }
         }
-        state.recentBookIDs = Array(state.recentBookIDs.uniqued().prefix(Self.cooldownLimit))
+        state.recentBookIDs = Array(state.recentBookIDs.uniqued().prefix(Self.historyLimit))
+        state.cooldownBookIDs = Array(state.cooldownBookIDs.uniqued().prefix(Self.cooldownLimit))
         state.drawCounts = state.drawCounts.filter { entry in
             entry.value > 0
         }

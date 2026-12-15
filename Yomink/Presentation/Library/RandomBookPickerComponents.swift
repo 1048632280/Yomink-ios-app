@@ -65,32 +65,15 @@ struct RandomPickerStatsPage: View {
     }
 
     private var podiumSection: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            podiumColumn(
-                item: rankedBook(forRank: 2),
-                rank: 2,
-                width: 92,
-                coverHeight: 112,
-                baseHeight: 58
-            )
-            podiumColumn(
-                item: rankedBook(forRank: 1),
-                rank: 1,
-                width: 110,
-                coverHeight: 140,
-                baseHeight: 74
-            )
-            podiumColumn(
-                item: rankedBook(forRank: 3),
-                rank: 3,
-                width: 92,
-                coverHeight: 104,
-                baseHeight: 50
-            )
+        VStack(alignment: .leading, spacing: 12) {
+            Text("randomPicker.stats.podium").font(.footnote).foregroundColor(.secondary).padding(.leading, 14)
+            HStack(alignment: .bottom, spacing: 10) {
+                podiumColumn(item: rankedBook(forRank: 2), rank: 2, coverWidth: 84, baseHeight: 58)
+                podiumColumn(item: rankedBook(forRank: 1), rank: 1, coverWidth: 105, baseHeight: 74)
+                podiumColumn(item: rankedBook(forRank: 3), rank: 3, coverWidth: 78, baseHeight: 50)
+            }
+            .padding(.horizontal, 6).padding(.top, 4)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 6)
-        .padding(.top, 4)
     }
 
     private func podiumBorderColor(for rank: Int) -> Color {
@@ -117,97 +100,55 @@ struct RandomPickerStatsPage: View {
         rankedBooks.first { $0.rank == rank }
     }
 
-    @ViewBuilder
-    private func podiumColumn(
-        item: RandomPickerRankedBook?,
-        rank: Int,
-        width: CGFloat,
-        coverHeight: CGFloat,
-        baseHeight: CGFloat
-    ) -> some View {
+    private func podiumColumn(item: RandomPickerRankedBook?, rank: Int, coverWidth: CGFloat, baseHeight: CGFloat) -> some View {
         VStack(spacing: 8) {
             if let item {
-                Button {
-                    onOpenBook(item.book)
-                } label: {
-                    VStack(spacing: 7) {
-                        RandomPickerCoverView(
-                            title: item.book.title,
-                            initialFontSize: rank == 1 ? 40 : 32
-                        )
-                        .frame(width: coverHeight * 0.75, height: coverHeight)
-                        .overlay {
-                            RoundedRectangle(cornerRadius: RandomPickerCoverStyle.cornerRadius, style: .continuous)
-                                .strokeBorder(podiumBorderColor(for: rank), lineWidth: 1.25)
-                                .allowsHitTesting(false)
-                        }
-                        .shadow(
-                            color: rank == 1
-                                ? Color.accentColor.opacity(0.28)
-                                : Color.black.opacity(0.08),
-                            radius: rank == 1 ? 14 : 8,
-                            x: 0,
-                            y: rank == 1 ? 8 : 5
-                        )
-
+                Button { onOpenBook(item.book) } label: {
+                    VStack(spacing: 8) {
+                        RandomPickerCoverView(title: item.book.title, initialFontSize: rank == 1 ? 40 : 32)
+                            .aspectRatio(3.0 / 4.0, contentMode: .fit)
+                            .frame(maxWidth: coverWidth)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: RandomPickerCoverStyle.cornerRadius, style: .continuous)
+                                    .strokeBorder(podiumBorderColor(for: rank), lineWidth: 1)
+                            }
+                            .shadow(color: .black.opacity(0.1), radius: 5, x: 0, y: 3)
                         Text(displayTitle(for: item.book))
-                            .font(rank == 1 ? .subheadline.weight(.semibold) : .caption.weight(.medium))
-                            .foregroundColor(.primary)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.center)
-                            .frame(width: width)
-                    }
+                            .font(rank == 1 ? .subheadline.weight(.semibold) : .caption)
+                            .foregroundColor(.primary).lineLimit(2).multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }.frame(maxWidth: .infinity)
+                }.buttonStyle(.plain)
+                VStack(spacing: 4) {
+                    Text(verbatim: "\(rank)").font(.title3.bold()).foregroundColor(podiumBorderColor(for: rank))
+                    Text(countText(item.count)).font(.caption).foregroundColor(.secondary)
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 }
-                .buttonStyle(.plain)
+                .padding(.horizontal, 4).padding(.vertical, 10)
+                .frame(maxWidth: .infinity, minHeight: baseHeight)
+                .background(podiumBorderColor(for: rank).opacity(0.14))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             } else {
-                Color.clear
-                    .frame(width: width, height: coverHeight + 42)
+                Color.clear.frame(height: baseHeight)
             }
-
-            if let item {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(rank == 1 ? Color.accentColor.opacity(0.2) : LibraryPageStyle.surface)
-
-                    VStack(spacing: 3) {
-                        Text(verbatim: "\(rank)")
-                            .font(.system(size: rank == 1 ? 22 : 18, weight: .bold))
-                            .foregroundColor(rank == 1 ? .accentColor : .primary)
-
-                        Text(countText(item.count))
-                            .font(.caption.weight(.medium))
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                    }
-                }
-                .frame(width: width, height: baseHeight)
-            } else {
-                Color.clear
-                    .frame(width: width, height: baseHeight)
-            }
-        }
+        }.frame(maxWidth: .infinity)
     }
 
-    @ViewBuilder
-    private var leaderboardSection: some View {
+    @ViewBuilder private var leaderboardSection: some View {
         if !remainingRankedBooks.isEmpty {
-            VStack(spacing: 0) {
-                ForEach(remainingRankedBooks) { item in
-                    RandomPickerStatsRow(
-                        item: item,
-                        countText: countText(item.count),
-                        onOpenBook: onOpenBook
-                    )
-
-                    if item.id != remainingRankedBooks.last?.id {
-                        DedicatedPageStyle.separator
-                            .padding(.leading, 76)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("randomPicker.stats.more").font(.footnote).foregroundColor(.secondary).padding(.leading, 14)
+                VStack(spacing: 0) {
+                    ForEach(remainingRankedBooks) { item in
+                        RandomPickerStatsRow(item: item, countText: countText(item.count), onOpenBook: onOpenBook)
+                        if item.id != remainingRankedBooks.last?.id {
+                            Divider().overlay(Color(uiColor: .separator)).padding(.leading, 76)
+                        }
                     }
                 }
+                .background(LibraryPageStyle.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
-            .background(LibraryPageStyle.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
     }
 
@@ -282,52 +223,75 @@ private struct RandomPickerStatsRow: View {
     }
 }
 
+struct RandomPickerCarousel: View, Animatable {
+    let books: [Book]
+    var offset: CGFloat
+    let cardWidth: CGFloat
+    let cardHeight: CGFloat
+    let spacing: CGFloat
+    let resultID: UUID?
+    let highlightedIndex: Int?
+    let onOpenBook: (Book) -> Void
+
+    var animatableData: CGFloat {
+        get { offset }
+        set { offset = newValue }
+    }
+
+    static func cardCenterX(index: Int, offset: CGFloat, viewportWidth: CGFloat, cardWidth: CGFloat, spacing: CGFloat) -> CGFloat {
+        viewportWidth / 2 + CGFloat(index) * (cardWidth + spacing) + offset
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            HStack(alignment: .top, spacing: spacing) {
+                ForEach(Array(books.enumerated()), id: \.offset) { index, book in
+                    let center = Self.cardCenterX(index: index, offset: offset, viewportWidth: proxy.size.width,
+                        cardWidth: cardWidth, spacing: spacing)
+                    let distance = min(abs(center - proxy.size.width / 2) / (cardWidth + spacing), 1)
+                    let isResult = resultID == book.id && highlightedIndex == index
+                    Button { if isResult { onOpenBook(book) } } label: {
+                        RandomPickerBookCard(book: book)
+                            .frame(width: cardWidth, height: cardHeight, alignment: .top)
+                    }
+                    .buttonStyle(.plain).allowsHitTesting(isResult).accessibilityHidden(!isResult)
+                    .scaleEffect(1 - distance * 0.08)
+                    .opacity(1 - Double(distance) * 0.24)
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .offset(x: offset + (proxy.size.width - cardWidth) / 2)
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
+        }
+        // 上下留出投影空间，渐隐只发生在两侧，不切掉封面阴影。
+        .padding(.vertical, 16)
+        .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.07),
+            .init(color: .black, location: 0.93), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing))
+        .clipped()
+    }
+}
+
 struct RandomPickerBookCard: View {
     let book: Book
-    let isHighlighted: Bool
     private let coverWidth: CGFloat = 106
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             RandomPickerCoverView(title: displayTitle, initialFontSize: 42)
-                .frame(width: coverWidth, height: coverWidth * 4.0 / 3.0)
-                .frame(maxWidth: .infinity)
-                .overlay {
-                    RoundedRectangle(cornerRadius: RandomPickerCoverStyle.cornerRadius)
-                        .stroke(
-                            isHighlighted ? Color.accentColor.opacity(0.65) : Color.clear,
-                            lineWidth: 2
-                        )
-                }
-
-            Text(displayTitle)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(.primary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            Text(progressText)
-                .font(.caption)
-                .foregroundColor(.secondary)
-                .monospacedDigit()
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            Spacer(minLength: 0)
+                .frame(width: coverWidth, height: coverWidth * 4 / 3)
+                .shadow(color: .black.opacity(0.12), radius: 6, x: 0, y: 4)
+            Text(displayTitle).font(.subheadline.weight(.medium)).foregroundColor(.primary)
+                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            Text(ReadingProgressFormatter.percentString(from: book.progressPercentage))
+                .font(.caption).foregroundColor(.secondary).monospacedDigit()
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(LibraryPageStyle.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .frame(width: coverWidth, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .center)
     }
 
     private var displayTitle: String {
         let trimmed = book.title.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? NSLocalizedString("library.untitledBook", comment: "") : trimmed
-    }
-
-    private var progressText: String {
-        ReadingProgressFormatter.percentString(from: book.progressPercentage)
     }
 }
 
@@ -335,7 +299,7 @@ struct RandomPickerPlaceholderCard: View {
     let textKey: LocalizedStringKey
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
             .fill(Color(.systemGray5))
             .overlay {
                 Text(textKey)
@@ -353,15 +317,16 @@ struct RandomPickerHistoryCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             RandomPickerCoverView(title: displayTitle, initialFontSize: 24)
-                .frame(width: 50, height: 50 * 4.0 / 3.0)
+                .frame(width: 60, height: 80)
 
             Text(displayTitle)
                 .font(.caption)
                 .foregroundColor(.primary)
                 .lineLimit(2)
-                .frame(width: 66, alignment: .leading)
+                .frame(width: 60, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(width: 66, height: 100, alignment: .topLeading)
+        .frame(width: 60, alignment: .topLeading)
     }
 
     private var displayTitle: String {
@@ -396,5 +361,5 @@ private struct RandomPickerCoverView: View {
 private enum RandomPickerCoverStyle {
     static let cornerRadius: CGFloat = 5
     static let background = Color(.systemGray5)
-    static let coverText = Color(.darkGray).opacity(0.62)
+    static let coverText = Color(.secondaryLabel)
 }
