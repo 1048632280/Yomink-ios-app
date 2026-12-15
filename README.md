@@ -6,12 +6,12 @@
 
 Yomink 是一款 iOS 纯本地 TXT 阅读器，支持离线导入、整理、阅读、搜索与导出。没有书源、广告、追踪或云同步服务。
 
-**正式版：[v2.1.4](https://github.com/1048632280/Yomink-ios-app/releases/tag/v2.1.4)** · **[下载 IPA](https://github.com/1048632280/Yomink-ios-app/releases/download/v2.1.4/Yomink-v2.1.4-unsigned.ipa)** · [构建与测试](https://github.com/1048632280/Yomink-ios-app/actions/workflows/build-unsigned-ipa.yml)
+**正式版：[v2.1.5](https://github.com/1048632280/Yomink-ios-app/releases/tag/v2.1.5)** · **[下载 IPA](https://github.com/1048632280/Yomink-ios-app/releases/download/v2.1.5/Yomink-v2.1.5-unsigned.ipa)** · [构建与测试](https://github.com/1048632280/Yomink-ios-app/actions/workflows/build-unsigned-ipa.yml)
 
 > [!NOTE]
 > Release 提供未签名 IPA，需要自行签名后安装，支持 iOS 15.5 及以上。项目借鉴了香色闺阁的部分阅读 UI 与交互习惯，主要面向个人学习与自用；相关产品名称与权益归原作者或权利方所有。
 
-## v2.1.5 待发布修复
+## v2.1.5 更新
 
 - 修复书架导航代理在编辑页重绘、旋转时重复接管造成的互相转发风险，保留系统返回样式与未保存提醒。
 - 完善长简介编辑的光标跟滚、160pt 展示的实际行高测量、保存期间返回保护，以及长标签右侧数量的单行布局。
@@ -27,7 +27,7 @@ Yomink 是一款 iOS 纯本地 TXT 阅读器，支持离线导入、整理、阅
 - 书籍搜索保留白色页面与列表结果，列表贴底；实时搜索合并连续输入、区分查询中与未找到，保护中文组字，提交后收键盘并取消离场聚焦。点开搜索结果时以选中书名记录历史，仅提交搜索时仍记录输入词；历史写入失败不影响搜索，数据库只保留最近 20 条。
 - 拼音搜索新增 ü 的键盘 v 写法，`lvye`、`nvdi` 可匹配“绿野”“女帝”，继续支持 `lu/nu`；匹配在数据库读事务外的后台任务执行。
 
-2.1.5 包含以上修复及上一轮未发布调整，当前尚未正式发布；上方下载仍为 v2.1.4。
+正式附件来自提交 `5a9b9f6` 的 [Actions 构建 446](https://github.com/1048632280/Yomink-ios-app/actions/runs/49459036682)，IPA 内版本为 2.1.5、构建号为 446；仅重命名附件，未重新打包。发布时 IPA 构建及 Debug 255 项测试已通过；按用户要求，不等待 Release 测试完成。
 
 ## v2.1.4 更新
 
