@@ -125,7 +125,7 @@ final class ReaderAutoReadController {
         let rawOffsetY = min(maxOffsetY, max(minOffsetY, proposedY))
         let scale = max(scrollView.window?.screen.scale ?? UIScreen.main.scale, 1)
         let nextOffsetY = rawOffsetY >= maxOffsetY ? maxOffsetY
-            : max(minOffsetY, floor(rawOffsetY * scale) / scale)
+            : min(maxOffsetY, max(minOffsetY, (rawOffsetY * scale).rounded() / scale))
         // 主动对齐物理像素，并累积未走满的余量；速度仍按时间推进，不按跳帧计速。
         offsetRemainder = rawOffsetY - nextOffsetY
         if scrollView.contentOffset.y != nextOffsetY {

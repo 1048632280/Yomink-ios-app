@@ -373,10 +373,10 @@ final class ReaderV2CoreTests: XCTestCase {
         let controller = ReaderAutoReadController()
         defer { controller.stop() }
         controller.start(scrollView: scroll, speed: 60)
-        scroll.tracking = true
+        scroll.simulatedTracking = true
         controller.advance()
         XCTAssertEqual(scroll.contentOffset.y, 0)
-        scroll.tracking = false
+        scroll.simulatedTracking = false
         try await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertFalse(controller.hasDisplayLink, "轻触结束不能跳过剩余启动延时")
         try await Task.sleep(nanoseconds: 300_000_000)
@@ -389,7 +389,7 @@ final class ReaderV2CoreTests: XCTestCase {
         controller.onReachedEnd = { reachedEnd = true }
         controller.advance()
         XCTAssertFalse(reachedEnd, "追加章节后必须按新的最大偏移判断触底")
-        scroll.tracking = true
+        scroll.simulatedTracking = true
         let offset = scroll.contentOffset
         controller.advance()
         XCTAssertEqual(scroll.contentOffset, offset)
@@ -410,6 +410,20 @@ final class ReaderV2CoreTests: XCTestCase {
             for frames in [30, 60, 120] {
                 XCTAssertEqual(distance(frames: frames, speed: speed), CGFloat(speed), accuracy: 1 / max(UIScreen.main.scale, 1) + 0.000_001)
             }
+        }
+    }
+
+    @MainActor
+    func testAutoReadNearestPixelDiffusionAvoidsZeroDoubleStepAtIntegerPixelSpeeds() {
+        let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        scroll.contentSize = CGSize(width: 100, height: 10000)
+        let controller = ReaderAutoReadController()
+        defer { controller.stop() }
+        controller.start(scrollView: scroll, speed: 60)
+        for frame in 0..<300 {
+            let before = scroll.contentOffset.y
+            controller.advance(elapsedTime: 1.0 / 60 + (frame.isMultiple(of: 2) ? 0.00008 : -0.00008))
+            XCTAssertEqual(scroll.contentOffset.y - before, 1, accuracy: 0.000_001)
         }
     }
 
@@ -4603,14 +4617,16 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    private func makeReadyAutoReadReader(mode: ReaderSettings.PageMode) async throws -> (ReaderV2ViewController, UIWindow) {
+    private func makeReadyAutoReadReader(mode: ReaderSettings.PageMode, endingText: String? = nil,
+        databaseOverride: AppDatabase? = nil, onImported: ((Book, AppFileStore) -> Void)? = nil) async throws -> (ReaderV2ViewController, UIWindow) {
         let fixture = try makeFileBackedBookFixture()
         let source = fixture.fileStore.contentURL(for: fixture.book.id)
         let body = "第一章 开始\n" + String(repeating: "这是验证自动阅读位置与容器切换的正文。\n", count: 140)
-            + "第二章 结束\n" + String(repeating: "最后一章的正文。\n", count: 100)
+            + "第二章 结束\n" + (endingText ?? String(repeating: "最后一章的正文。\n", count: 100))
         try body.write(to: source, atomically: true, encoding: .utf8)
-        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let repository = GRDBLibraryRepository(database: try (databaseOverride ?? AppDatabase.inMemory()))
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository).importBook(from: source)
+        onImported?(book, fixture.fileStore)
         let settings = ReaderSettings(pageMode: mode)
         try await repository.saveReaderSettings(settings)
         let reader = ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: repository,
@@ -4634,6 +4650,124 @@ final class ReaderV2CoreTests: XCTestCase {
         }
         NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         return (reader, window)
+    }
+
+    @MainActor
+    func testAutoReadSpeedSaveFailureStopsBeforeAlertAndRestoresPersistedSpeed() async throws {
+        for mode in [ReaderSettings.PageMode.scroll, .paged] {
+            let database = try AppDatabase.inMemory()
+            let (reader, window) = try await makeReadyAutoReadReader(mode: mode, databaseOverride: database)
+            defer { window.isHidden = true; window.rootViewController = nil }
+            reader.requestStartAutoReading()
+            try await waitForImportUI { reader.isAutoReading }
+            try await database.writer.write { db in
+                try db.execute(sql: "CREATE TRIGGER reject_auto_speed BEFORE UPDATE ON app_settings WHEN NEW.key = 'reader.settings' BEGIN SELECT RAISE(ABORT, '测试自动阅读调速保存失败'); END")
+            }
+            let panel = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? ReaderV2AutoReadPanelView }.first)
+            panel.speedSlider.value = ReaderV2AutoReadPanelView.sliderValue(forSpeed: 100)
+            panel.speedSlider.sendActions(for: .touchUpInside)
+            try await waitForImportUI { reader.presentedViewController is UIAlertController }
+            XCTAssertFalse(reader.isAutoReading, "错误弹窗背后正文必须停止")
+            XCTAssertEqual(panel.speedSlider.value, ReaderV2AutoReadPanelView.sliderValue(forSpeed: ReaderSettings.defaultAutoReadSpeed))
+            XCTAssertTrue(reader.children.contains {
+                ($0 as? any ReaderContainerProtocol)?.turnPageType == ReaderThemeManager.turnPageType(from: ReaderSettings(pageMode: mode))
+            })
+            let spinner = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? UIActivityIndicatorView }.first)
+            XCTAssertFalse(spinner.isAnimating)
+        }
+    }
+
+    @MainActor
+    func testAutoReadAtShortFinalPagedOrCurlPageKeepsOriginalPageAndProgress() async throws {
+        for mode in [ReaderSettings.PageMode.paged, .curl] {
+            let database = try AppDatabase.inMemory()
+            var bookID: UUID?
+            let (reader, window) = try await makeReadyAutoReadReader(mode: mode, endingText: "故事结束。\n", databaseOverride: database) { book, _ in
+                bookID = book.id
+            }
+            let repository = GRDBLibraryRepository(database: database)
+            let id = try XCTUnwrap(bookID)
+            defer { window.isHidden = true; window.rootViewController = nil }
+            let container = try XCTUnwrap(reader.children.compactMap { $0 as? any ReaderContainerProtocol }.first)
+            var target = try XCTUnwrap(container.currentPageModel)
+            try await waitForImportUI {
+                for _ in 0..<100 {
+                    if target.chapterIndex == target.chapterCount - 1, target.pageIndex == target.pageCount - 1 { return true }
+                    guard let next = container.adjacentPageModel?(target, 1) else { return false }
+                    target = next
+                }
+                return false
+            }
+            let page = try XCTUnwrap(container.makePageController?(target))
+            container.display(pageModel: target, pageController: page, direction: .forward, animated: false)
+            container.onPageTurnCompleted?(target)
+            // 等待手动翻到末页的真实进度写入，随后验证自动阅读没有把它倒写。
+            for _ in 0..<200 {
+                let saved = try await repository.fetchReadingProgress(bookID: id)
+                if saved?.chapterOffset == Int64(target.originalByteOffset ?? -1), saved?.pageIndex == target.pageIndex { break }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            let before = try await repository.fetchReadingProgress(bookID: id)
+            reader.requestStartAutoReading()
+            try await waitForImportUI { !reader.isPreparingAutoRead }
+            XCTAssertFalse(reader.isAutoReading)
+            XCTAssertTrue(reader.children.contains { $0 === container.viewController })
+            XCTAssertEqual(container.currentPageModel?.chapterIndex, target.chapterIndex)
+            XCTAssertEqual(container.currentPageModel?.pageIndex, target.pageIndex)
+            let after = try await repository.fetchReadingProgress(bookID: id)
+            XCTAssertEqual(after, before)
+        }
+    }
+
+    @MainActor
+    func testAutoReadNaturalEndRestoresFullyVisibleShortFinalPage() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .paged, endingText: "故事结束。\n")
+        defer { window.isHidden = true; window.rootViewController = nil }
+        reader.requestStartAutoReading()
+        try await waitForImportUI { reader.isAutoReading }
+        let scroll = try XCTUnwrap(reader.children.compactMap { $0 as? ReaderScrollContainer }.first)
+        let table = scroll.tableView
+        let bottom = max(-table.adjustedContentInset.top, table.contentSize.height + table.adjustedContentInset.bottom - table.bounds.height)
+        table.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
+        table.layoutIfNeeded()
+        XCTAssertEqual(scroll.fullyVisibleLastPageModel()?.chapterIndex, 1)
+        try await waitForImportUI {
+            guard !reader.isAutoReading, let container = reader.children.compactMap({ $0 as? ReaderPageContainer }).first else { return false }
+            return container.currentPageModel?.chapterIndex == 1 && container.currentPageModel?.pageIndex == 0
+        }
+    }
+
+    @MainActor
+    func testCancelledReflowClearsSpinnerAndFailedModeRestoreCanRetrySameSetting() async throws {
+        var contentURL: URL?
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .paged) { book, store in
+            contentURL = try? store.url(forRelativePath: book.sourcePath)
+        }
+        defer { window.isHidden = true; window.rootViewController = nil }
+        reader.requestStartAutoReading()
+        try await waitForImportUI { reader.isAutoReading }
+        let url = try XCTUnwrap(contentURL)
+        let data = try Data(contentsOf: url)
+        try FileManager.default.removeItem(at: url)
+        reader.view.frame.size.width = 350
+        reader.view.setNeedsLayout()
+        reader.view.layoutIfNeeded()
+        let panel = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? ReaderV2AutoReadPanelView }.first)
+        panel.exitButton.sendActions(for: .touchUpInside)
+        let spinner = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? UIActivityIndicatorView }.first)
+        XCTAssertFalse(spinner.isAnimating, "新任务接手时必须清除旧任务的 loading")
+        try await waitForImportUI { reader.presentedViewController is UIAlertController }
+        XCTAssertTrue(reader.children.contains { $0 is ReaderScrollContainer })
+        try data.write(to: url)
+        reader.presentedViewController?.dismiss(animated: false)
+        try await waitForImportUI { reader.presentedViewController == nil }
+        let settings = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? ReaderV2SettingsPanelView }.first)
+        settings.pageModeControl.selectedSegmentIndex = try XCTUnwrap(ReaderSettings.PageMode.allCases.firstIndex(of: .paged))
+        settings.pageModeControl.sendActions(for: .valueChanged)
+        try await waitForImportUI {
+            reader.children.contains { $0 is ReaderPageContainer && ($0 as? ReaderPageContainer)?.currentPageModel?.isNormal == true }
+        }
+        XCTAssertFalse(spinner.isAnimating)
     }
 
     @MainActor
@@ -4893,6 +5027,7 @@ final class ReaderV2CoreTests: XCTestCase {
         for visible in [true, false] {
             panel.setPanelVisible(visible, animated: false)
             NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+            XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled, "系统失活时不能继续持有自动阅读常亮")
             let offset = scroll.contentOffset
             XCTAssertEqual(panel.isPanelVisible, visible)
             XCTAssertEqual(panel.isHidden, !visible)
@@ -4905,6 +5040,7 @@ final class ReaderV2CoreTests: XCTestCase {
             NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
             XCTAssertEqual(panel.isPanelVisible, visible)
             XCTAssertEqual(panel.isHidden, !visible)
+            XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled)
         }
         panel.exitButton.sendActions(for: .touchUpInside)
         XCTAssertFalse(controller.isAutoReading)
@@ -6032,6 +6168,24 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertNil(cell.textView.frameRef, "复用配置和最终布局不应提前构建排版")
         cell.textView.ensureFrameForCurrentLayout()
         XCTAssertNotNil(cell.textView.frameRef)
+    }
+
+    @MainActor
+    func testVerticalLineAnchorFindsIndentedShortDialogueAndAlwaysUsesLineStart() throws {
+        let style = NSMutableParagraphStyle()
+        style.firstLineHeadIndent = 44
+        let text = "“好。”\n" + String(repeating: "这是一整行用于验证不会锚定行中的正文。", count: 5)
+        let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 350, height: 400))
+        view.usesBoundsAsContentRect = true
+        view.setAttributedText(NSAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: 22), .paragraphStyle: style]))
+        let short = try XCTUnwrap(view.textRects(for: NSRange(location: 0, length: 1)).first)
+        XCTAssertEqual(view.textLineStart(atOrBelow: short.midY), 0)
+        let secondStart = ("“好。”\n" as NSString).length
+        let second = try XCTUnwrap(view.textRects(for: NSRange(location: secondStart, length: 1)).first)
+        XCTAssertEqual(view.textLineStart(atOrBelow: second.midY), secondStart)
+        let bottom = try XCTUnwrap(view.lastTextLineBottom)
+        let lastStart = try XCTUnwrap(view.textLineStart(atOrBelow: bottom + 40))
+        XCTAssertEqual(view.textLineRange(containingUTF16Index: lastStart)?.location, lastStart)
     }
 
     @MainActor
@@ -8163,6 +8317,41 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testAutoReadPanelGrowsForAccessibilityTextAndKeepsExitButtonVisible() throws {
+        let host = UIViewController()
+        let child = UIViewController()
+        host.addChild(child)
+        host.view.addSubview(child.view)
+        child.didMove(toParent: host)
+        let panel = ReaderV2AutoReadPanelView()
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        child.view.addSubview(panel)
+        NSLayoutConstraint.activate([
+            panel.leadingAnchor.constraint(equalTo: child.view.leadingAnchor),
+            panel.trailingAnchor.constraint(equalTo: child.view.trailingAnchor),
+            panel.bottomAnchor.constraint(equalTo: child.view.bottomAnchor),
+            panel.topAnchor.constraint(greaterThanOrEqualTo: child.view.safeAreaLayoutGuide.topAnchor)
+        ])
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        child.view.frame = host.view.bounds
+        panel.setPanelVisible(true, animated: false)
+        host.view.layoutIfNeeded()
+        let normalHeight = panel.bounds.height
+        host.setOverrideTraitCollection(UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge), forChild: child)
+        panel.invalidateIntrinsicContentSize()
+        child.view.layoutIfNeeded()
+        panel.layoutIfNeeded()
+        let label = try XCTUnwrap(panel.exitButton.titleLabel)
+        XCTAssertGreaterThan(panel.bounds.height, normalHeight)
+        XCTAssertGreaterThanOrEqual(panel.exitButton.bounds.height, label.font.lineHeight + 20 - 1)
+        let buttonRect = panel.exitButton.convert(panel.exitButton.bounds, to: panel)
+        XCTAssertLessThanOrEqual(buttonRect.maxY, panel.bounds.height - child.view.safeAreaInsets.bottom + 1)
+    }
+
+    @MainActor
     func testReaderV2AutoReadPanelEmitsSpeedAndExit() {
         let panel = ReaderV2AutoReadPanelView()
         var liveSpeed: Double?
@@ -8178,7 +8367,7 @@ final class ReaderV2CoreTests: XCTestCase {
 
         panel.setSpeed(ReaderSettings.maximumAutoReadSpeed + 1)
         XCTAssertEqual(panel.speedSlider.value, ReaderV2AutoReadPanelView.sliderValue(forSpeed: ReaderSettings.defaultAutoReadSpeed))
-        XCTAssertEqual(ReaderV2AutoReadPanelView.preferredContentHeight, 190)
+        XCTAssertGreaterThan(panel.intrinsicContentSize.height, 0)
         XCTAssertNil(panel.speedSlider.minimumValueImage)
         XCTAssertNil(panel.speedSlider.maximumValueImage)
         XCTAssertEqual(panel.exitButton.layer.cornerRadius, CGFloat(21))
@@ -9138,6 +9327,6 @@ private actor BookSearchRequests {
 
 @MainActor
 private final class AutoReadTrackingTestScrollView: UIScrollView {
-    var tracking = false
-    override var isTracking: Bool { tracking }
+    var simulatedTracking = false
+    override var isTracking: Bool { simulatedTracking }
 }

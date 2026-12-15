@@ -111,6 +111,14 @@ class TextReadViewBase: UIView {
         textLineInfos().last?.viewRect.maxY
     }
 
+    /// 按垂直位置找首条可读行，忽略缩进和行宽；章末留白保留最后一行的行首。
+    func textLineStart(atOrBelow y: CGFloat) -> Int? {
+        guard let range = selectableTextRange else { return nil }
+        let lines = textLineInfos().filter { NSIntersectionRange($0.stringRange, range).length > 0 }
+        guard let line = lines.first(where: { $0.viewRect.maxY >= y }) ?? lines.last else { return nil }
+        return max(range.location, line.stringRange.location)
+    }
+
     func textLineRange(containingUTF16Index index: Int) -> NSRange? {
         ensureFrameForCurrentLayout()
         return textLineInfos().first { NSLocationInRange(index, $0.stringRange) }?.stringRange

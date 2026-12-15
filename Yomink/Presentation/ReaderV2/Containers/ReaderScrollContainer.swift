@@ -543,30 +543,41 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         lastTableInsets = insets
     }
 
+    static func readingInsets(in size: CGSize, layout: ReaderLayout, visibility: ReaderSettings.WidgetVisibility) -> UIEdgeInsets {
+        let top = visibility.chapterTitle
+            ? max(layout.topMargin, ReaderPageWidgetLayout.titleFrame(screenSize: size, layout: layout).maxY)
+            : layout.topMargin
+        let hasBottomWidget = visibility.time || visibility.batteryIcon || visibility.batteryPercentage
+            || visibility.chapterPageProgress || visibility.globalProgress
+        let bottom = hasBottomWidget
+            ? max(layout.bottomMargin, size.height - ReaderPageWidgetLayout.bottomFrame(screenSize: size, layout: layout).minY)
+            : layout.bottomMargin
+        return UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
+    }
+
     private func topReadingInset() -> CGFloat {
-        if widgetVisibility.chapterTitle {
-            return max(layout.topMargin, ReaderPageWidgetLayout.titleFrame(
-                screenSize: view.bounds.size,
-                layout: layout
-            ).maxY)
-        }
-        return layout.topMargin
+        Self.readingInsets(in: view.bounds.size, layout: layout, visibility: widgetVisibility).top
     }
 
     private func bottomReadingInset() -> CGFloat {
-        let hasBottomWidget = widgetVisibility.time
-            || widgetVisibility.batteryIcon
-            || widgetVisibility.batteryPercentage
-            || widgetVisibility.chapterPageProgress
-            || widgetVisibility.globalProgress
-        if hasBottomWidget {
-            let bottomFrame = ReaderPageWidgetLayout.bottomFrame(
-                screenSize: view.bounds.size,
-                layout: layout
-            )
-            return max(layout.bottomMargin, view.bounds.height - bottomFrame.minY)
-        }
-        return layout.bottomMargin
+        Self.readingInsets(in: view.bounds.size, layout: layout, visibility: widgetVisibility).bottom
+    }
+
+    var isAtContentEnd: Bool {
+        let bottom = max(-tableView.adjustedContentInset.top,
+            tableView.contentSize.height + tableView.adjustedContentInset.bottom - tableView.bounds.height)
+        return tableView.contentSize.height > 0 && tableView.contentOffset.y >= bottom - 0.5
+    }
+
+    /// 自然触底时，短末页虽不在屏幕顶部，完整可见就应保留末页而非上一页的锚点。
+    func fullyVisibleLastPageModel() -> ReaderPageModel? {
+        guard let section = sections.last, let model = section.pageModels.last,
+              model.chapterIndex == model.chapterCount - 1, model.pageIndex == model.pageCount - 1 else { return nil }
+        let path = IndexPath(row: section.pageModels.count - 1, section: sections.count - 1)
+        let rect = tableView.rectForRow(at: path)
+        let top = tableView.contentOffset.y + tableView.adjustedContentInset.top
+        let bottom = tableView.contentOffset.y + tableView.bounds.height - tableView.adjustedContentInset.bottom
+        return rect.minY >= top - 0.5 && rect.maxY <= bottom + 0.5 ? model : nil
     }
 
     private func readableViewportHeight() -> CGFloat {
@@ -697,25 +708,8 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         let textView = cell.textView
         let localPointInCell = CGPoint(x: cell.bounds.midX, y: localY)
         let startPoint = textView.convert(localPointInCell, from: cell)
-        let contentRect = textView.activeContentRect
-        let edgeProbe = min(24, max(contentRect.width * 0.2, 0))
-        let xCandidates = [
-            contentRect.midX,
-            contentRect.minX + edgeProbe,
-            contentRect.maxX - edgeProbe
-        ]
-        let startY = min(max(startPoint.y, contentRect.minY), contentRect.maxY)
-        let maxScanY = min(contentRect.maxY, startY + max(80, layout.fontSize * 3))
-        var y = startY
-        while y <= maxScanY {
-            for x in xCandidates {
-                if let localIndex = textView.characterIndex(at: CGPoint(x: x, y: y)) {
-                    return sourceRange.location + min(max(localIndex, 0), sourceRange.length)
-                }
-            }
-            y += max(4, layout.fontSize / 2)
-        }
-        return nil
+        guard let localIndex = textView.textLineStart(atOrBelow: startPoint.y) else { return nil }
+        return sourceRange.location + min(max(localIndex, 0), max(sourceRange.length - 1, 0))
     }
 
     private func fallbackSourceLocation(

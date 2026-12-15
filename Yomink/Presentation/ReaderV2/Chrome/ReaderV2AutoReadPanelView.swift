@@ -2,15 +2,16 @@ import UIKit
 
 @MainActor
 final class ReaderV2AutoReadPanelView: UIView {
-    static let preferredContentHeight: CGFloat = 190
 
     let speedSlider = ReaderV2VoiceSlider()
     let exitButton = UIButton(type: .system)
 
     private let stackView = UIStackView()
+    private let scrollView = UIScrollView()
     private(set) var isPanelVisible = false
     private var panelTransitionID = 0
     private var isAnimatingPanel = false
+    private var lastLayoutWidth: CGFloat = 0
 
     var onSpeedChange: ((Double) -> Void)?
     var onSpeedChangeFinished: ((Double) -> Void)?
@@ -28,8 +29,47 @@ final class ReaderV2AutoReadPanelView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    private var bottomContentInset: CGFloat {
+        (superview?.safeAreaInsets.bottom ?? safeAreaInsets.bottom) + Layout.autoReadPanelBottomInset
+    }
+
+    override var intrinsicContentSize: CGSize {
+        let availableWidth = bounds.width > 0 ? bounds.width : (superview?.bounds.width ?? 0)
+        let width = max(1, availableWidth - Layout.autoReadPanelHorizontalInset * 2)
+        let height = stackView.systemLayoutSizeFitting(CGSize(width: width, height: 0),
+            withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel).height
+        return CGSize(width: UIView.noIntrinsicMetric, height: ceil(Layout.autoReadPanelTopInset + height + bottomContentInset))
+    }
+
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        invalidateIntrinsicContentSize()
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        invalidateIntrinsicContentSize()
+        setNeedsLayout()
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
+            invalidateIntrinsicContentSize()
+            setNeedsLayout()
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        if bounds.width > 0, lastLayoutWidth != bounds.width {
+            lastLayoutWidth = bounds.width
+            invalidateIntrinsicContentSize()
+        }
+        if scrollView.contentInset.bottom != bottomContentInset {
+            scrollView.contentInset.bottom = bottomContentInset
+            scrollView.verticalScrollIndicatorInsets.bottom = bottomContentInset
+        }
         if !isAnimatingPanel { applyPanelPosition() }
     }
 
@@ -47,6 +87,14 @@ final class ReaderV2AutoReadPanelView: UIView {
     }
 
     func setPanelVisible(_ visible: Bool, animated: Bool) {
+        if visible && !isPanelVisible {
+            UIView.performWithoutAnimation {
+                invalidateIntrinsicContentSize()
+                superview?.layoutIfNeeded()
+                layoutIfNeeded()
+                if !isAnimatingPanel { applyPanelPosition() }
+            }
+        }
         panelTransitionID += 1
         let transitionID = panelTransitionID
         isAnimatingPanel = true
@@ -90,6 +138,8 @@ final class ReaderV2AutoReadPanelView: UIView {
         exitButton.setTitle(NSLocalizedString("reader.autoRead.exit", comment: ""), for: .normal)
         exitButton.titleLabel?.font = .preferredFont(forTextStyle: .callout)
         exitButton.titleLabel?.adjustsFontForContentSizeCategory = true
+        exitButton.titleLabel?.numberOfLines = 0
+        exitButton.contentEdgeInsets = UIEdgeInsets(top: 10, left: 16, bottom: 10, right: 16)
         exitButton.layer.cornerRadius = Layout.autoReadExitButtonHeight / 2
         exitButton.layer.masksToBounds = true
         exitButton.addTarget(self, action: #selector(exitTapped), for: .touchUpInside)
@@ -110,17 +160,24 @@ final class ReaderV2AutoReadPanelView: UIView {
         stackView.translatesAutoresizingMaskIntoConstraints = false
         stackView.addArrangedSubview(speedRow)
         stackView.addArrangedSubview(exitButton)
-        addSubview(stackView)
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.contentInsetAdjustmentBehavior = .never
+        scrollView.alwaysBounceVertical = false
+        scrollView.bounces = false
+        addSubview(scrollView)
+        scrollView.addSubview(stackView)
 
         NSLayoutConstraint.activate([
-            stackView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Layout.autoReadPanelHorizontalInset),
-            stackView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Layout.autoReadPanelHorizontalInset),
-            stackView.topAnchor.constraint(equalTo: topAnchor, constant: Layout.autoReadPanelTopInset),
-            stackView.bottomAnchor.constraint(
-                lessThanOrEqualTo: safeAreaLayoutGuide.bottomAnchor,
-                constant: -Layout.autoReadPanelBottomInset
-            ),
-            exitButton.heightAnchor.constraint(equalToConstant: Layout.autoReadExitButtonHeight)
+            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stackView.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: Layout.autoReadPanelHorizontalInset),
+            stackView.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -Layout.autoReadPanelHorizontalInset),
+            stackView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: Layout.autoReadPanelTopInset),
+            stackView.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
+            stackView.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -Layout.autoReadPanelHorizontalInset * 2),
+            exitButton.heightAnchor.constraint(greaterThanOrEqualToConstant: Layout.autoReadExitButtonHeight)
         ])
 
         applyMenuStyle()
