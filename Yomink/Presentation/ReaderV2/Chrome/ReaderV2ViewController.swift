@@ -35,13 +35,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     private let autoReadPanelView = ReaderV2AutoReadPanelView()
     private let autoReadController = ReaderAutoReadController()
     private let loadingIndicator = UIActivityIndicatorView(style: .large)
-    private lazy var systemAppearanceController = ReaderSystemAppearanceController(
-        hostViewController: self,
-        onStatusBarHiddenChange: { [weak self] hidden in
-            guard let self else { return }
-            onStatusBarHiddenChange(hidden || isTouchAreasVisible)
-        }
-    )
+    private let systemAppearanceController = ReaderSystemAppearanceController()
     private var isTouchAreasVisible = false
     private var textSelectionController: ReaderTextSelectionController?
 
@@ -110,6 +104,11 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         self.onClose = onClose
         self.onStatusBarHiddenChange = onStatusBarHiddenChange
         super.init(nibName: nil, bundle: nil)
+        systemAppearanceController.hostViewController = self
+        systemAppearanceController.onStatusBarHiddenChange = { [weak self] hidden in
+            guard let self else { return }
+            self.onStatusBarHiddenChange(hidden || self.isTouchAreasVisible)
+        }
     }
 
     @available(*, unavailable)
@@ -125,9 +124,18 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         bookmarkTask?.cancel()
         NotificationCenter.default.removeObserver(self)
         let autoReadController = autoReadController
-        Task { @MainActor in
-            autoReadController.stop()
-            UIApplication.shared.isIdleTimerDisabled = false
+        let appearance = systemAppearanceController
+        // UIKit 正常拆卸在主线程同步复位；非主线程销毁则交回主执行器，不能越隔离访问 UIKit。
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                autoReadController.stop()
+                appearance.reset()
+            }
+        } else {
+            Task { @MainActor in
+                autoReadController.stop()
+                appearance.reset()
+            }
         }
     }
 
@@ -164,7 +172,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     }
 
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge {
-        Self.screenEdgesDeferringSystemGestures(for: readerSettings)
+        isViewVisible ? Self.screenEdgesDeferringSystemGestures(for: readerSettings) : []
     }
 
     override func viewDidLoad() {
@@ -192,7 +200,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             systemAppearanceController.deferStatusBarUpdates()
         }
         isViewVisible = true
-        HostingControllerHomeIndicatorBridge.ensureInstalledForCurrentlyRegisteredClasses()
+        HostingControllerHomeIndicatorBridge.install(in: self)
         refreshHomeIndicatorDeferralPreferences()
         if !isReturningFromAuxiliaryPage { restoreReaderInteractivePopGesture() }
         bindReaderGesturesToInteractivePopIfNeeded()
@@ -221,7 +229,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         if navigationController?.topViewController === navigationStackControllerForReader() {
             navigationController?.setNavigationBarHidden(true, animated: false)
         }
-        HostingControllerHomeIndicatorBridge.ensureInstalledForCurrentlyRegisteredClasses()
+        HostingControllerHomeIndicatorBridge.install(in: self)
         refreshHomeIndicatorDeferralPreferencesOnNextRunLoop()
     }
 
@@ -2838,7 +2846,9 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         if let interactivePopGesture = configuredInteractivePopGesture,
            gestureRecognizer === interactivePopGesture {
             guard let navigationController,
-                  navigationController.viewControllers.count > 1 else {
+                  navigationController.viewControllers.count > 1,
+                  navigationController.transitionCoordinator == nil,
+                  textSelectionController?.hasSelection != true else {
                 return false
             }
 

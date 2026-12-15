@@ -126,6 +126,7 @@ final class ReaderPageTouchAreasViewController: UIViewController, UIGestureRecog
     private func cellButton(at index: Int) -> UIButton {
         let button = UIButton(type: .custom)
         button.tag = index
+        button.isExclusiveTouch = true
         button.titleLabel?.font = .preferredFont(forTextStyle: .title2)
         button.titleLabel?.adjustsFontForContentSizeCategory = true
         button.titleLabel?.numberOfLines = 2
@@ -147,7 +148,10 @@ final class ReaderPageTouchAreasViewController: UIViewController, UIGestureRecog
             .map(String.init)
             .joined(separator: "\n")
         hintLabel.textColor = UIColor.white.withAlphaComponent(0.68)
-        hintLabel.font = .preferredFont(forTextStyle: .caption2)
+        hintLabel.font = UIFontMetrics(forTextStyle: .caption2).scaledFont(for: .systemFont(ofSize: 11), maximumPointSize: 12)
+        hintLabel.adjustsFontSizeToFitWidth = true
+        hintLabel.minimumScaleFactor = 0.3
+        hintLabel.isAccessibilityElement = false
         hintLabel.adjustsFontForContentSizeCategory = true
         hintLabel.textAlignment = .center
         hintLabel.numberOfLines = 0
@@ -159,7 +163,7 @@ final class ReaderPageTouchAreasViewController: UIViewController, UIGestureRecog
             hintLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 4),
             hintLabel.centerYAnchor.constraint(equalTo: container.centerYAnchor),
             hintLabel.widthAnchor.constraint(equalToConstant: 18),
-            hintLabel.heightAnchor.constraint(lessThanOrEqualTo: container.heightAnchor, multiplier: 0.7)
+            hintLabel.heightAnchor.constraint(lessThanOrEqualTo: container.heightAnchor, multiplier: 0.9)
         ])
     }
 
@@ -170,25 +174,30 @@ final class ReaderPageTouchAreasViewController: UIViewController, UIGestureRecog
         let action = settings.touchAreaMap[index]
         button.backgroundColor = action.touchAreaColor
         button.setTitle(action.localizedTitle, for: .normal)
+        let positions = ["topLeft", "top", "topRight", "left", "center", "right", "bottomLeft", "bottom", "bottomRight"]
+        button.accessibilityLabel = NSLocalizedString("reader.touchAreas.position.\(positions[index])", comment: "")
+        button.accessibilityValue = action.localizedTitle
         button.setTitleColor(.white, for: .normal)
         button.setTitleColor(UIColor.white.withAlphaComponent(0.72), for: .highlighted)
     }
 
     @objc private func touchAreaButtonTapped(_ sender: UIButton) {
         let index = sender.tag
-        guard settings.touchAreaMap.indices.contains(index) else {
+        guard settings.touchAreaMap.indices.contains(index), presentedViewController == nil,
+              viewIfLoaded?.window != nil, !isBeingDismissed else {
             return
         }
 
-        let alert = UIAlertController(
-            title: NSLocalizedString("reader.touchAreas.bindTitle", comment: ""),
-            message: nil,
-            preferredStyle: .actionSheet
-        )
         let isOnlyMenuArea = settings.touchAreaMap[index] == .menu
             && settings.touchAreaMap.filter { $0 == .menu }.count == 1
+        let alert = UIAlertController(
+            title: NSLocalizedString("reader.touchAreas.bindTitle", comment: ""),
+            message: isOnlyMenuArea ? NSLocalizedString("reader.touchAreas.requiresMenu", comment: "") : nil,
+            preferredStyle: .actionSheet
+        )
         for action in ReaderSettings.TouchAreaAction.allCases {
-            let item = UIAlertAction(title: action.localizedTitle, style: .default) { [weak self] _ in
+            let title = action == settings.touchAreaMap[index] ? "✓ " + action.localizedTitle : action.localizedTitle
+            let item = UIAlertAction(title: title, style: .default) { [weak self] _ in
                 guard let self else {
                     return
                 }

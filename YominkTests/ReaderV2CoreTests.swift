@@ -763,6 +763,154 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testTouchAreaEditorPreventsDuplicateSheetsAndExplainsLastMenuArea() async throws {
+        var settings = ReaderSettings.default
+        settings.touchAreaMap = Array(repeating: .nextPage, count: 9)
+        settings.touchAreaMap[4] = .menu
+        let editor = ReaderPageTouchAreasViewController(settings: settings, onSave: { _ in })
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = editor
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        editor.view.layoutIfNeeded()
+        func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { descendants($0) } }
+        let buttons = descendants(editor.view).compactMap { $0 as? UIButton }.sorted { $0.tag < $1.tag }
+        XCTAssertEqual(buttons.count, 9)
+        XCTAssertTrue(buttons.allSatisfy(\.isExclusiveTouch))
+        XCTAssertEqual(buttons[4].accessibilityLabel, NSLocalizedString("reader.touchAreas.position.center", comment: ""))
+        XCTAssertEqual(buttons[4].accessibilityValue, NSLocalizedString("reader.touchAreas.menu", comment: ""))
+        let hint = try XCTUnwrap(descendants(editor.view).compactMap { $0 as? UILabel }.first { $0.text?.contains("\n") == true })
+        XCTAssertFalse(hint.isAccessibilityElement)
+        buttons[4].sendActions(for: .touchUpInside)
+        let first = try XCTUnwrap(editor.presentedViewController as? UIAlertController)
+        buttons[0].sendActions(for: .touchUpInside)
+        XCTAssertTrue(editor.presentedViewController === first)
+        XCTAssertEqual(first.message, NSLocalizedString("reader.touchAreas.requiresMenu", comment: ""))
+        XCTAssertEqual(first.actions.filter { !$0.isEnabled }.count, ReaderSettings.TouchAreaAction.allCases.count - 1)
+        XCTAssertTrue(first.actions.contains { $0.title == "✓ " + NSLocalizedString("reader.touchAreas.menu", comment: "") })
+        try await waitForImportUI { !first.isBeingPresented }
+        first.dismiss(animated: false)
+    }
+
+    @MainActor
+    func testHostingBridgeStopsAtRealReaderEvenWithInternalPageChildren() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let reader = ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: repository,
+            onClose: {}, onStatusBarHiddenChange: { _ in })
+        let root = YominkHostingController(rootView: NavigationView {
+            StatusBarReaderTestHost(controller: reader).navigationBarHidden(true)
+        }.navigationViewStyle(.stack))
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        try await waitForImportUI {
+            reader.view.frame = window.bounds
+            reader.view.layoutIfNeeded()
+            return reader.children.contains { ($0 as? any ReaderContainerProtocol)?.currentPageModel?.isNormal == true }
+        }
+        XCTAssertFalse(reader.children.isEmpty)
+        for _ in 0..<10 { HostingControllerHomeIndicatorBridge.install(in: reader) }
+        XCTAssertEqual(root.preferredScreenEdgesDeferringSystemGestures, .bottom)
+        let panel = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? ReaderV2SettingsPanelView }.first)
+        panel.homeIndicatorSwitch.isOn = false
+        panel.homeIndicatorSwitch.sendActions(for: .valueChanged)
+        XCTAssertEqual(root.preferredScreenEdgesDeferringSystemGestures, [])
+        panel.homeIndicatorSwitch.isOn = true
+        panel.homeIndicatorSwitch.sendActions(for: .valueChanged)
+        XCTAssertEqual(root.preferredScreenEdgesDeferringSystemGestures, .bottom)
+        reader.beginAppearanceTransition(false, animated: false)
+        reader.endAppearanceTransition()
+        XCTAssertEqual(root.preferredScreenEdgesDeferringSystemGestures, [])
+    }
+
+    @MainActor
+    func testHostingBridgeHonorsSeparateUIKitChildPolicies() {
+        let root = UIHostingController(rootView: Text("桥接策略测试"))
+        root.loadViewIfNeeded()
+        let container = SeparateSystemGesturePolicyTestController()
+        root.addChild(container)
+        root.view.addSubview(container.view)
+        container.didMove(toParent: root)
+        HostingControllerHomeIndicatorBridge.install(in: container)
+        XCTAssertEqual(root.preferredScreenEdgesDeferringSystemGestures, .bottom)
+        XCTAssertTrue(root.childForHomeIndicatorAutoHidden === container)
+        XCTAssertTrue(container.childForHomeIndicatorAutoHidden === container.homeChild)
+        XCTAssertNil(container.childForScreenEdgesDeferringSystemGestures)
+    }
+
+    @MainActor
+    func testReaderDestructionClearsRootStyleWithoutDisappearanceCallback() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        try await repository.saveReaderSettings(ReaderSettings(theme: .dark))
+        let root = StatusBarCleanupTestHost()
+        var reader: ReaderV2ViewController? = ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: repository,
+            onClose: {}, onStatusBarHiddenChange: { _ in })
+        weak var weakReader = reader
+        root.addChild(try XCTUnwrap(reader))
+        root.view.addSubview(try XCTUnwrap(reader).view)
+        reader?.didMove(toParent: root)
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        reader?.beginAppearanceTransition(true, animated: false)
+        reader?.endAppearanceTransition()
+        try await waitForImportUI {
+            reader?.view.frame = window.bounds
+            reader?.view.layoutIfNeeded()
+            return reader?.children.contains { ($0 as? any ReaderContainerProtocol)?.currentPageModel?.isNormal == true } == true
+                && root.readerStyle == .lightContent
+        }
+        // 不派发离场回调，模拟路由直接拆卸后销毁，根宿主仍在窗口上。
+        reader?.view.removeFromSuperview()
+        reader?.removeFromParent()
+        reader = nil
+        try await waitForImportUI { weakReader == nil }
+        XCTAssertNil(root.readerStyle)
+    }
+
+    @MainActor
+    func testAppearanceClearsCachedRootStyleAfterReaderLeavesWindowAndOnReset() {
+        let host = StatusBarCleanupTestHost()
+        let child = UIViewController()
+        host.addChild(child)
+        host.view.addSubview(child.view)
+        child.didMove(toParent: host)
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let appearance = ReaderSystemAppearanceController(hostViewController: child)
+        func update(_ visible: Bool) {
+            appearance.update(settings: .default, theme: .dark, isViewVisible: visible,
+                isTopBarVisible: false, isSettingsPanelVisible: false, isAutoReadPanelVisible: false, isAutoReading: false)
+        }
+        update(true)
+        XCTAssertEqual(host.readerStyle, .lightContent)
+        child.willMove(toParent: nil)
+        child.view.removeFromSuperview()
+        child.removeFromParent()
+        XCTAssertNil(child.view.window)
+        update(false)
+        XCTAssertNil(host.readerStyle, "没有 window 后仍必须清理上次接管的根宿主")
+        host.addChild(child)
+        host.view.addSubview(child.view)
+        child.didMove(toParent: host)
+        update(true)
+        XCTAssertEqual(host.readerStyle, .lightContent)
+        child.view.removeFromSuperview()
+        appearance.reset()
+        XCTAssertNil(host.readerStyle)
+    }
+
+    @MainActor
     func testTouchAreaEditorRemainsFullscreenAndRestoresPopDelegateOnExit() async throws {
         final class AppearanceTrackingViewController: UIViewController {
             var appearanceCount = 0
@@ -9329,4 +9477,24 @@ private actor BookSearchRequests {
 private final class AutoReadTrackingTestScrollView: UIScrollView {
     var simulatedTracking = false
     override var isTracking: Bool { simulatedTracking }
+}
+
+@MainActor
+private final class StatusBarCleanupTestHost: UIViewController, ReaderStatusBarStyleHosting {
+    var readerStyle: UIStatusBarStyle?
+    func setReaderStatusBarStyle(_ style: UIStatusBarStyle?) { readerStyle = style }
+}
+
+@MainActor
+private final class SeparateSystemGesturePolicyTestController: UIViewController {
+    let homeChild = UIViewController()
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        addChild(homeChild)
+        view.addSubview(homeChild.view)
+        homeChild.didMove(toParent: self)
+    }
+    override var childForHomeIndicatorAutoHidden: UIViewController? { homeChild }
+    override var childForScreenEdgesDeferringSystemGestures: UIViewController? { nil }
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .bottom }
 }

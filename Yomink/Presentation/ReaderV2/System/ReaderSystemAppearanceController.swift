@@ -29,9 +29,10 @@ struct ReaderSystemAppearanceState {
 @MainActor
 final class ReaderSystemAppearanceController {
     weak var hostViewController: UIViewController?
-    private let onStatusBarHiddenChange: (Bool) -> Void
+    var onStatusBarHiddenChange: (Bool) -> Void
     private(set) var state = ReaderSystemAppearanceState.initial
     private(set) var lastStatusBarHidden = false
+    private weak var lastStatusBarHost: (any ReaderStatusBarStyleHosting)?
     private var deferredStatusBarState: ReaderSystemAppearanceState?
 
     init(
@@ -85,6 +86,8 @@ final class ReaderSystemAppearanceController {
     }
 
     func reset() {
+        lastStatusBarHost?.setReaderStatusBarStyle(nil)
+        lastStatusBarHost = nil
         deferredStatusBarState = nil
         state = .initial
         UIApplication.shared.isIdleTimerDisabled = false
@@ -93,6 +96,10 @@ final class ReaderSystemAppearanceController {
     }
 
     func refresh() {
+        if !state.isViewVisible {
+            lastStatusBarHost?.setReaderStatusBarStyle(nil)
+            lastStatusBarHost = nil
+        }
         UIApplication.shared.isIdleTimerDisabled = state.isViewVisible
             && (state.settings.normalized.keepScreenAwake || state.isAutoReading)
         guard deferredStatusBarState == nil else { return }
@@ -140,9 +147,12 @@ final class ReaderSystemAppearanceController {
             }
 
             if let rootViewController = hostViewController.viewIfLoaded?.window?.rootViewController {
-                (rootViewController as? ReaderStatusBarStyleHosting)?.setReaderStatusBarStyle(
-                    state.isViewVisible ? preferredStatusBarStyle : nil
-                )
+                let host = rootViewController as? any ReaderStatusBarStyleHosting
+                if lastStatusBarHost !== host {
+                    lastStatusBarHost?.setReaderStatusBarStyle(nil)
+                }
+                lastStatusBarHost = state.isViewVisible ? host : nil
+                host?.setReaderStatusBarStyle(state.isViewVisible ? preferredStatusBarStyle : nil)
                 controllers.append(rootViewController)
             }
         }

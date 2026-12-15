@@ -1,54 +1,22 @@
-import SwiftUI
 import UIKit
 import ObjectiveC
 
-/// 让 SwiftUI 包裹的 UIKit 视图控制器能够正确控制 home indicator 行为。
-///
-/// SwiftUI 的 `UIHostingController` 默认不会把
-/// `prefersHomeIndicatorAutoHidden` / `preferredScreenEdgesDeferringSystemGestures`
-/// 的查询转发给内嵌的 UIKit 子控制器,导致重写的属性被系统忽略。本桥接器
-/// 在运行时为所有 `UIHostingController` 子类注入两组方法:
-///
-/// 1. `childForHomeIndicatorAutoHidden` /
-///    `childForScreenEdgesDeferringSystemGestures`
-///    返回 `presentedViewController`、导航控制器当前页或 `children.last`,
-///    打通从 root 到内层 UIKit VC 的 child 查询链。
-///
-/// 2. `preferredScreenEdgesDeferringSystemGestures` getter 本身
-///    iOS 15 查询此属性时不会沿 child 链向下,只读 hosting controller
-///    自己的值。覆盖后会沿 child / presented 链找到链尾 VC,
-///    把链尾的诉求"提"到 hosting controller 上,系统在任何层级求值
-///    都能拿到正确的延迟边缘。
-///
-/// 注意:每个泛型实参的 `UIHostingController<T>` 在 Objective-C runtime
-/// 中是独立的类(方法表互不共享),因此必须遍历所有已注册类逐一注入。
+/// 仅为当前页面的 SwiftUI 祖先注入横条与系统边缘手势转发，普通 UIKit 控制器遵循各自 child 协议。
+@MainActor
 enum HostingControllerHomeIndicatorBridge {
-    /// 在 App 启动期调用一次,触发对当前已注册类的全量扫描。
-    static let install: Void = {
-        installForAllHostingSubclasses()
-    }()
+    private static var patchedClasses: Set<ObjectIdentifier> = []
 
-    /// 兜底入口:SwiftUI 可能在 App 启动后才动态生成新的泛型 hosting
-    /// 子类(例如打开 reader 时),此方法用于在恰当时机重新扫描。
-    /// 重复调用幂等。
-    static func ensureInstalledForCurrentlyRegisteredClasses() {
-        installForAllHostingSubclasses()
-    }
-
-    private static func installForAllHostingSubclasses() {
-        let classCount = objc_getClassList(nil, 0)
-        guard classCount > 0 else { return }
-
-        let buffer = UnsafeMutablePointer<AnyClass>.allocate(capacity: Int(classCount))
-        defer { buffer.deallocate() }
-        let actualCount = objc_getClassList(
-            AutoreleasingUnsafeMutablePointer<AnyClass>(buffer),
-            classCount
-        )
-
-        for i in 0..<min(Int(actualCount), Int(classCount)) {
-            let cls: AnyClass = buffer[i]
-            guard isHostingControllerClass(cls) else { continue }
+    static func install(in controller: UIViewController) {
+        var controllers = [controller]
+        if let root = controller.viewIfLoaded?.window?.rootViewController { controllers.append(root) }
+        var ancestor = controller.parent
+        while let current = ancestor {
+            controllers.append(current)
+            ancestor = current.parent
+        }
+        for current in controllers {
+            let cls: AnyClass = type(of: current)
+            guard isHostingControllerClass(cls), patchedClasses.insert(ObjectIdentifier(cls)).inserted else { continue }
             inject(into: cls)
         }
     }
@@ -56,7 +24,7 @@ enum HostingControllerHomeIndicatorBridge {
     /// 通过类名字符串匹配判断是否是 `UIHostingController` 子类。
     /// 不能使用 `isSubclass(of: UIHostingController<...>.superclass())`——
     /// 那个 superclass 是 `UIViewController` 自身,会误伤所有 UIKit VC。
-    private static func isHostingControllerClass(_ cls: AnyClass) -> Bool {
+    fileprivate static func isHostingControllerClass(_ cls: AnyClass) -> Bool {
         var current: AnyClass? = cls
         while let c = current {
             if NSStringFromClass(c).contains("UIHostingController") {
@@ -110,47 +78,36 @@ enum HostingControllerHomeIndicatorBridge {
 /// 仅用于承载注入方法的实现宿主。运行时这些方法体会被复制到每个
 /// `UIHostingController` 子类的方法表里;调用时 `self` 指向真实的
 /// hosting controller 实例。
+@MainActor
 private final class HostingHomeIndicatorBridgeDonor: UIViewController {
     @objc func bridge_childForHomeIndicatorAutoHidden() -> UIViewController? {
-        Self.nextHomeIndicatorController(from: self)
+        Self.nextController(from: self, forHomeIndicator: true)
     }
 
     @objc func bridge_childForScreenEdgesDeferringSystemGestures() -> UIViewController? {
-        Self.nextHomeIndicatorController(from: self)
+        Self.nextController(from: self, forHomeIndicator: false)
     }
 
     @objc func bridge_preferredScreenEdgesDeferringSystemGestures() -> UIRectEdge {
-        let tail = Self.findChainTail(from: self)
-        guard tail !== self else { return [] }
-        return tail.preferredScreenEdgesDeferringSystemGestures
+        var current: UIViewController = self
+        var visited: Set<ObjectIdentifier> = [ObjectIdentifier(self)]
+        while let next = Self.nextController(from: current, forHomeIndicator: false) {
+            guard visited.insert(ObjectIdentifier(next)).inserted else { return [] }
+            current = next
+        }
+        guard current !== self else { return [] }
+        return current.preferredScreenEdgesDeferringSystemGestures
     }
 
-    /// 沿 `presentedViewController`(优先)、导航控制器当前页或 `children.last`
-    /// 一路向下,直到没有更深层的 VC 为止。`visited` 防止循环引用。
-    private static func findChainTail(from start: UIViewController) -> UIViewController {
-        var current: UIViewController = start
-        var visited: Set<ObjectIdentifier> = [ObjectIdentifier(current)]
-        while true {
-            let next = nextHomeIndicatorController(from: current)
-            guard let n = next else { return current }
-            let id = ObjectIdentifier(n)
-            if visited.insert(id).inserted == false { return current }
-            current = n
+    private static func nextController(from controller: UIViewController, forHomeIndicator: Bool) -> UIViewController? {
+        if let presented = controller.presentedViewController, !presented.isBeingDismissed { return presented }
+        if let navigation = controller as? UINavigationController {
+            return navigation.visibleViewController ?? navigation.topViewController
         }
-    }
-
-    private static func nextHomeIndicatorController(from controller: UIViewController) -> UIViewController? {
-        if let presented = controller.presentedViewController,
-           !presented.isBeingDismissed {
-            return presented
+        if HostingControllerHomeIndicatorBridge.isHostingControllerClass(type(of: controller)) {
+            return controller.children.last
         }
-
-        if let navigationController = controller as? UINavigationController {
-            return navigationController.visibleViewController
-                ?? navigationController.topViewController
-                ?? navigationController.children.last
-        }
-
-        return controller.children.last
+        // 阅读器可以有分页等内部子容器，但最终决策仍属于阅读器自身。
+        return forHomeIndicator ? controller.childForHomeIndicatorAutoHidden : controller.childForScreenEdgesDeferringSystemGestures
     }
 }

@@ -15,13 +15,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     private var closeImportPage: ((@escaping () -> Void) -> Void)?
 
     override init() {
-        _ = HostingControllerHomeIndicatorBridge.install
         environment = AppEnvironment.live()
         super.init()
     }
 
     init(environment: AppEnvironment) {
-        _ = HostingControllerHomeIndicatorBridge.install
         self.environment = environment
         super.init()
     }
@@ -251,6 +249,11 @@ extension Notification.Name {
 
 /// 阅读期间由根容器直接提供状态栏颜色，离开后恢复 SwiftUI 默认行为。
 final class YominkHostingController<Content: View>: UIHostingController<Content>, ReaderStatusBarStyleHosting {
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        HostingControllerHomeIndicatorBridge.install(in: self)
+    }
+
     private var readerStatusBarStyle: UIStatusBarStyle?
 
     override var preferredStatusBarStyle: UIStatusBarStyle {

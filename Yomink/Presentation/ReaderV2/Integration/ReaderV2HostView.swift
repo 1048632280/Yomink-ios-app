@@ -23,7 +23,6 @@ struct ReaderV2HostView: UIViewControllerRepresentable {
     }
 
     func makeUIViewController(context: Context) -> ReaderV2ViewController {
-        HostingControllerHomeIndicatorBridge.ensureInstalledForCurrentlyRegisteredClasses()
         return ReaderV2ViewController(
             book: book,
             fileStore: fileStore,

@@ -406,3 +406,14 @@
 "reader.settings.fontSize.resetHint" = "轻点恢复默认字号 18";
 "reader.autoRead.running" = "正在自动阅读";
 "reader.autoRead.stopped" = "自动阅读已停止";
+
+"reader.touchAreas.requiresMenu" = "至少保留一个菜单触区。";
+"reader.touchAreas.position.topLeft" = "左上";
+"reader.touchAreas.position.top" = "上方";
+"reader.touchAreas.position.topRight" = "右上";
+"reader.touchAreas.position.left" = "左侧";
+"reader.touchAreas.position.center" = "中央";
+"reader.touchAreas.position.right" = "右侧";
+"reader.touchAreas.position.bottomLeft" = "左下";
+"reader.touchAreas.position.bottom" = "下方";
+"reader.touchAreas.position.bottomRight" = "右下";
