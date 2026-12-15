@@ -442,9 +442,19 @@ final class ReaderV2CoreTests: XCTestCase {
         }
         XCTAssertEqual(scroll.contentOffset.y, 310, accuracy: 1 / scale + 0.000_001)
         scroll.contentSize.height = scroll.bounds.height + 1.17
+        // 非整像素尺寸和偏移可能被 UIKit 对齐；以原生滚动视图实际接受的末尾偏移为准。
+        let bottom = max(-scroll.adjustedContentInset.top,
+            scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height)
+        XCTAssertGreaterThan(bottom, 1)
+        XCTAssertLessThan(bottom, 2)
+        scroll.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
+        let nativeBottom = scroll.contentOffset.y
+        XCTAssertEqual(nativeBottom, bottom, accuracy: 0.5 / scale + 0.000_001)
         scroll.contentOffset.y = 1
-        controller.advance()
-        XCTAssertEqual(scroll.contentOffset.y, 1.17, accuracy: 0.000_001, "非整像素的真实末尾仍应准确停住")
+        for _ in 0..<10 {
+            controller.advance()
+            XCTAssertEqual(scroll.contentOffset.y, nativeBottom, accuracy: 0.000_001, "到达原生末尾偏移后应保持停住，不得继续前进")
+        }
     }
 
     @MainActor
@@ -4971,6 +4981,15 @@ final class ReaderV2CoreTests: XCTestCase {
         reader.requestStartAutoReading()
         try await waitForImportUI { reader.isAutoReading }
         let scroll = try XCTUnwrap(reader.children.compactMap { $0 as? ReaderScrollContainer }.first)
+        try await waitForImportUI { scroll.sections.contains { $0.chapterIndex == 1 } }
+        // 先进入第二章，让第三章处于真实的预载及缓存保留范围，避免在章首空等预载阈值。
+        let secondSection = try XCTUnwrap(scroll.sections.firstIndex { $0.chapterIndex == 1 })
+        let secondChapterRow = scroll.tableView.rectForRow(at: IndexPath(row: 0, section: secondSection))
+        scroll.tableView.setContentOffset(CGPoint(x: 0,
+            y: secondChapterRow.minY - scroll.tableView.adjustedContentInset.top), animated: false)
+        scroll.tableView.layoutIfNeeded()
+        scroll.notifyVisiblePageFromAutoRead()
+        scroll.onLoadNextChapter?()
         try await waitForImportUI { scroll.sections.last?.chapterIndex == 2 }
         NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
         // 已显示章节保留在内存，下一章从文件读取时失败。
@@ -7500,8 +7519,14 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(scroll.contentInset.bottom, controller.view.safeAreaInsets.bottom + 16, accuracy: 0.1)
         XCTAssertEqual(scroll.verticalScrollIndicatorInsets.bottom, scroll.contentInset.bottom, accuracy: 0.1)
         XCTAssertTrue(scroll.touchesShouldCancel(in: settings.fontIncreaseButton))
-        XCTAssertTrue(scroll.panGestureRecognizer.isEnabled)
+        XCTAssertEqual(scroll.panGestureRecognizer.isEnabled, scroll.isScrollEnabled)
         XCTAssertNil(settings.fontIncreaseButton.gestureRecognizers?.first { $0 is UIPanGestureRecognizer })
+        // 内容完整时原生滚动可以关闭；快速重开后压缩可用高度，仍必须能恢复原生滚动。
+        settings.bounds.size.height = 200
+        settings.setNeedsLayout()
+        settings.layoutIfNeeded()
+        XCTAssertTrue(scroll.isScrollEnabled)
+        XCTAssertTrue(scroll.panGestureRecognizer.isEnabled)
     }
 
     @MainActor
