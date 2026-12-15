@@ -69,22 +69,6 @@ final class ReaderPageViewController: UIViewController {
         textView.setHighlightedRanges(ranges)
     }
 
-    func apply(theme: ReaderTheme) {
-        self.theme = theme
-        guard isViewLoaded else { return }
-        view.backgroundColor = theme.backgroundColor
-        backgroundView.apply(theme: theme)
-        textView.contentColor = theme.contentColor
-        updateTheme(headerColor: theme.headerColor)
-    }
-
-    func updateWidgetVisibility(_ visibility: ReaderSettings.WidgetVisibility) {
-        widgetVisibility = visibility
-        updateSettings(showTime: visibility.time, showBatteryView: visibility.batteryIcon,
-            showBatteryLabel: visibility.batteryPercentage, showChapterTitle: visibility.chapterTitle,
-            showPageProgress: visibility.chapterPageProgress, showFullProgress: visibility.globalProgress)
-    }
-
     func updateTheme(headerColor: UIColor) {
         chapterTitleLabel.textColor = headerColor
         bottomWidgetView.updateTheme(headerColor: headerColor)
@@ -560,13 +544,6 @@ final class WKJBatteryView: UIView {
         updateBatteryFrame()
     }
 
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        guard traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) else { return }
-        updateLayerColor()
-        resetColor()
-    }
-
     private func configureLayers() {
         frameLayer.lineWidth = 1
         frameLayer.fillColor = UIColor.clear.cgColor
@@ -578,7 +555,7 @@ final class WKJBatteryView: UIView {
     }
 
     private func updateLayerColor() {
-        let resolvedColor = color.resolvedColor(with: traitCollection)
+        let resolvedColor = color
         frameLayer.strokeColor = resolvedColor.cgColor
         arrowLayer.strokeColor = resolvedColor.cgColor
     }
@@ -618,7 +595,7 @@ final class WKJBatteryView: UIView {
         } else if value < 0.1 {
             nextFillColor = .red
         } else {
-            nextFillColor = color.resolvedColor(with: traitCollection)
+            nextFillColor = color
         }
 
         if lastBatViewColor?.isEqual(nextFillColor) != true {

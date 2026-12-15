@@ -58,7 +58,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     private var readerSettings = ReaderSettings.default
     private var layout = ReaderLayout.notchedPhone
     private var theme = ReaderTheme.standard
-    private var lastLightTheme = ReaderSettings.Theme.white
+    private var chromeTheme = ReaderChromeTheme.standard
     private var paginationCache: [Int: ReaderDivisionResult] = [:]
     private var loadedScrollChapterIndexes: [Int] = []
     private var currentPageModel: ReaderPageModel?
@@ -389,7 +389,6 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         menuView.onProgressSliderFinished = { [weak self] progress in
             self?.openProgressInCurrentChapter(progress)
         }
-        menuView.onProgressSliderCancelled = { [weak self] in self?.updateMenuState() }
         view.addSubview(menuView)
         NSLayoutConstraint.activate([
             menuView.topAnchor.constraint(equalTo: view.topAnchor),
@@ -397,7 +396,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             menuView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             menuView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
-        menuView.applyMenuStyle()
+        menuView.apply(chromeTheme: chromeTheme)
         updateMenuState()
     }
 
@@ -417,7 +416,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             )
         ])
         settingsPanelView.setSettings(readerSettings)
-        settingsPanelView.applyMenuStyle()
+        settingsPanelView.apply(chromeTheme: chromeTheme)
     }
 
     private func configureAutoReadPanel() {
@@ -441,7 +440,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             )
         ])
         autoReadPanelView.setSpeed(readerSettings.normalized.autoReadSpeed)
-        autoReadPanelView.applyMenuStyle()
+        autoReadPanelView.apply(chromeTheme: chromeTheme)
     }
 
     private func configureAutoReadController() {
@@ -480,15 +479,15 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     private func refreshSettingsProjection() {
         layout = ReaderThemeManager.layout(from: readerSettings)
         theme = ReaderThemeManager.theme(from: readerSettings)
-        if readerSettings.theme != .dark { lastLightTheme = readerSettings.theme }
+        chromeTheme = ReaderThemeManager.chromeTheme(from: readerSettings)
         view.backgroundColor = theme.backgroundColor
         overrideUserInterfaceStyle = theme.isDark ? .dark : .light
         activeContainer?.apply(theme: theme)
-        menuView.applyMenuStyle()
+        menuView.apply(chromeTheme: chromeTheme)
         settingsPanelView.setSettings(readerSettings)
-        settingsPanelView.applyMenuStyle()
+        settingsPanelView.apply(chromeTheme: chromeTheme)
         autoReadPanelView.setSpeed(readerSettings.normalized.autoReadSpeed)
-        autoReadPanelView.applyMenuStyle()
+        autoReadPanelView.apply(chromeTheme: chromeTheme)
         autoReadController.updateSpeed(readerSettings.normalized.autoReadSpeed)
         updateSystemAppearance()
     }
@@ -523,8 +522,14 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
         if needsRepagination {
             reopenCurrentPageAfterSettingsChange(record: currentRecord)
-        } else if previousSettings.widgetVisibility != normalizedSettings.widgetVisibility {
-            activeContainer?.updateWidgetVisibility(normalizedSettings.widgetVisibility)
+        } else if let currentPageModel {
+            try? display(
+                pageModel: currentPageModel,
+                direction: .forward,
+                animated: false,
+                savesProgress: false,
+                savesProgressImmediately: false
+            )
         }
     }
 
@@ -2765,7 +2770,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     private func toggleDarkMode() {
         var settings = readerSettings
-        settings.theme = settings.theme == .dark ? lastLightTheme : .dark
+        settings.theme = settings.theme == .dark ? .white : .dark
         applyReaderSettings(settings)
     }
 

@@ -9,8 +9,6 @@ final class ReaderV2AutoReadPanelView: UIView {
 
     private let stackView = UIStackView()
     private(set) var isPanelVisible = false
-    private var panelTransitionID = 0
-    private var isAnimatingPanel = false
 
     var onSpeedChange: ((Double) -> Void)?
     var onSpeedChangeFinished: ((Double) -> Void)?
@@ -30,7 +28,7 @@ final class ReaderV2AutoReadPanelView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if !isAnimatingPanel { applyPanelPosition() }
+        applyPanelPosition()
     }
 
     func setSpeed(_ speed: Double) {
@@ -39,35 +37,39 @@ final class ReaderV2AutoReadPanelView: UIView {
         updateSpeedAccessibilityValue(normalized)
     }
 
-    func applyMenuStyle() {
+    func apply(chromeTheme _: ReaderChromeTheme) {
         backgroundColor = MenuStyle.barBackgroundColor
         exitButton.setTitleColor(MenuStyle.primaryTextColor, for: .normal)
         exitButton.setTitleColor(MenuStyle.secondaryTextColor, for: .highlighted)
         exitButton.backgroundColor = MenuStyle.settingsControlBackgroundColor
     }
 
-    func setPanelVisible(_ visible: Bool, animated: Bool) {
-        panelTransitionID += 1
-        let transitionID = panelTransitionID
-        isAnimatingPanel = true
+    func setPanelVisible(
+        _ visible: Bool,
+        animated: Bool
+    ) {
         isPanelVisible = visible
         isHidden = false
         isUserInteractionEnabled = visible
         layoutIfNeeded()
-        let changes = { self.applyPanelPosition() }
-        let completion: (Bool) -> Void = { [weak self] _ in
-            guard let self, self.panelTransitionID == transitionID else { return }
-            self.isAnimatingPanel = false
+
+        let changes = {
             self.applyPanelPosition()
-            self.isHidden = !self.isPanelVisible
-            self.setNeedsLayout()
         }
-        if animated && !UIAccessibility.isReduceMotionEnabled {
-            UIView.animate(withDuration: 0.24, delay: 0,
-                options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction], animations: changes, completion: completion)
+        let completion: (Bool) -> Void = { _ in
+            self.isHidden = !visible
+        }
+
+        if animated {
+            UIView.animate(
+                withDuration: 0.24,
+                delay: 0,
+                options: [.beginFromCurrentState, .curveEaseOut],
+                animations: changes,
+                completion: completion
+            )
         } else {
-            layer.removeAllAnimations()
-            UIView.performWithoutAnimation { changes() }
+            changes()
             completion(true)
         }
     }
@@ -123,7 +125,7 @@ final class ReaderV2AutoReadPanelView: UIView {
             exitButton.heightAnchor.constraint(equalToConstant: Layout.autoReadExitButtonHeight)
         ])
 
-        applyMenuStyle()
+        apply(chromeTheme: .standard)
     }
 
     private func autoReadIcon(

@@ -1,7 +1,7 @@
 import UIKit
 
 @MainActor
-final class ReaderV2SettingsPanelView: UIView {
+final class ReaderV2SettingsPanelView: UIView, UIGestureRecognizerDelegate {
     let pageModeControl = UISegmentedControl(
         items: ReaderSettings.PageMode.allCases.map(\.readerV2Title)
     )
@@ -32,7 +32,7 @@ final class ReaderV2SettingsPanelView: UIView {
     let chapterPageProgressSwitch = UISwitch()
     let globalProgressSwitch = UISwitch()
 
-    private let scrollView = ReaderSettingsScrollView()
+    private let scrollView = UIScrollView()
     private let stackView = UIStackView()
     private weak var pageModeSection: UIView?
     private weak var layoutSection: UIView?
@@ -40,10 +40,9 @@ final class ReaderV2SettingsPanelView: UIView {
     private var settings: ReaderSettings = .default
     private var quickMode: SettingsQuickMode = .page
     private var layoutValueLabels: [LayoutAdjustment: UILabel] = [:]
-    private var layoutButtons: [LayoutAdjustmentButton] = []
+    private var controlPanRecognizers: [UIPanGestureRecognizer] = []
+    private var controlDragLastY: CGFloat = 0
     private(set) var isPanelVisible = false
-    private var panelTransitionID = 0
-    private var isAnimatingPanel = false
 
     var onChange: ((ReaderSettings) -> Void)?
 
@@ -65,7 +64,7 @@ final class ReaderV2SettingsPanelView: UIView {
         updateControlsFromSettings()
     }
 
-    func applyMenuStyle() {
+    func apply(chromeTheme _: ReaderChromeTheme) {
         backgroundColor = MenuStyle.barBackgroundColor
         scrollView.backgroundColor = .clear
         tintLabels(in: self)
@@ -85,49 +84,39 @@ final class ReaderV2SettingsPanelView: UIView {
         }
     }
 
-    func setPanelVisible(_ visible: Bool, animated: Bool) {
-        panelTransitionID += 1
-        let transitionID = panelTransitionID
-        isAnimatingPanel = true
+    func setPanelVisible(
+        _ visible: Bool,
+        animated: Bool
+    ) {
         isPanelVisible = visible
         isHidden = false
         isUserInteractionEnabled = visible
         layoutIfNeeded()
-        let changes = { self.applyPanelPosition() }
-        let completion: (Bool) -> Void = { [weak self] _ in
-            guard let self, self.panelTransitionID == transitionID else { return }
-            self.isAnimatingPanel = false
+
+        let changes = {
             self.applyPanelPosition()
-            self.isHidden = !self.isPanelVisible
-            self.setNeedsLayout()
         }
-        if animated && !UIAccessibility.isReduceMotionEnabled {
-            UIView.animate(withDuration: 0.24, delay: 0,
-                options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction], animations: changes, completion: completion)
+        let completion: (Bool) -> Void = { _ in
+            self.isHidden = !visible
+        }
+
+        if animated {
+            UIView.animate(
+                withDuration: 0.24,
+                delay: 0,
+                options: [.beginFromCurrentState, .curveEaseOut],
+                animations: changes,
+                completion: completion
+            )
         } else {
-            layer.removeAllAnimations()
-            UIView.performWithoutAnimation { changes() }
+            changes()
             completion(true)
         }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        updateBottomInset()
-        if !isAnimatingPanel { applyPanelPosition() }
-    }
-
-    override func safeAreaInsetsDidChange() {
-        super.safeAreaInsetsDidChange()
-        updateBottomInset()
-    }
-
-    private func updateBottomInset() {
-        let bottom = safeAreaInsets.bottom + 16
-        if scrollView.contentInset.bottom != bottom {
-            scrollView.contentInset.bottom = bottom
-            scrollView.verticalScrollIndicatorInsets.bottom = bottom
-        }
+        applyPanelPosition()
     }
 
     private func configureViews() {
@@ -137,7 +126,6 @@ final class ReaderV2SettingsPanelView: UIView {
         scrollView.bounces = false
         scrollView.alwaysBounceVertical = false
         scrollView.canCancelContentTouches = true
-        scrollView.isDirectionalLockEnabled = true
         scrollView.delaysContentTouches = false
         scrollView.showsVerticalScrollIndicator = true
         scrollView.contentInsetAdjustmentBehavior = .never
@@ -246,6 +234,7 @@ final class ReaderV2SettingsPanelView: UIView {
         button.layer.masksToBounds = true
         button.translatesAutoresizingMaskIntoConstraints = false
         button.heightAnchor.constraint(equalToConstant: Layout.settingsFontButtonHeight).isActive = true
+        enableControlDrag(button)
     }
 
     private func fontSizeControl() -> UIView {
@@ -303,6 +292,7 @@ final class ReaderV2SettingsPanelView: UIView {
         )
         control.translatesAutoresizingMaskIntoConstraints = false
         control.heightAnchor.constraint(equalToConstant: Layout.settingsControlHeight).isActive = true
+        enableControlDrag(control)
     }
 
     private func layoutSettingsControl() -> UIView {
@@ -426,12 +416,12 @@ final class ReaderV2SettingsPanelView: UIView {
         button.layer.cornerRadius = Layout.settingsFontButtonHeight / 2
         button.layer.masksToBounds = true
         button.translatesAutoresizingMaskIntoConstraints = false
-        layoutButtons.append(button)
         button.addTarget(self, action: #selector(layoutAdjustmentTapped(_:)), for: .touchUpInside)
         button.setPreferredSymbolConfiguration(
             UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold),
             forImageIn: .normal
         )
+        enableControlDrag(button)
         NSLayoutConstraint.activate([
             button.widthAnchor.constraint(equalToConstant: Layout.settingsFontButtonHeight),
             button.heightAnchor.constraint(equalToConstant: Layout.settingsFontButtonHeight)
@@ -514,6 +504,7 @@ final class ReaderV2SettingsPanelView: UIView {
         label.adjustsFontForContentSizeCategory = true
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         toggle.onTintColor = .systemGreen
+        enableControlDrag(toggle)
         toggle.setContentHuggingPriority(.required, for: .horizontal)
         toggle.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -537,9 +528,6 @@ final class ReaderV2SettingsPanelView: UIView {
         layoutControl.selectedSegmentIndex = ReaderSettings.LayoutPreset.allCases
             .firstIndex(of: normalized.layoutPreset) ?? 0
         fontValueButton.setTitle("\(Int(normalized.fontSize))", for: .normal)
-        setEnabled(fontDecreaseButton, normalized.fontSize > ReaderSettings.minimumFontSize)
-        setEnabled(fontIncreaseButton, normalized.fontSize < ReaderSettings.maximumFontSize)
-        fontValueButton.accessibilityHint = NSLocalizedString("reader.settings.fontSize.resetHint", comment: "")
         keepAwakeSwitch.isOn = normalized.keepScreenAwake
         homeIndicatorSwitch.isOn = normalized.autoHideHomeIndicator
         statusBarSwitch.isOn = normalized.autoHideStatusBar
@@ -565,16 +553,6 @@ final class ReaderV2SettingsPanelView: UIView {
         for adjustment in LayoutAdjustment.allCases {
             layoutValueLabels[adjustment]?.text = adjustment.formattedValue(adjustment.value(in: values))
         }
-        for button in layoutButtons {
-            let value = button.adjustment.value(in: values)
-            let range = button.adjustment.range
-            setEnabled(button, button.delta < 0 ? value > range.lowerBound : value < range.upperBound)
-        }
-    }
-
-    private func setEnabled(_ button: UIButton, _ enabled: Bool) {
-        button.isEnabled = enabled
-        button.alpha = enabled ? 1 : 0.35
     }
 
     private var effectiveLayoutValues: ReaderSettings.LayoutValues {
@@ -598,6 +576,45 @@ final class ReaderV2SettingsPanelView: UIView {
             : CGAffineTransform(translationX: 0, y: hiddenOffset)
     }
 
+    private func enableControlDrag(_ control: UIControl) {
+        let panGesture = UIPanGestureRecognizer(target: self, action: #selector(controlPanChanged(_:)))
+        panGesture.cancelsTouchesInView = false
+        panGesture.delegate = self
+        control.addGestureRecognizer(panGesture)
+        controlPanRecognizers.append(panGesture)
+    }
+
+    @objc private func controlPanChanged(_ gesture: UIPanGestureRecognizer) {
+        let translation = gesture.translation(in: scrollView)
+        switch gesture.state {
+        case .began:
+            controlDragLastY = translation.y
+            scrollView.panGestureRecognizer.isEnabled = false
+        case .changed:
+            let deltaY = translation.y - controlDragLastY
+            controlDragLastY = translation.y
+            scrollSettingsPanel(by: deltaY)
+        default:
+            controlDragLastY = 0
+            scrollView.panGestureRecognizer.isEnabled = true
+        }
+    }
+
+    private func scrollSettingsPanel(by deltaY: CGFloat) {
+        guard scrollView.contentSize.height > scrollView.bounds.height else {
+            return
+        }
+        let minOffset = -scrollView.adjustedContentInset.top
+        let maxOffset = max(
+            minOffset,
+            scrollView.contentSize.height
+                - scrollView.bounds.height
+                + scrollView.adjustedContentInset.bottom
+        )
+        let targetY = min(max(scrollView.contentOffset.y - deltaY, minOffset), maxOffset)
+        scrollView.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
+    }
+
     private func tintLabels(in view: UIView) {
         if let label = view as? UILabel,
            label.textColor != MenuStyle.primaryTextColor {
@@ -608,6 +625,13 @@ final class ReaderV2SettingsPanelView: UIView {
         view.subviews.forEach { subview in
             tintLabels(in: subview)
         }
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        true
     }
 
     @objc private func quickModeChanged() {
@@ -638,17 +662,15 @@ final class ReaderV2SettingsPanelView: UIView {
         guard ReaderSettings.LayoutPreset.allCases.indices.contains(index) else {
             return
         }
-        let previousValues = effectiveLayoutValues
         settings.layoutPreset = ReaderSettings.LayoutPreset.allCases[index]
         if settings.layoutPreset == .custom,
            settings.customLayoutValues == nil {
-            settings.customLayoutValues = previousValues
+            settings.customLayoutValues = effectiveLayoutValues
         }
         emitChange()
     }
 
     @objc private func layoutAdjustmentTapped(_ sender: LayoutAdjustmentButton) {
-        guard sender.isEnabled else { return }
         var values = effectiveLayoutValues
         sender.adjustment.apply(delta: sender.delta, to: &values)
         settings.layoutPreset = .custom
@@ -657,13 +679,11 @@ final class ReaderV2SettingsPanelView: UIView {
     }
 
     @objc private func fontDecreaseTapped() {
-        guard fontDecreaseButton.isEnabled else { return }
         settings.fontSize -= 1
         emitChange()
     }
 
     @objc private func fontIncreaseTapped() {
-        guard fontIncreaseButton.isEnabled else { return }
         settings.fontSize += 1
         emitChange()
     }
@@ -983,21 +1003,5 @@ extension ReaderSettings.LayoutPreset {
         case .custom:
             return NSLocalizedString("reader.settings.layoutPreset.custom", comment: "")
         }
-    }
-}
-
-/// 使用系统竖向滚动和惯性，滚动接管时取消按钮点击；滑块保留自身拖动。
-private final class ReaderSettingsScrollView: UIScrollView {
-    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer === panGestureRecognizer {
-            let velocity = panGestureRecognizer.velocity(in: self)
-            if abs(velocity.x) > abs(velocity.y) { return false }
-        }
-        return super.gestureRecognizerShouldBegin(gestureRecognizer)
-    }
-
-    override func touchesShouldCancel(in view: UIView) -> Bool {
-        if view is UISlider { return false }
-        return true
     }
 }

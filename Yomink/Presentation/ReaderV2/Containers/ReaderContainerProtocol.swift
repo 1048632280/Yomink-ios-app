@@ -30,5 +30,4 @@ protocol ReaderContainerProtocol: AnyObject {
         animated: Bool
     )
     func apply(theme: ReaderTheme)
-    func updateWidgetVisibility(_ visibility: ReaderSettings.WidgetVisibility)
 }

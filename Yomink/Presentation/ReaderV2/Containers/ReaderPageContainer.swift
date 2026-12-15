@@ -5,10 +5,6 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
     let pageViewController: UIPageViewController
     private(set) var currentPageModel: ReaderPageModel?
     private weak var prioritizedReturnGesture: UIGestureRecognizer?
-    // UIKit 可持有未加入 children 的邻页；弱引用跟踪这些页面，不延长其缓存生命周期。
-    private let preparedPages = NSHashTable<ReaderPageViewController>.weakObjects()
-    private var pageTheme: ReaderTheme?
-    private var widgetVisibility: ReaderSettings.WidgetVisibility?
     var makePageController: (@MainActor (ReaderPageModel) -> ReaderPageViewController?)?
     var adjacentPageModel: (@MainActor (ReaderPageModel, Int) -> ReaderPageModel?)?
     var onPageTurnCompleted: (@MainActor (ReaderPageModel) -> Void)?
@@ -60,7 +56,6 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
         direction: ReaderPageTurnDirection,
         animated: Bool
     ) {
-        synchronizeAppearance(of: pageController)
         setCurrentPageModel(pageModel)
         pageViewController.setViewControllers(
             [pageController],
@@ -71,26 +66,10 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
     }
 
     func apply(theme: ReaderTheme) {
-        pageTheme = theme
         view.backgroundColor = theme.backgroundColor
         view.isOpaque = true
         pageViewController.view.backgroundColor = theme.backgroundColor
         pageViewController.view.isOpaque = true
-        pageViewController.children.compactMap { $0 as? ReaderPageViewController }.forEach { preparedPages.add($0) }
-        preparedPages.allObjects.forEach { $0.apply(theme: theme) }
-    }
-
-    func updateWidgetVisibility(_ visibility: ReaderSettings.WidgetVisibility) {
-        guard widgetVisibility != visibility else { return }
-        widgetVisibility = visibility
-        pageViewController.children.compactMap { $0 as? ReaderPageViewController }.forEach { preparedPages.add($0) }
-        preparedPages.allObjects.forEach { $0.updateWidgetVisibility(visibility) }
-    }
-
-    func synchronizeAppearance(of page: ReaderPageViewController) {
-        preparedPages.add(page)
-        if let pageTheme { page.apply(theme: pageTheme) }
-        if let widgetVisibility { page.updateWidgetVisibility(widgetVisibility) }
     }
 
     func selectableTextView(
@@ -112,9 +91,7 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
               let model = adjacentPageModel?(pageModel, delta) else {
             return nil
         }
-        guard let page = makePageController?(model) else { return nil }
-        synchronizeAppearance(of: page)
-        return page
+        return makePageController?(model)
     }
 
     func currentPageController() -> ReaderPageViewController? {
@@ -151,8 +128,6 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
         in pageViewController: UIPageViewController,
         transitionCompleted completed: Bool
     ) {
-        pageViewController.viewControllers?.compactMap { $0 as? ReaderPageViewController }
-            .forEach { synchronizeAppearance(of: $0) }
         guard completed,
               let pageController = contentPageController(in: pageViewController.viewControllers),
               let pageModel = pageController.pageModel else {
@@ -163,8 +138,6 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
     }
 
     func readerWillTransition(to pendingViewControllers: [UIViewController]) {
-        pendingViewControllers.compactMap { $0 as? ReaderPageViewController }
-            .forEach { synchronizeAppearance(of: $0) }
     }
 
     func prioritizeReturnGesture(_ returnGesture: UIGestureRecognizer) {
