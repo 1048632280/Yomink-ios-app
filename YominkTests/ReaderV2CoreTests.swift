@@ -1874,8 +1874,184 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertTrue(labels.allSatisfy { cloud.bounds.contains($0.frame) })
     }
 
+    func testBookmarkPreviewUsesOriginalAnchorAndContinuesAcrossPageBoundary() throws {
+        let prefix = String(repeating: "之前的正文。", count: 20)
+        let original = "广告" + prefix + "目标🙂e\u{301}下一页后文" + String(repeating: "结尾。", count: 100)
+        let rule = TextFilterRule(id: UUID(), bookID: UUID(), source: "广告", replacement: nil, createdAt: Date())
+        let map = ReaderTextFilter.apply(rules: [rule], to: original)
+        let source = NSAttributedString(string: map.displayText)
+        let split = prefix.utf16.count + "目标".utf16.count
+        let pages = [NSRange(location: 0, length: split), NSRange(location: split, length: source.length - split)].map {
+            ReaderDivisionPage(attributedText: source.attributedSubstring(from: $0), displayRange: $0, usedHeight: 500)
+        }
+        let result = ReaderDivisionResult(pages: pages, positionMap: map)
+        let anchor = "广告".utf8.count + prefix.utf8.count
+        let preview = result.bookmarkPreview(pageIndex: 0, originalByteOffset: anchor)
+        XCTAssertTrue(preview.hasPrefix("目标🙂e\u{301}下一页后文"))
+        XCTAssertEqual(preview.count, 80)
+        XCTAssertTrue(result.containsBookmark(offset: anchor, onPage: 0), "同页书签距离页首远超过 12 字节也要匹配")
+        let next = anchor + "目标".utf8.count
+        XCTAssertFalse(result.containsBookmark(offset: next, onPage: 0))
+        XCTAssertTrue(result.containsBookmark(offset: next, onPage: 1))
+        XCTAssertTrue(result.bookmarkPreview(pageIndex: 1, originalByteOffset: next).hasPrefix("🙂e\u{301}下一页后文"))
+    }
+
     @MainActor
-    func testCatalogFilteringKeepsOriginalChapterSelection() throws {
+    func testScrollBookmarkRangeTracksOnlyTopVisibleTextLine() throws {
+        let text = (0..<100).map { "第\($0)行正文用于书签定位。" }.joined(separator: "\n")
+        let map = ReaderTextFilter.identityFilteredText(for: text)
+        let model = readerV2PageModel(pageIndex: 0, pageCount: 1)
+        let attributed = NSAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: 18)])
+        let section = ReaderScrollSection(chapterIndex: 0, title: "章节", timestamp: Date(),
+            items: [attributed], heights: [4000], pageModels: [model], fullProgresses: [0],
+            sourceRanges: [NSRange(location: 0, length: attributed.length)], sourceLengths: [attributed.length],
+            positionMap: map, chapterByteLength: text.utf8.count)
+        let container = ReaderScrollContainer()
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = container
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        container.reload(sections: [section], layout: .phone, theme: .standard)
+        container.view.layoutIfNeeded()
+        container.tableView.setContentOffset(CGPoint(x: 0, y: 220), animated: false)
+        container.tableView.layoutIfNeeded()
+        let offset = try XCTUnwrap(container.topVisiblePageModel()?.originalByteOffset)
+        let range = try XCTUnwrap(container.topVisibleOriginalByteRange())
+        XCTAssertTrue(range.contains(offset))
+        XCTAssertFalse(range.contains(0), "切片开头已经滚走时不能仍高亮页首书签")
+        XCTAssertLessThan(range.count, text.utf8.count / 4, "匹配范围应为可视行而非整个切片")
+    }
+
+    @MainActor
+    func testBookmarksReadFailurePreservesInitialDataAndOffersRetry() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let loadedChapters = try await repository.fetchChapters(bookID: book.id)
+        let chapter = try XCTUnwrap(loadedChapters.first)
+        let bookmark = try await repository.createBookmark(bookID: book.id, chapterID: chapter.id, offset: 0, preview: "正文")
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: repository, bookmarkReadGate: gate, bookmarkReadAttempts: TagLoadAttempts())
+        var updates: [[Bookmark]] = []
+        let controller = ReaderContentsViewController(bookID: book.id, repository: delayed, chapters: [chapter],
+            selectedChapterIndex: 0, initialBookmarks: [bookmark], onBookmarksChanged: { updates.append($0) }, onSelect: { _ in })
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        controller.view.layoutIfNeeded()
+        let table = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UITableView }.first)
+        let segments = try XCTUnwrap(controller.navigationItem.titleView as? UISegmentedControl)
+        segments.selectedSegmentIndex = 1
+        segments.sendActions(for: .valueChanged)
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
+        XCTAssertNil(table.backgroundView)
+        try await waitForReviewGate(gate)
+        await gate.release()
+        try await waitForImportUI { table.tableFooterView is UIButton }
+        XCTAssertTrue(updates.isEmpty, "失败不能向阅读器传播空书签")
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
+        if controller.presentedViewController != nil {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                controller.dismiss(animated: false) { continuation.resume() }
+            }
+        }
+        (table.tableFooterView as? UIButton)?.sendActions(for: .touchUpInside)
+        try await waitForImportUI { updates.last?.map(\.id) == [bookmark.id] }
+        XCTAssertNil(table.tableFooterView)
+    }
+
+    @MainActor
+    func testBookmarkDeleteUsesCapturedIDAndOnlyRestoresFailedItem() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let chapters = try await repository.fetchChapters(bookID: book.id)
+        for offset in [0, 3] {
+            _ = try await repository.createBookmark(bookID: book.id, chapterID: chapters[0].id, offset: offset, preview: "书签")
+        }
+        let initial = try await repository.fetchBookmarks(bookID: book.id)
+        let failed = initial[0]
+        let succeeded = initial[1]
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: repository, failedBookmarkDeletionID: failed.id, bookmarkFailureGate: gate)
+        var latest: [Bookmark]?
+        let controller = ReaderContentsViewController(bookID: book.id, repository: delayed, chapters: chapters,
+            selectedChapterIndex: 0, initialBookmarks: initial, onBookmarksChanged: { latest = $0 }, onSelect: { _ in })
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let table = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UITableView }.first)
+        let segments = try XCTUnwrap(controller.navigationItem.titleView as? UISegmentedControl)
+        segments.selectedSegmentIndex = 1
+        segments.sendActions(for: .valueChanged)
+        try await waitForImportUI { latest != nil }
+        let a = try XCTUnwrap(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: IndexPath(row: 0, section: 0))?.actions.first)
+        let b = try XCTUnwrap(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: IndexPath(row: 1, section: 0))?.actions.first)
+        a.handler(a, UIView()) { XCTAssertTrue($0) }
+        try await waitForReviewGate(gate)
+        b.handler(b, UIView()) { XCTAssertTrue($0) }
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 0)
+        // B 的旧行号已越界，再点同一个动作也只能安全拒绝。
+        b.handler(b, UIView()) { XCTAssertFalse($0) }
+        var persisted = try await repository.fetchBookmarks(bookID: book.id)
+        for _ in 0..<200 {
+            if !persisted.contains(where: { $0.id == succeeded.id }) { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+            persisted = try await repository.fetchBookmarks(bookID: book.id)
+        }
+        XCTAssertFalse(persisted.contains { $0.id == succeeded.id })
+        await gate.release()
+        try await waitForImportUI { latest?.map(\.id) == [failed.id] }
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
+    }
+
+    @MainActor
+    func testCatalogJumpReadFailurePresentsErrorOnVisibleContentsPage() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let text = (1...10).map { "第\($0)章 新章节\n" + String(repeating: "章节正文。", count: 150) }.joined(separator: "\n")
+        try text.write(to: fixture.fileStore.contentURL(for: fixture.book.id), atomically: true, encoding: .utf8)
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let chapters = try await repository.fetchChapters(bookID: book.id)
+        XCTAssertGreaterThan(chapters.count, 5)
+        let reader = ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: repository,
+            onClose: {}, onStatusBarHiddenChange: { _ in })
+        let navigation = UINavigationController(rootViewController: reader)
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = navigation
+        let idleTimer = UIApplication.shared.isIdleTimerDisabled
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; UIApplication.shared.isIdleTimerDisabled = idleTimer }
+        try await waitForImportUI { reader.viewIfLoaded?.window != nil }
+        reader.view.layoutIfNeeded()
+        let menu = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? ReaderV2MenuView }.first)
+        try await waitForImportUI { menu.catalogButton.isEnabled }
+        // 章节加载是异步的，以阅读历史写入确认正文已打开。
+        let deadline = Date().addingTimeInterval(10)
+        while try await repository.fetchReadingHistory(limit: 1).isEmpty, Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        menu.catalogButton.sendActions(for: .touchUpInside)
+        try await waitForImportUI { navigation.topViewController is ReaderContentsViewController && navigation.transitionCoordinator == nil }
+        let contents = try XCTUnwrap(navigation.topViewController as? ReaderContentsViewController)
+        let table = try XCTUnwrap(contents.view.subviews.compactMap { $0 as? UITableView }.first)
+        try FileManager.default.removeItem(at: fixture.fileStore.contentURL(for: book.id))
+        contents.tableView(table, didSelectRowAt: IndexPath(row: chapters.count - 1, section: 0))
+        try await waitForImportUI { contents.presentedViewController is UIAlertController }
+        XCTAssertTrue(navigation.topViewController === contents)
+        XCTAssertNil(reader.presentedViewController)
+        XCTAssertEqual(contents.presentedViewController?.title, NSLocalizedString("reader.error.title", comment: ""))
+    }
+
+    @MainActor
+    func testCatalogFilteringKeepsOriginalChapterSelection() async throws {
         let fixture = makeBookFixture()
         let controller = ReaderContentsViewController(
             bookID: fixture.book.id,
@@ -1887,6 +2063,7 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertNil(table.tableHeaderView)
         let search = try XCTUnwrap(controller.view.subviews.flatMap(\.subviews).compactMap { $0 as? UISearchBar }.first)
         controller.searchBar(search, textDidChange: fixture.chapters[1].title)
+        try await waitForImportUI { controller.tableView(table, numberOfRowsInSection: 0) == 1 }
         XCTAssertEqual(controller.tableView(table, numberOfRowsInSection: 0), 1)
         let cell = controller.tableView(table, cellForRowAt: IndexPath(row: 0, section: 0))
         XCTAssertEqual(cell.textLabel?.text, "2.\(fixture.chapters[1].title)")
@@ -1942,6 +2119,37 @@ final class ReaderV2CoreTests: XCTestCase {
             XCTAssertEqual(search.convert(search.bounds, to: controller.view), originalFrame)
             XCTAssertEqual(table.frame.minY, container.frame.maxY, accuracy: 1)
         }
+    }
+
+    @MainActor
+    func testCatalogLastChapterStartsWithJumpTopAndCancelReturnsToCurrentChapter() async throws {
+        let book = makeBookFixture().book
+        let chapters = (0..<100).map { index in
+            Chapter(id: UUID(), bookID: book.id, title: "第\(index)章",
+                    startOffset: index * 10, endOffset: (index + 1) * 10, sortOrder: index, source: .regex)
+        }
+        let controller = ReaderContentsViewController(bookID: book.id, repository: PreviewLibraryRepository(), chapters: chapters,
+            selectedChapterIndex: 99, onBookmarksChanged: { _ in }, onSelect: { _ in })
+        controller.loadViewIfNeeded()
+        controller.view.frame = .zero
+        controller.viewDidLayoutSubviews()
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        controller.view.layoutIfNeeded()
+        let table = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UITableView }.first)
+        table.layoutIfNeeded()
+        XCTAssertTrue(table.indexPathsForVisibleRows?.contains(IndexPath(row: 99, section: 0)) == true)
+        XCTAssertEqual(controller.navigationItem.rightBarButtonItem?.title, NSLocalizedString("reader.catalog.jumpTop", comment: ""))
+        let search = try XCTUnwrap(controller.view.subviews.flatMap(\.subviews).compactMap { $0 as? UISearchBar }.first)
+        XCTAssertEqual(search.searchTextField.backgroundColor, .systemBackground)
+        controller.searchBar(search, textDidChange: "第0章")
+        try await waitForImportUI { table.numberOfRows(inSection: 0) == 1 }
+        controller.searchBarCancelButtonClicked(search)
+        table.layoutIfNeeded()
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 100)
+        XCTAssertTrue(table.indexPathsForVisibleRows?.contains(IndexPath(row: 99, section: 0)) == true)
     }
 
     @MainActor
@@ -6287,6 +6495,10 @@ private actor ModuleReviewGate {
 
 private struct ModuleReviewRepository: LibraryRepository {
     let base: any LibraryRepository
+    var bookmarkReadGate: ModuleReviewGate? = nil
+    var bookmarkReadAttempts: TagLoadAttempts? = nil
+    var failedBookmarkDeletionID: UUID? = nil
+    var bookmarkFailureGate: ModuleReviewGate? = nil
     var bookDetailsSaveGate: ModuleReviewGate? = nil
     var tagsGate: ModuleReviewGate? = nil
     var tagLoadAttempts: TagLoadAttempts? = nil
@@ -6396,6 +6608,8 @@ private struct ModuleReviewRepository: LibraryRepository {
     }
 
     func fetchBookmarks(bookID: UUID) async throws -> [Bookmark] {
+        if let bookmarkReadGate { await bookmarkReadGate.wait() }
+        if let bookmarkReadAttempts { try await bookmarkReadAttempts.read() }
         return try await base.fetchBookmarks(bookID: bookID)
     }
 
@@ -6404,6 +6618,10 @@ private struct ModuleReviewRepository: LibraryRepository {
     }
 
     func deleteBookmark(id: UUID) async throws {
+        if id == failedBookmarkDeletionID {
+            if let bookmarkFailureGate { await bookmarkFailureGate.wait() }
+            throw NSError(domain: "书签删除测试", code: 1)
+        }
         try await base.deleteBookmark(id: id)
     }
 

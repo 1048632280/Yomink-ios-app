@@ -106,6 +106,11 @@ class TextReadViewBase: UIView {
         return min(max(insertionIndex, selectableRange.location), rangeEnd - 1)
     }
 
+    func textLineRange(containingUTF16Index index: Int) -> NSRange? {
+        ensureFrameForCurrentLayout()
+        return textLineInfos().first { NSLocationInRange(index, $0.stringRange) }?.stringRange
+    }
+
     func insertionIndex(at point: CGPoint) -> Int? {
         guard let selectableRange = selectableTextRange,
               activeContentRect.insetBy(dx: -8, dy: -8).contains(point) else {

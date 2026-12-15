@@ -332,6 +332,25 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         return anchoredPageModel(at: target, localY: localY) ?? visiblePageModel()
     }
 
+    func topVisibleOriginalByteRange() -> Range<Int>? {
+        guard let indexPath = topVisibleIndexPath(),
+              sections.indices.contains(indexPath.section),
+              let cell = tableView.cellForRow(at: indexPath) as? ReaderScrollPageCell else { return nil }
+        let section = sections[indexPath.section]
+        guard section.sourceRanges.indices.contains(indexPath.row),
+              let map = section.positionMap,
+              let model = topVisiblePageModel(), model.chapterIndex == section.chapterIndex,
+              let offset = model.originalByteOffset else { return nil }
+        let displayIndex = map.displayUTF16Index(containingOriginalByteOffset: offset)
+        cell.layoutIfNeeded()
+        guard let range = cell.textView.textLineRange(containingUTF16Index: displayIndex - section.sourceRanges[indexPath.row].location) else { return nil }
+        let start = section.sourceRanges[indexPath.row].location + range.location
+        let end = start + range.length
+        let lower = map.originalByteOffset(atDisplayUTF16Index: start)
+        let upper = map.originalByteOffset(atDisplayUTF16Index: end)
+        return lower..<max(upper, lower + 1)
+    }
+
     private func topVisibleIndexPath() -> IndexPath? {
         let topY = tableView.contentOffset.y + tableView.adjustedContentInset.top + 1
         return tableView.indexPathForRow(at: CGPoint(x: tableView.bounds.midX, y: topY))

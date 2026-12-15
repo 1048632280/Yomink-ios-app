@@ -1516,8 +1516,10 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     }
 
     private func showError(_ error: Error, titleKey: String = "reader.error.title") {
-        guard presentedViewController == nil else {
-            readerV2Logger.error("ReaderV2 error while another controller is presented: \(error.localizedDescription, privacy: .public)")
+        var presenter = navigationController?.topViewController ?? self
+        while let presented = presenter.presentedViewController { presenter = presented }
+        guard !(presenter is UIAlertController), presenter.viewIfLoaded?.window != nil else {
+            readerV2Logger.error("ReaderV2 error without an available presenter: \(error.localizedDescription, privacy: .public)")
             return
         }
         let alert = UIAlertController(
@@ -1526,7 +1528,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: NSLocalizedString("common.ok", comment: ""), style: .default))
-        present(alert, animated: true)
+        presenter.present(alert, animated: true)
     }
 
     private func updateSystemAppearance() {
@@ -1635,10 +1637,10 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     }
 
     private func currentReadingProgress() -> ReadingProgress? {
-        guard let currentPageModel else {
+        guard let model = (activeContainer as? ReaderScrollContainer)?.topVisiblePageModel() ?? currentPageModel else {
             return nil
         }
-        return progressBridge?.readingProgress(from: currentPageModel)
+        return progressBridge?.readingProgress(from: model)
     }
 
     private func globalProgress(
@@ -1706,26 +1708,29 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             return
         }
 
-        currentBookmark = bookmarks.first { bookmark in
-            bookmark.chapterID == progress.chapterID
-                && abs(bookmark.offset - Int(progress.chapterOffset)) < 12
-        }
+        let model = (activeContainer as? ReaderScrollContainer)?.topVisiblePageModel() ?? currentPageModel
+        let lineRange = (activeContainer as? ReaderScrollContainer)?.topVisibleOriginalByteRange()
+        currentBookmark = bookmarks.filter { bookmark in
+            guard bookmark.chapterID == progress.chapterID else { return false }
+            if activeTurnPageType == .verticalContinuous {
+                return lineRange?.contains(bookmark.offset) ?? (bookmark.offset == Int(progress.chapterOffset))
+            }
+            guard let model, let result = paginationCache[model.chapterIndex] else { return false }
+            return result.containsBookmark(offset: bookmark.offset, onPage: model.pageIndex)
+        }.min { abs($0.offset - Int(progress.chapterOffset)) < abs($1.offset - Int(progress.chapterOffset)) }
         menuView.updateBookmark(isBookmarked: currentBookmark != nil)
     }
 
     private func bookmarkPreview() -> String {
-        guard let currentPageModel,
-              let result = paginationCache[currentPageModel.chapterIndex],
-              result.pages.indices.contains(currentPageModel.pageIndex) else {
+        guard let model = (activeContainer as? ReaderScrollContainer)?.topVisiblePageModel() ?? currentPageModel,
+              let result = paginationCache[model.chapterIndex],
+              result.pages.indices.contains(model.pageIndex) else {
             return NSLocalizedString("reader.bookmark.preview.empty", comment: "")
         }
-        let preview = result.pages[currentPageModel.pageIndex]
-            .attributedText
-            .string
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let preview = result.bookmarkPreview(pageIndex: model.pageIndex, originalByteOffset: model.originalByteOffset)
         return preview.isEmpty
             ? NSLocalizedString("reader.bookmark.preview.empty", comment: "")
-            : String(preview.prefix(80))
+            : preview
     }
 
     private func showContents() {
@@ -1737,6 +1742,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             repository: repository,
             chapters: chapters,
             selectedChapterIndex: selectedChapterIndex(),
+            initialBookmarks: bookmarks,
             onBookmarksChanged: { [weak self] bookmarks in
                 self?.bookmarks = bookmarks
                 self?.updateBookmarkState()
@@ -1778,6 +1784,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             repository: repository,
             chapters: chapters,
             selectedChapterIndex: selectedChapterIndex(),
+            initialBookmarks: bookmarks,
             onBookUpdated: { [weak self] updatedBook in
                 guard let self else {
                     return
@@ -1982,6 +1989,8 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     }
 
     private func toggleBookmark() {
+        updateCurrentPageModelFromTopVisibleScrollAnchor()
+        updateBookmarkState()
         guard let progress = currentReadingProgress(),
               let currentPageModel,
               chapters.indices.contains(currentPageModel.chapterIndex) else {

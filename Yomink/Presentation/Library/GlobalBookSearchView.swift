@@ -57,7 +57,7 @@ struct GlobalBookSearchView: View {
             }
             .padding(.horizontal, 10)
             .frame(height: SearchBarStyle.height)
-            .background(Color(.systemGray5))
+            .background(Color(.systemBackground))
             .clipShape(RoundedRectangle(cornerRadius: SearchBarStyle.cornerRadius, style: .continuous))
 
             if shouldShowHistory {

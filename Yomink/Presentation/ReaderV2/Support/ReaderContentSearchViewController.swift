@@ -126,7 +126,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         searchBar.backgroundColor = .systemBackground
         searchBar.barTintColor = .systemBackground
         searchBar.backgroundImage = UIImage()
-        searchBar.searchTextField.backgroundColor = .secondarySystemBackground
+        searchBar.searchTextField.backgroundColor = .systemBackground
         searchBar.translatesAutoresizingMaskIntoConstraints = false
 
         tableView.backgroundColor = .systemBackground

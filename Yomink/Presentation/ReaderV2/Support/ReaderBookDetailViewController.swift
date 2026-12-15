@@ -9,6 +9,7 @@ final class ReaderBookDetailViewController: UIViewController {
     private let selectedChapterIndex: Int
     private let onBookUpdated: (Book) -> Void
     private let onBookmarksChanged: ([Bookmark]) -> Void
+    private var bookmarks: [Bookmark]?
     private let onSelectCatalogTarget: (ReaderContentTarget) -> Void
     private let scrollView = UIScrollView()
     private let stackView = UIStackView()
@@ -22,6 +23,7 @@ final class ReaderBookDetailViewController: UIViewController {
         repository: any LibraryRepository,
         chapters: [Chapter],
         selectedChapterIndex: Int,
+        initialBookmarks: [Bookmark]? = nil,
         onBookUpdated: @escaping (Book) -> Void,
         onBookmarksChanged: @escaping ([Bookmark]) -> Void,
         onSelectCatalogTarget: @escaping (ReaderContentTarget) -> Void
@@ -30,6 +32,7 @@ final class ReaderBookDetailViewController: UIViewController {
         self.repository = repository
         self.chapters = chapters
         self.selectedChapterIndex = selectedChapterIndex
+        self.bookmarks = initialBookmarks
         self.onBookUpdated = onBookUpdated
         self.onBookmarksChanged = onBookmarksChanged
         self.onSelectCatalogTarget = onSelectCatalogTarget
@@ -342,7 +345,11 @@ final class ReaderBookDetailViewController: UIViewController {
             repository: repository,
             chapters: chapters,
             selectedChapterIndex: selectedChapterIndex,
-            onBookmarksChanged: onBookmarksChanged,
+            initialBookmarks: bookmarks,
+            onBookmarksChanged: { [weak self] next in
+                self?.bookmarks = next
+                self?.onBookmarksChanged(next)
+            },
             onSelect: onSelectCatalogTarget
         )
         navigationController?.pushViewController(contentsViewController, animated: true)

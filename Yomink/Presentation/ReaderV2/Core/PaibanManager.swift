@@ -49,6 +49,32 @@ struct ReaderDivisionResult: @unchecked Sendable {
         self.positionMap = positionMap
     }
 
+    func containsBookmark(offset: Int, onPage pageIndex: Int) -> Bool {
+        guard pages.indices.contains(pageIndex), let positionMap else { return false }
+        let location = positionMap.displayUTF16Index(containingOriginalByteOffset: offset)
+        return NSLocationInRange(location, pages[pageIndex].displayRange)
+    }
+
+    func bookmarkPreview(pageIndex: Int, originalByteOffset: Int?) -> String {
+        guard pages.indices.contains(pageIndex) else { return "" }
+        let text: String
+        let location: Int
+        if let originalByteOffset, let positionMap {
+            // 使用章节展示文本，摘要可自然延续到下一分页切片。
+            text = positionMap.displayText
+            location = positionMap.displayUTF16Index(containingOriginalByteOffset: originalByteOffset)
+        } else {
+            text = pages[pageIndex].attributedText.string
+            location = 0
+        }
+        let nsText = text as NSString
+        guard nsText.length > 0 else { return "" }
+        let safeLocation = min(max(location, 0), nsText.length)
+        let boundary = safeLocation < nsText.length
+            ? nsText.rangeOfComposedCharacterSequence(at: safeLocation).location : safeLocation
+        return String(nsText.substring(from: boundary).trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+    }
+
     func pageIndex(for record: ReaderRecord) -> Int {
         if let offset = record.originalByteOffset {
             return pageIndex(containingOriginalByteOffset: offset)
