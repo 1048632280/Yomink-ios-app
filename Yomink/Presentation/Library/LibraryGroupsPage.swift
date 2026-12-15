@@ -83,7 +83,8 @@ final class LibraryGroupsModel: ObservableObject {
     }
 
     func move(from offsets: IndexSet, to destination: Int) {
-        guard hasLoadedData, !isLoading, !isSaving, !offsets.isEmpty,
+        // 已有快照时允许在上次排序的刷新期间继续拖动；写队列会阻止旧刷新覆盖新顺序。
+        guard hasLoadedData, !isSaving, !offsets.isEmpty,
               offsets.allSatisfy({ groups.indices.contains($0) }), (0...groups.count).contains(destination) else { return }
         groups.move(fromOffsets: offsets, toOffset: destination)
         let ids = groups.map(\.id)
@@ -117,7 +118,7 @@ final class LibraryGroupsModel: ObservableObject {
 
 struct LibraryGroupsPage: View {
     @StateObject private var model: LibraryGroupsModel
-    @State private var editMode: EditMode = .inactive
+    @State private var isSorting = false
     @State private var groupNameEditor: GroupNameEditor?
     @State private var groupPendingDeletion: BookGroup?
     @State private var nameDraft = ""
@@ -137,64 +138,14 @@ struct LibraryGroupsPage: View {
         _model = StateObject(wrappedValue: LibraryGroupsModel(repository: repository, onGroupsChanged: onGroupsChanged))
     }
 
-    private var isSorting: Bool { editMode == .active }
-    private var sortingButtonTitle: LocalizedStringKey { isSorting ? "common.done" : "groups.reorder" }
-
     var body: some View {
         ZStack {
             LibraryPageStyle.background.ignoresSafeArea()
-            LibraryGroupedList {
-                if model.hasLoadedData {
-                    Section {
-                        groupRow(name: NSLocalizedString("sidebar.ungrouped", comment: ""), count: model.ungroupedCount)
-                            .deleteDisabled(true)
-                            .moveDisabled(true)
-                            .libraryGroupedRow()
-                    }
-                    Section {
-                        if model.groups.isEmpty {
-                            Text("groups.empty.message").foregroundColor(.secondary).libraryGroupedRow()
-                        } else {
-                            ForEach(model.groups) { group in
-                                managedGroupRow(group)
-                                    .moveDisabled(!isSorting || model.isSaving || model.isLoading)
-                                    .libraryGroupedRow()
-                            }
-                            .onMove { offsets, destination in
-                                guard isSorting else { return }
-                                model.move(from: offsets, to: destination)
-                            }
-                        }
-                    } header: {
-                        HStack {
-                            Text("groups.section.custom")
-                            Spacer()
-                            if model.groups.count > 1 {
-                                Button(sortingButtonTitle) {
-                                    withAnimation { editMode = isSorting ? .inactive : .active }
-                                }
-                                .buttonStyle(.borderless)
-                                .font(.subheadline)
-                                .disabled(model.isSaving || model.isLoading)
-                            }
-                        }.textCase(nil)
-                    }
-                }
-                if !model.hasLoadedData || model.loadError != nil {
-                    Section {
-                        if let message = model.loadError {
-                            VStack(alignment: .leading, spacing: 12) {
-                                Text(message).foregroundColor(.secondary)
-                                if model.isLoading { ProgressView() }
-                                else { Button("common.retry") { Task { await model.load() } } }
-                            }.libraryGroupedRow()
-                        } else {
-                            ProgressView().frame(maxWidth: .infinity, minHeight: 120).libraryGroupedRow()
-                        }
-                    }
-                }
-            }
-            .environment(\.editMode, $editMode)
+            LibraryGroupsTable(model: model, isSorting: isSorting,
+                onRename: { group in
+                    nameDraft = group.name
+                    groupNameEditor = .rename(group)
+                }, onDelete: { groupPendingDeletion = $0 })
             if let editor = groupNameEditor {
                 LibraryTextPrompt(titleKey: editor.title, messageKey: "groups.name.message", text: $nameDraft,
                     placeholder: NSLocalizedString("groups.name.placeholder", comment: ""),
@@ -205,20 +156,30 @@ struct LibraryGroupsPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("groups.page.title")
         .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button {
-                    guard !isSorting, !model.isSaving else { return }
-                    nameDraft = ""
-                    groupNameEditor = .new
-                } label: {
-                    Label("groups.new", systemImage: "plus")
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                if isSorting {
+                    Button("common.done") { isSorting = false }
+                } else {
+                    if model.groups.count > 1 {
+                        Button { isSorting = true } label: {
+                            Label("groups.reorder", systemImage: "arrow.up.arrow.down")
+                        }
+                        .labelStyle(.iconOnly)
+                        .disabled(model.isSaving || model.isLoading)
+                    }
+                    Button {
+                        nameDraft = ""
+                        groupNameEditor = .new
+                    } label: {
+                        Label("groups.new", systemImage: "plus")
+                    }
+                    .labelStyle(.iconOnly)
+                    .disabled(model.isSaving || model.isLoading || !model.hasLoadedData)
                 }
-                .labelStyle(.iconOnly)
-                .disabled(isSorting || model.isSaving || model.isLoading || !model.hasLoadedData)
             }
         }
         .task { await model.load() }
-        .onChange(of: model.groups.count) { if $0 < 2 { editMode = .inactive } }
+        .onChange(of: model.groups.count) { if $0 < 2 { isSorting = false } }
         .alert(item: Binding<GroupAlert?>(get: {
             if let message = model.errorMessage { return .error(message) }
             return groupPendingDeletion.map(GroupAlert.delete)
@@ -233,35 +194,6 @@ struct LibraryGroupsPage: View {
         }
     }
 
-    private func groupRow(name: String, count: Int) -> some View {
-        HStack {
-            Text(verbatim: name).foregroundColor(.primary).lineLimit(1)
-            Spacer()
-            Text(String(format: NSLocalizedString("groups.count.format", comment: ""), count))
-                .foregroundColor(.secondary).monospacedDigit().lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-        }.contentShape(Rectangle())
-    }
-
-    private func managedGroupRow(_ group: BookGroup) -> some View {
-        // 行与修饰符保持同一结构，切换排序只改变系统编辑态和可用的左滑动作。
-        groupRow(name: group.name, count: model.groupCounts[group.id, default: 0])
-            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                if !isSorting {
-                    Button { groupPendingDeletion = group } label: {
-                        Label("library.delete", systemImage: "trash")
-                    }.tint(.red).disabled(model.isSaving || model.isLoading)
-                    Button {
-                        guard !isSorting, !model.isSaving, !model.isLoading else { return }
-                        nameDraft = group.name
-                        groupNameEditor = .rename(group)
-                    } label: {
-                        Label("groups.rename", systemImage: "pencil")
-                    }.tint(.orange).disabled(model.isSaving || model.isLoading)
-                }
-            }
-    }
-
     private func saveGroup() {
         guard let editor = groupNameEditor else { return }
         let id: UUID?
@@ -270,6 +202,205 @@ struct LibraryGroupsPage: View {
     }
 
     private func cancelNameEditor() { groupNameEditor = nil; nameDraft = "" }
+}
+
+/// 仅分组列表使用 UIKit 公开的编辑缩进控制，不修改全局 List 或私有视图层级。
+private struct LibraryGroupsTable: UIViewControllerRepresentable {
+    let model: LibraryGroupsModel
+    let isSorting: Bool
+    let onRename: (BookGroup) -> Void
+    let onDelete: (BookGroup) -> Void
+
+    func makeUIViewController(context: Context) -> LibraryGroupsTableController {
+        LibraryGroupsTableController(model: model)
+    }
+
+    func updateUIViewController(_ controller: LibraryGroupsTableController, context: Context) {
+        controller.render(isSorting: isSorting, onRename: onRename, onDelete: onDelete)
+    }
+}
+
+@MainActor
+final class LibraryGroupsTableController: UITableViewController {
+    private let model: LibraryGroupsModel
+    private var groups: [BookGroup] = []
+    private var counts: [UUID: Int] = [:]
+    private var ungroupedCount = 0
+    private var hasLoadedData = false
+    private var loadError: String?
+    private var showsLoading = true
+    private var isSorting = false
+    private var onRename: (BookGroup) -> Void = { _ in }
+    private var onDelete: (BookGroup) -> Void = { _ in }
+
+    init(model: LibraryGroupsModel) {
+        self.model = model
+        super.init(style: .insetGrouped)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        tableView.backgroundColor = .systemGray6
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 50
+        tableView.allowsSelectionDuringEditing = false
+    }
+
+    func render(isSorting: Bool, onRename: @escaping (BookGroup) -> Void, onDelete: @escaping (BookGroup) -> Void) {
+        self.onRename = onRename
+        self.onDelete = onDelete
+        self.isSorting = isSorting
+        loadViewIfNeeded()
+        let statusLoading = (!model.hasLoadedData || model.loadError != nil) && model.isLoading
+        // 排序落盘后的 sortOrder 数值变化不改变行内容，也不需要 reloadData。
+        let changed = groups.map(\.id) != model.groups.map(\.id)
+            || groups.map(\.name) != model.groups.map(\.name)
+            || counts != model.groupCounts || ungroupedCount != model.ungroupedCount
+            || hasLoadedData != model.hasLoadedData || loadError != model.loadError
+            || showsLoading != statusLoading
+        groups = model.groups
+        counts = model.groupCounts
+        ungroupedCount = model.ungroupedCount
+        hasLoadedData = model.hasLoadedData
+        loadError = model.loadError
+        showsLoading = statusLoading
+        if changed { tableView.reloadData() }
+        if tableView.isEditing != isSorting {
+            tableView.setEditing(isSorting, animated: tableView.window != nil)
+        }
+    }
+
+    override func numberOfSections(in tableView: UITableView) -> Int {
+        (hasLoadedData ? 2 : 0) + ((!hasLoadedData || loadError != nil) ? 1 : 0)
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        if hasLoadedData, section == 0 { return 1 }
+        if hasLoadedData, section == 1 { return max(1, groups.count) }
+        return loadError != nil && !showsLoading ? 2 : 1
+    }
+
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        hasLoadedData && section == 1 ? NSLocalizedString("groups.section.custom", comment: "") : nil
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "group") ?? UITableViewCell(style: .value1, reuseIdentifier: "group")
+        cell.selectionStyle = .none
+        cell.shouldIndentWhileEditing = false
+        cell.showsReorderControl = hasLoadedData && indexPath.section == 1 && groups.indices.contains(indexPath.row)
+        cell.indentationWidth = 0
+        cell.backgroundColor = .secondarySystemGroupedBackground
+        cell.accessoryView = nil
+        cell.textLabel?.font = .preferredFont(forTextStyle: .body)
+        cell.textLabel?.adjustsFontForContentSizeCategory = true
+        cell.textLabel?.textColor = .label
+        cell.textLabel?.numberOfLines = 1
+        cell.textLabel?.lineBreakMode = .byTruncatingTail
+        cell.detailTextLabel?.font = UIFont.monospacedDigitSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .body).pointSize, weight: .regular)
+        cell.detailTextLabel?.adjustsFontForContentSizeCategory = true
+        cell.detailTextLabel?.textColor = .secondaryLabel
+        cell.detailTextLabel?.numberOfLines = 1
+        cell.detailTextLabel?.setContentCompressionResistancePriority(.required, for: .horizontal)
+        cell.detailTextLabel?.text = nil
+        if hasLoadedData, indexPath.section == 0 {
+            cell.textLabel?.text = NSLocalizedString("sidebar.ungrouped", comment: "")
+            cell.detailTextLabel?.text = countText(ungroupedCount)
+        } else if hasLoadedData, indexPath.section == 1 {
+            if groups.isEmpty {
+                cell.textLabel?.text = NSLocalizedString("groups.empty.message", comment: "")
+                cell.textLabel?.textColor = .secondaryLabel
+            } else {
+                let group = groups[indexPath.row]
+                cell.textLabel?.text = group.name
+                cell.detailTextLabel?.text = countText(counts[group.id, default: 0])
+            }
+        } else if indexPath.row == 1 {
+            cell.textLabel?.text = NSLocalizedString("common.retry", comment: "")
+            cell.textLabel?.textColor = view.tintColor
+            cell.selectionStyle = .default
+        } else {
+            cell.textLabel?.text = loadError
+            cell.textLabel?.numberOfLines = 0
+            cell.textLabel?.textColor = .secondaryLabel
+            if loadError == nil || showsLoading {
+                let spinner = UIActivityIndicatorView(style: .medium)
+                spinner.startAnimating()
+                cell.accessoryView = spinner
+            }
+        }
+        return cell
+    }
+
+    private func countText(_ count: Int) -> String {
+        String(format: NSLocalizedString("groups.count.format", comment: ""), count)
+    }
+
+    override func tableView(_ tableView: UITableView, canEditRowAt indexPath: IndexPath) -> Bool {
+        hasLoadedData && indexPath.section == 1 && groups.indices.contains(indexPath.row)
+    }
+
+    override func tableView(_ tableView: UITableView, editingStyleForRowAt indexPath: IndexPath) -> UITableViewCell.EditingStyle { .none }
+
+    override func tableView(_ tableView: UITableView, shouldIndentWhileEditingRowAt indexPath: IndexPath) -> Bool { false }
+
+    override func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool {
+        isSorting && groups.count > 1 && !model.isSaving
+            && self.tableView(tableView, canEditRowAt: indexPath)
+    }
+
+    override func tableView(_ tableView: UITableView, targetIndexPathForMoveFromRowAt sourceIndexPath: IndexPath,
+                            toProposedIndexPath proposedDestinationIndexPath: IndexPath) -> IndexPath {
+        guard proposedDestinationIndexPath.section == 1 else {
+            return IndexPath(row: proposedDestinationIndexPath.section < 1 ? 0 : groups.count - 1, section: 1)
+        }
+        return proposedDestinationIndexPath
+    }
+
+    override func tableView(_ tableView: UITableView, moveRowAt sourceIndexPath: IndexPath, to destinationIndexPath: IndexPath) {
+        guard isSorting, sourceIndexPath.section == 1, destinationIndexPath.section == 1,
+              groups.indices.contains(sourceIndexPath.row), groups.indices.contains(destinationIndexPath.row),
+              !model.isSaving else { return }
+        let destination = destinationIndexPath.row > sourceIndexPath.row ? destinationIndexPath.row + 1 : destinationIndexPath.row
+        // UIKit 已完成可见行移动；先同步桥接快照，后续 SwiftUI 更新不会再刷新整张表。
+        groups.move(fromOffsets: IndexSet(integer: sourceIndexPath.row), toOffset: destination)
+        model.move(from: IndexSet(integer: sourceIndexPath.row), to: destination)
+    }
+
+    override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard !tableView.isEditing, !model.isSaving, !model.isLoading,
+              hasLoadedData, indexPath.section == 1, groups.indices.contains(indexPath.row) else { return nil }
+        let group = groups[indexPath.row]
+        let delete = UIContextualAction(style: .normal, title: NSLocalizedString("library.delete", comment: "")) { [weak self] _, _, completion in
+            guard let self, !isSorting, !model.isSaving, !model.isLoading,
+                  model.groups.contains(where: { $0.id == group.id }) else { completion(false); return }
+            onDelete(group)
+            completion(true)
+        }
+        delete.image = UIImage(systemName: "trash")
+        delete.backgroundColor = .systemRed
+        let rename = UIContextualAction(style: .normal, title: NSLocalizedString("groups.rename", comment: "")) { [weak self] _, _, completion in
+            guard let self, !isSorting, !model.isSaving, !model.isLoading,
+                  let current = model.groups.first(where: { $0.id == group.id }) else { completion(false); return }
+            onRename(current)
+            completion(true)
+        }
+        rename.image = UIImage(systemName: "pencil")
+        rename.backgroundColor = .systemOrange
+        let actions = UISwipeActionsConfiguration(actions: [delete, rename])
+        actions.performsFirstActionWithFullSwipe = false
+        return actions
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        let statusSection = hasLoadedData ? 2 : 0
+        guard indexPath.section == statusSection, indexPath.row == 1, !showsLoading, loadError != nil else { return }
+        Task { await model.load() }
+    }
 }
 
 private enum GroupNameEditor {

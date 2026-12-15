@@ -41,10 +41,10 @@ final class GlobalBookSearchModel: ObservableObject {
         submit()
     }
 
-    func recordResultOpening() {
-        // 只记产生当前结果的关键词，不能把新输入与旧结果混在一起。
-        guard hasCurrentResults, let settledKeyword else { return }
-        saveHistory(settledKeyword)
+    func recordResultOpening(_ book: Book) {
+        // 点选结果记录实际书名；查询尚未完成或旧结果已失效时不记历史。
+        guard hasCurrentResults, let selected = results.first(where: { $0.id == book.id }) else { return }
+        saveHistory(selected.title)
     }
 
     private func search(debounce: Bool) {
@@ -248,7 +248,7 @@ struct GlobalBookSearchView: View {
                 Button {
                     guard model.hasCurrentResults else { return }
                     focusTask?.cancel()
-                    model.recordResultOpening()
+                    model.recordResultOpening(book)
                     onOpenBook(book)
                 } label: {
                     BookRowView(book: book, isSelecting: false, isSelected: false)

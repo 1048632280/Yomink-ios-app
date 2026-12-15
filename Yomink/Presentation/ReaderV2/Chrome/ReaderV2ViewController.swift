@@ -37,8 +37,12 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     private let loadingIndicator = UIActivityIndicatorView(style: .large)
     private lazy var systemAppearanceController = ReaderSystemAppearanceController(
         hostViewController: self,
-        onStatusBarHiddenChange: onStatusBarHiddenChange
+        onStatusBarHiddenChange: { [weak self] hidden in
+            guard let self else { return }
+            onStatusBarHiddenChange(hidden || isTouchAreasVisible)
+        }
     )
+    private var isTouchAreasVisible = false
     private var textSelectionController: ReaderTextSelectionController?
 
     private var activeContainer: ReaderContainerProtocol?
@@ -120,7 +124,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     }
 
     override var prefersStatusBarHidden: Bool {
-        systemAppearanceController.prefersStatusBarHidden
+        isTouchAreasVisible || systemAppearanceController.prefersStatusBarHidden
     }
 
     override var canBecomeFirstResponder: Bool {
@@ -1829,9 +1833,17 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     }
 
     private func showPageTouchAreas() {
-        let viewController = ReaderPageTouchAreasViewController(settings: readerSettings) { [weak self] settings in
-            self?.applyReaderSettings(settings)
-        }
+        let viewController = ReaderPageTouchAreasViewController(settings: readerSettings,
+            onStatusBarHiddenChange: { [weak self] hidden in
+                guard let self else { return }
+                // 阅读页离场的外观更新不能覆盖全屏九宫格的隐藏请求。
+                isTouchAreasVisible = hidden
+                onStatusBarHiddenChange(hidden || systemAppearanceController.prefersStatusBarHidden)
+                setNeedsStatusBarAppearanceUpdate()
+                navigationController?.setNeedsStatusBarAppearanceUpdate()
+            }, onSave: { [weak self] settings in
+                self?.applyReaderSettings(settings)
+            })
         pushReaderPage(viewController)
     }
 

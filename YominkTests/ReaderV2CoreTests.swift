@@ -583,26 +583,29 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testOpeningLiveSearchResultSavesResultKeywordAfterLeavingAndClearIsOrdered() async throws {
+    func testOpeningLiveSearchResultSavesSelectedTitleAfterLeavingAndClearIsOrdered() async throws {
         let fixture = try makeFileBackedBookFixture()
         let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: base)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id),
+                metadata: ImportBookMetadata(title: "斗罗大陆", author: nil, intro: nil))
         let gate = ModuleReviewGate()
         addTeardownBlock { await gate.release() }
         let repository = ModuleReviewRepository(base: base, searchHistoryGate: gate)
         let model = GlobalBookSearchModel(repository: repository, sortOrder: .lastReadAt)
-        model.changeKeyword(book.title)
+        let query = "dldl"
+        model.changeKeyword(query)
         try await waitForImportUI { model.hasCurrentResults }
-        model.recordResultOpening()
+        model.recordResultOpening(book)
         try await waitForReviewGate(gate)
         model.stopSearching()
         await gate.release()
         await model.waitForPendingHistory()
         let saved = try await base.fetchSearchHistory()
-        XCTAssertEqual(saved.first?.keyword, book.title)
+        XCTAssertEqual(saved.map(\.keyword), [book.title])
+        XCTAssertFalse(saved.contains { $0.keyword == query })
         model.changeKeyword("另一个关键词")
-        model.recordResultOpening()
+        model.recordResultOpening(book)
         await model.waitForPendingHistory()
         let unchanged = try await base.fetchSearchHistory()
         XCTAssertFalse(unchanged.contains { $0.keyword == "另一个关键词" }, "新词尚未查询完成不能对应旧结果记历史")
@@ -655,6 +658,67 @@ final class ReaderV2CoreTests: XCTestCase {
         field.isSearchActive = false
         for _ in 0..<20 { await Task.yield() }
         XCTAssertFalse(field.isFirstResponder, "离场后不得被队列内的聚焦回调唤起")
+    }
+
+    @MainActor
+    func testNativeGroupSortingKeepsRowsAndLeadingTextAndDefersDeletionUntilConfirmation() async throws {
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        for name in ["A", "B", "C"] { _ = try await repository.createGroup(name: name) }
+        let model = LibraryGroupsModel(repository: repository, onGroupsChanged: { _ in })
+        await model.load()
+        let original = model.groups
+        let controller = LibraryGroupsTableController(model: model)
+        var requestedDeletion: BookGroup?
+        func render(_ sorting: Bool) {
+            UIView.performWithoutAnimation {
+                controller.render(isSorting: sorting, onRename: { _ in }, onDelete: { requestedDeletion = $0 })
+                controller.tableView.layoutIfNeeded()
+            }
+        }
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        render(false)
+        let table = try XCTUnwrap(controller.tableView)
+        let firstPath = IndexPath(row: 0, section: 1)
+        let lastPath = IndexPath(row: 2, section: 1)
+        let firstCell = try XCTUnwrap(table.cellForRow(at: firstPath))
+        let firstLabel = try XCTUnwrap(firstCell.textLabel)
+        let originalX = firstLabel.convert(firstLabel.bounds, to: table).minX
+        let ungrouped = try XCTUnwrap(table.cellForRow(at: IndexPath(row: 0, section: 0)))
+        let ungroupedLabel = try XCTUnwrap(ungrouped.textLabel)
+        let ungroupedX = ungroupedLabel.convert(ungroupedLabel.bounds, to: table).minX
+        let actions = try XCTUnwrap(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: firstPath))
+        let delete = try XCTUnwrap(actions.actions.first)
+        XCTAssertEqual(delete.style, .normal)
+        XCTAssertEqual(delete.backgroundColor, .systemRed)
+        XCTAssertFalse(actions.performsFirstActionWithFullSwipe)
+        render(true)
+        XCTAssertTrue(table.cellForRow(at: firstPath) === firstCell, "切换排序不能替换行")
+        XCTAssertFalse(firstCell.shouldIndentWhileEditing)
+        XCTAssertEqual(firstLabel.convert(firstLabel.bounds, to: table).minX, originalX, accuracy: 1)
+        XCTAssertEqual(ungroupedLabel.convert(ungroupedLabel.bounds, to: table).minX, ungroupedX, accuracy: 1)
+        XCTAssertFalse(controller.tableView(table, canMoveRowAt: IndexPath(row: 0, section: 0)))
+        XCTAssertEqual(controller.tableView(table, editingStyleForRowAt: firstPath), .none)
+        XCTAssertNil(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: firstPath))
+        UIView.performWithoutAnimation {
+            table.moveRow(at: firstPath, to: lastPath)
+            controller.tableView(table, moveRowAt: firstPath, to: lastPath)
+            table.layoutIfNeeded()
+        }
+        XCTAssertEqual(model.groups.map(\.id), [original[1].id, original[2].id, original[0].id])
+        render(true)
+        XCTAssertTrue(table.cellForRow(at: lastPath) === firstCell, "拖动后同步更新不能刷新可见行")
+        await model.waitForPendingWrites()
+        render(true)
+        XCTAssertTrue(table.cellForRow(at: lastPath) === firstCell, "排序落盘不应重新加载行")
+        render(false)
+        // 动作捕获的是拖动前的 A，即使行号变化也不能误删现在位于首行的 B。
+        delete.handler(delete, UIView()) { XCTAssertTrue($0) }
+        XCTAssertEqual(requestedDeletion?.id, original[0].id)
+        XCTAssertEqual(model.groups.count, 3, "弹确认前不删除数据或可见行")
+        XCTAssertEqual(table.numberOfRows(inSection: 1), 3)
     }
 
     @MainActor
@@ -849,6 +913,59 @@ final class ReaderV2CoreTests: XCTestCase {
             try await waitForImportUI { navigation.transitionCoordinator == nil }
             XCTAssertEqual(hidden, cancels)
             XCTAssertTrue(navigation.topViewController === (cancels ? editor : root))
+            driver.interaction = nil
+        }
+    }
+
+    @MainActor
+    func testReaderTouchAreasHidesOuterStatusBarAndKeepsItHiddenOnCancelledReturn() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        var settings = ReaderSettings.default
+        settings.autoHideStatusBar = false
+        try await repository.saveReaderSettings(settings)
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        var hidden = false
+        let reader = ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: repository,
+            onClose: {}, onStatusBarHiddenChange: { hidden = $0 })
+        let navigation = UINavigationController(rootViewController: reader)
+        let driver = ReaderAuxiliaryReturnTestDriver()
+        navigation.delegate = driver
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = navigation
+        let idleTimer = UIApplication.shared.isIdleTimerDisabled
+        window.makeKeyAndVisible()
+        defer {
+            navigation.delegate = nil
+            window.isHidden = true
+            window.rootViewController = nil
+            UIApplication.shared.isIdleTimerDisabled = idleTimer
+        }
+        try await waitForImportUI {
+            reader.view.layoutIfNeeded()
+            return reader.children.contains { ($0 as? any ReaderContainerProtocol)?.currentPageModel?.isNormal == true }
+        }
+        XCTAssertFalse(hidden)
+        let menu = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? ReaderV2MenuView }.first)
+        menu.morePageTouchAreasButton.sendActions(for: .touchUpInside)
+        try await waitForImportUI {
+            navigation.topViewController is ReaderPageTouchAreasViewController && navigation.transitionCoordinator == nil
+        }
+        let editor = try XCTUnwrap(navigation.topViewController as? ReaderPageTouchAreasViewController)
+        XCTAssertTrue(hidden, "阅读页入口也必须通知外层隐藏状态栏")
+        XCTAssertTrue(reader.prefersStatusBarHidden)
+        XCTAssertTrue(editor.prefersStatusBarHidden)
+        for cancels in [true, false] {
+            driver.interaction = UIPercentDrivenInteractiveTransition()
+            navigation.popViewController(animated: true)
+            try await waitForImportUI { navigation.transitionCoordinator?.isInteractive == true }
+            driver.interaction?.update(0.3)
+            XCTAssertTrue(hidden)
+            if cancels { driver.interaction?.cancel() } else { driver.interaction?.finish() }
+            try await waitForImportUI { navigation.transitionCoordinator == nil }
+            XCTAssertEqual(hidden, cancels, "取消返回继续全屏；完成返回后恢复阅读设置")
+            XCTAssertTrue(navigation.topViewController === (cancels ? editor : reader))
             driver.interaction = nil
         }
     }
