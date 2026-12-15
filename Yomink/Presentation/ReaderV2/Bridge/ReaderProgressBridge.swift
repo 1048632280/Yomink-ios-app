@@ -124,7 +124,7 @@ struct ReaderProgressBridge: Sendable {
 }
 
 
-/// 已交付的进度顺序写入；页面退出不取消，首次打开登记仅在成功后确认。
+/// 正在写入的快照完成后只保存最新待写进度；退出等待整轮落盘，首次打开登记仅在成功后确认。
 @MainActor
 final class ReaderProgressWriter {
     private let repository: any LibraryRepository
@@ -132,6 +132,7 @@ final class ReaderProgressWriter {
     private var lastSavedProgress: ReadingProgress?
     private var didRecordOpenHistory = false
     private var pending: Task<Void, Error>?
+    private var latestProgress: ReadingProgress?
 
     init(repository: any LibraryRepository, openedAt: Date) {
         self.repository = repository
@@ -140,17 +141,26 @@ final class ReaderProgressWriter {
 
     @discardableResult
     func save(_ progress: ReadingProgress) -> Task<Void, Error> {
-        let previous = pending
+        latestProgress = progress
+        // 所有调用者等待同一个写入任务，被覆盖的快照不提前报告完成。
+        if let pending { return pending }
         let writing = Task {
-            // 前一次失败不阻止下一次写入，也保留补记打开历史的机会。
-            _ = try? await previous?.value
-            if lastSavedProgress != progress {
-                try await repository.saveReadingProgress(progress)
-                lastSavedProgress = progress
-            }
-            if !didRecordOpenHistory {
-                try await repository.markBookOpened(id: progress.bookID, at: openedAt)
-                didRecordOpenHistory = true
+            defer { pending = nil }
+            while let progress = latestProgress {
+                latestProgress = nil
+                do {
+                    if lastSavedProgress != progress {
+                        try await repository.saveReadingProgress(progress)
+                        lastSavedProgress = progress
+                    }
+                    if !didRecordOpenHistory {
+                        try await repository.markBookOpened(id: progress.bookID, at: openedAt)
+                        didRecordOpenHistory = true
+                    }
+                } catch {
+                    // 新快照仍可继续尝试；最后一次失败交给全部等待者，后续保存可重新发起。
+                    if latestProgress == nil { throw error }
+                }
             }
         }
         pending = writing

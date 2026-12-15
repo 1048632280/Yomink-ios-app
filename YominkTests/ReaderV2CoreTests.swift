@@ -346,6 +346,54 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testProgressWriterCoalescesQueuedSnapshotsAndReportsLatestFailureToAllWaiters() async throws {
+        for failsFinalSave in [false, true] {
+            let fixture = try makeFileBackedBookFixture()
+            let database = try AppDatabase.inMemory()
+            let repository = GRDBLibraryRepository(database: database)
+            let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+                .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            let gate = ModuleReviewGate()
+            addTeardownBlock { await gate.release() }
+            let delayed = ModuleReviewRepository(base: repository, progressSaveGate: gate)
+            let writer = ReaderProgressWriter(repository: delayed, openedAt: Date())
+            let rejectedOffset = failsFinalSave ? 9 : 0
+            try await database.writer.write { db in
+                try db.execute(sql: "CREATE TRIGGER reject_snapshot BEFORE UPDATE ON reading_progress WHEN NEW.chapterOffset = \(rejectedOffset) BEGIN SELECT RAISE(ABORT, '测试进度失败'); END")
+            }
+            let first = writer.save(ReadingProgress(bookID: book.id, chapterID: nil, chapterOffset: 0, globalProgress: 0))
+            try await waitForReviewGate(gate)
+            var waiters = [first]
+            for offset in 1...9 {
+                waiters.append(writer.save(ReadingProgress(bookID: book.id, chapterID: nil,
+                    chapterOffset: Int64(offset), globalProgress: Double(offset) / 10)))
+            }
+            await gate.release()
+            // 连最早的等待者也必须等最新快照落盘，不得在被覆盖的中间位置提前完成。
+            for waiter in waiters {
+                do {
+                    try await waiter.value
+                    XCTAssertFalse(failsFinalSave, "最新写入失败必须传递给所有等待者")
+                } catch {
+                    XCTAssertTrue(failsFinalSave, "旧快照失败不能阻止已排队的最新快照")
+                }
+                let stored = try await repository.fetchReadingProgress(bookID: book.id)
+                XCTAssertEqual(stored?.chapterOffset, failsFinalSave ? 0 : 9)
+            }
+            let entries = await gate.entries
+            XCTAssertEqual(entries, 2, "只应尝试在途快照和最后一份快照，不逐条写入中间进度")
+            try await database.writer.write { db in try db.execute(sql: "DROP TRIGGER reject_snapshot") }
+            try await writer.save(ReadingProgress(bookID: book.id, chapterID: nil, chapterOffset: 9, globalProgress: 0.9)).value
+            let stored = try await repository.fetchReadingProgress(bookID: book.id)
+            XCTAssertEqual(stored?.chapterOffset, 9)
+            let finalEntries = await gate.entries
+            XCTAssertEqual(finalEntries, failsFinalSave ? 3 : 2, "失败可重试，成功快照不重复写入")
+            let history = try await repository.fetchReadingHistory(limit: 30)
+            XCTAssertEqual(history.filter { $0.book.id == book.id }.count, 1)
+        }
+    }
+
+    @MainActor
     func testAutoReadPaginationPauseDoesNotResumeInBackgroundOrAfterStop() {
         let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
         scroll.contentSize = CGSize(width: 100, height: 1000)
