@@ -775,6 +775,35 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testGroupPageStartsWithLibrarySnapshotAndRetainsItDuringFailedRefresh() async throws {
+        let fixture = makeBookFixture()
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let first = try await base.createGroup(name: "A")
+        let second = try await base.createGroup(name: "B")
+        var groupedBook = fixture.book
+        groupedBook.groupID = first.id
+        let initialBooks = [groupedBook, makeBookFixture().book]
+        let attempts = StartupSettingsReads(failsFirst: true)
+        let delayed = ModuleReviewRepository(base: base, groupReadAttempts: attempts)
+        let model = LibraryGroupsModel(repository: delayed, initialSnapshot: ([first, second], initialBooks),
+            onGroupsChanged: { _ in })
+        XCTAssertTrue(model.hasLoadedData, "入场前已有完整快照，不能先隐藏排序入口或禁用加号")
+        XCTAssertEqual(model.groups.map(\.id), [first.id, second.id])
+        XCTAssertEqual(model.groupCounts[first.id], 1)
+        XCTAssertEqual(model.ungroupedCount, 1)
+        await model.load()
+        XCTAssertTrue(model.hasLoadedData)
+        XCTAssertNotNil(model.loadError)
+        XCTAssertEqual(model.groups.map(\.id), [first.id, second.id])
+        XCTAssertEqual(model.groupCounts[first.id], 1, "刷新失败保留入场快照和数量")
+        await model.load()
+        XCTAssertNil(model.loadError)
+        XCTAssertEqual(model.groups.map(\.id), [first.id, second.id])
+        XCTAssertTrue(model.groupCounts.isEmpty)
+        XCTAssertEqual(model.ungroupedCount, 0, "后台刷新仍应反映数据库最新数据")
+    }
+
+    @MainActor
     func testGroupsInitialLoadFailureCanRetryWithoutPublishingPartialCounts() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())

@@ -306,6 +306,9 @@ final class LibraryDrawerPagePushAnimator: NSObject, UIViewControllerAnimatedTra
         let departure = -direction * container.bounds.width * 0.3
         to.frame = context.finalFrame(for: destination)
         container.addSubview(to)
+        // 离场栏快照遮盖期间完成目标页与导航项目布局，再一同淡入，避免按钮晚一帧跳出。
+        to.layoutIfNeeded()
+        navigation?.navigationBar.layoutIfNeeded()
         to.transform = reduced ? toTransform : toTransform.translatedBy(x: direction * container.bounds.width, y: 0)
         if reduced { to.alpha = 0 }
         UIView.animate(withDuration: transitionDuration(using: context), delay: 0,

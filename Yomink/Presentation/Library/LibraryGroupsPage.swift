@@ -19,9 +19,14 @@ final class LibraryGroupsModel: ObservableObject {
     private var loadTask: Task<Void, Never>?
     private var pendingWrites = 0
 
-    init(repository: any LibraryRepository, onGroupsChanged: @escaping (UUID?) -> Void) {
+    init(repository: any LibraryRepository,
+         initialSnapshot: (groups: [BookGroup], books: [Book])? = nil,
+         onGroupsChanged: @escaping (UUID?) -> Void) {
         self.repository = repository
         self.onGroupsChanged = onGroupsChanged
+        if let initialSnapshot {
+            applySnapshot(groups: initialSnapshot.groups, books: initialSnapshot.books)
+        }
     }
 
     func load() async {
@@ -47,20 +52,24 @@ final class LibraryGroupsModel: ObservableObject {
             try Task.checkCancellation()
             // 加载期间若又提交了写入，交给队列最后一次刷新，不能发布过期快照。
             guard pendingWrites == 0 else { return }
-            var counts: [UUID: Int] = [:]
-            var ungrouped = 0
-            for book in books {
-                if let id = book.groupID { counts[id, default: 0] += 1 }
-                else { ungrouped += 1 }
-            }
-            groups = nextGroups
-            groupCounts = counts
-            ungroupedCount = ungrouped
-            hasLoadedData = true
+            applySnapshot(groups: nextGroups, books: books)
         } catch is CancellationError {
         } catch {
             loadError = error.localizedDescription
         }
+    }
+
+    private func applySnapshot(groups: [BookGroup], books: [Book]) {
+        var counts: [UUID: Int] = [:]
+        var ungrouped = 0
+        for book in books {
+            if let id = book.groupID { counts[id, default: 0] += 1 }
+            else { ungrouped += 1 }
+        }
+        self.groups = groups
+        groupCounts = counts
+        ungroupedCount = ungrouped
+        hasLoadedData = true
     }
 
     func saveName(_ name: String, groupID: UUID?) {
@@ -134,8 +143,11 @@ struct LibraryGroupsPage: View {
         }
     }
 
-    init(repository: any LibraryRepository, onGroupsChanged: @escaping (UUID?) -> Void) {
-        _model = StateObject(wrappedValue: LibraryGroupsModel(repository: repository, onGroupsChanged: onGroupsChanged))
+    init(repository: any LibraryRepository,
+         initialSnapshot: (groups: [BookGroup], books: [Book])? = nil,
+         onGroupsChanged: @escaping (UUID?) -> Void) {
+        _model = StateObject(wrappedValue: LibraryGroupsModel(repository: repository,
+            initialSnapshot: initialSnapshot, onGroupsChanged: onGroupsChanged))
     }
 
     var body: some View {
@@ -167,13 +179,14 @@ struct LibraryGroupsPage: View {
                         Label("groups.new", systemImage: "plus")
                     }
                     .labelStyle(.iconOnly)
-                    .disabled(model.isSaving || model.isLoading || !model.hasLoadedData)
+                    .disabled(model.isSaving || !model.hasLoadedData)
                     if model.groups.count > 1 {
                         Button { isSorting = true } label: {
                             Label("groups.reorder", systemImage: "arrow.up.arrow.down")
+                                .imageScale(.small)
                         }
                         .labelStyle(.iconOnly)
-                        .disabled(model.isSaving || model.isLoading)
+                        .disabled(model.isSaving)
                     }
                 }
             }

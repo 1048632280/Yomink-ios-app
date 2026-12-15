@@ -497,6 +497,7 @@ struct LibraryView: View {
             ) {
                 LibraryGroupsPage(
                     repository: services.libraryRepository,
+                    initialSnapshot: viewModel.hasLoadedInitialData ? (viewModel.groups, viewModel.allBooks) : nil,
                     onGroupsChanged: { deletedGroupID in
                         if let deletedGroupID,
                            selectedScope == .group(deletedGroupID) {
