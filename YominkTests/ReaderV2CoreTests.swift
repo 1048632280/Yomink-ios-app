@@ -103,7 +103,7 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testFavoriteShelfPinClosesSwipeAndCapturesBookAcrossReorder() async throws {
+    func testFavoriteShelfPinStartsImmediatelyAndCapturesBookAcrossReorder() async throws {
         var first = makeBookFixture().book
         var second = Book(id: UUID(), title: "另一本收藏", author: nil, intro: nil,
             fileName: "second.txt", fileSize: 0, encoding: "utf-8", wordCount: 0,
@@ -132,7 +132,7 @@ final class ReaderV2CoreTests: XCTestCase {
         controller.tableView(table, willBeginEditingRowAt: path)
         render([second, first])
         pin.handler(pin, UIView()) { XCTAssertTrue($0) }
-        XCTAssertEqual(pinned, [first.id], "离屏表格无需播放收回过渡，且重排后仍操作原先捕获的书籍")
+        XCTAssertEqual(pinned, [first.id], "置顶不等待按钮收回，且重排后仍操作原先捕获的书籍")
         controller.tableView(table, didEndEditingRowAt: path)
         XCTAssertEqual(pinned, [first.id])
         first.pinnedAt = Date()
@@ -142,7 +142,7 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(unpin.title, NSLocalizedString("library.unpin", comment: ""))
         controller.tableView(table, willBeginEditingRowAt: path)
         unpin.handler(unpin, UIView()) { XCTAssertTrue($0) }
-        XCTAssertEqual(pinned, [first.id, first.id], "取消置顶在离屏表格中也不等待过渡")
+        XCTAssertEqual(pinned, [first.id, first.id], "取消置顶也不等待收回过渡")
         controller.tableView(table, didEndEditingRowAt: path)
         let cancel = config.actions[0]
         controller.tableView(table, willBeginEditingRowAt: path)
