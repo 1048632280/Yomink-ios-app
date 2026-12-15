@@ -926,7 +926,10 @@ extension ReaderScrollContainer: UITableViewDataSource, UITableViewDelegate {
         }
     }
 
-    func scrollViewDidEndScrollingAnimation(_: UIScrollView) {
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        // 用户接管后 UIKit 仍可能交付旧动画回调，不能把拖动中的位置当成已经停稳。
+        guard isProgrammaticScroll, !scrollView.isTracking,
+              !scrollView.isDragging, !scrollView.isDecelerating else { return }
         isProgrammaticScroll = false
         notifyVisiblePageIfNeeded()
         onManualScrollFinished?()

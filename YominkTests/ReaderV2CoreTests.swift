@@ -7179,6 +7179,8 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(madePages, createdBeforeUpdate, "外观变化不得重新创建当前页或邻页")
 
         let future = try XCTUnwrap(container.pageController(adjacentTo: first, delta: 1))
+        XCTAssertFalse(future.isViewLoaded, "邻页配置应保持延迟加载")
+        future.loadViewIfNeeded()
         XCTAssertEqual(future.textView.contentColor, ReaderTheme.dark.contentColor)
         XCTAssertTrue(future.chapterTitleLabel.isHidden)
         container.updateWidgetVisibility(.default)
@@ -7201,6 +7203,8 @@ final class ReaderV2CoreTests: XCTestCase {
         // 模拟 UIKit 交付未在 children 中的旧外观邻页，在开始横滑前校正。
         let pending = readerV2PageController(pageModel: nextModel)
         container.pageViewController(container.pageViewController, willTransitionTo: [pending])
+        XCTAssertFalse(pending.isViewLoaded, "外观同步不应提前创建页面视图")
+        pending.loadViewIfNeeded()
         XCTAssertEqual(pending.textView.contentColor, ReaderTheme.dark.contentColor)
         XCTAssertTrue(pending.chapterTitleLabel.isHidden)
         container.pageViewController(container.pageViewController, didFinishAnimating: true,
@@ -7583,6 +7587,9 @@ final class ReaderV2CoreTests: XCTestCase {
         var previousLoads = 0
         container.onManualScrollFinished = { finished += 1 }
         container.onLoadPreviousChapter = { previousLoads += 1 }
+        // 明确交付一次被拖动打断后的旧动画回调，不能提前保存或改变拖动态。
+        container.scrollViewDidEndScrollingAnimation(table)
+        XCTAssertEqual(finished, 0)
         table.setContentOffset(CGPoint(x: 0, y: 1100), animated: false)
         table.layoutIfNeeded()
         tracking.contentOffset = table.contentOffset
@@ -7600,6 +7607,11 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertGreaterThan(table.contentOffset.y, -table.adjustedContentInset.top)
         container.scrollViewDidEndDragging(table, willDecelerate: false)
         XCTAssertEqual(finished, 1)
+        container.scrollByPage(delta: 1, animated: true)
+        container.scrollViewDidEndScrollingAnimation(table)
+        XCTAssertEqual(finished, 2, "有效的程序滚动结束仍须保存")
+        container.scrollViewDidEndScrollingAnimation(table)
+        XCTAssertEqual(finished, 2, "重复动画回调不能再次报告完成")
     }
 
     @MainActor
