@@ -25,6 +25,7 @@ final class LibraryViewModel: ObservableObject {
     private var settingsSaveTask: Task<Void, Never>?
     private var settingsSaveGeneration = 0
     private var persistedSettings = LibrarySettings.default
+    private var loadedSortOrder: LibrarySettings.SortOrder?
 
     var isSelecting: Bool {
         isSelectionMode
@@ -122,6 +123,7 @@ final class LibraryViewModel: ObservableObject {
             self.groups = groups
             self.allBooks = allBooks
             self.books = books
+            self.loadedSortOrder = settings.sortOrder
             self.hasLoadedInitialData = true
             pruneSelection()
         } catch is CancellationError {
@@ -167,6 +169,7 @@ final class LibraryViewModel: ObservableObject {
             self.groups = groups
             self.allBooks = allBooks
             self.books = books
+            self.loadedSortOrder = sortOrder
             self.hasLoadedInitialData = true
             pruneSelection()
         } catch is CancellationError {
@@ -295,7 +298,10 @@ final class LibraryViewModel: ObservableObject {
                 guard isCurrentSettingsSaveGeneration(generation) else {
                     return
                 }
-                await reloadCurrentBooks(repository: repository)
+                // 比较列表实际采用的排序，连续保存外观等设置也不会漏掉先前的排序变更。
+                if loadedSortOrder != self.settings.sortOrder {
+                    await reloadCurrentBooks(repository: repository)
+                }
                 if isCurrentSettingsSaveGeneration(generation) {
                     settingsSaveTask = nil
                 }
@@ -308,6 +314,9 @@ final class LibraryViewModel: ObservableObject {
                     self.settings = persistedSettings
                 }
                 settingsSaveTask = nil
+                if loadedSortOrder != self.settings.sortOrder {
+                    await reloadCurrentBooks(repository: repository)
+                }
                 showError(error, title: "settings.error.title")
             }
         }

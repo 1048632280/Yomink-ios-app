@@ -12,6 +12,7 @@ struct LibrarySettingsPage: View {
 
     @State private var settings: LibrarySettings
     @State private var storageBytes: Int64?
+    @State private var storageRefreshTask: Task<Void, Never>?
 
     init(
         repository: any LibraryRepository,
@@ -61,15 +62,8 @@ struct LibrarySettingsPage: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("settings.title")
-        .task {
-            do {
-                async let books = repository.fetchBooks(scope: .all, sortOrder: .lastReadAt)
-                async let groups = repository.fetchGroups()
-                let snapshot = await StorageUsageScanner.snapshot(fileStore: fileStore, books: try await books, groups: try await groups)
-                guard !Task.isCancelled else { return }
-                storageBytes = snapshot.totalBytes
-            } catch { storageBytes = nil }
-        }
+        .onAppear { refreshStorage() }
+        .onDisappear { storageRefreshTask?.cancel() }
         .onChange(of: settings) { nextSettings in
             onChange(nextSettings)
         }
@@ -121,16 +115,41 @@ struct LibrarySettingsPage: View {
     private var storageSection: some View {
         SettingsNavigationRow {
             StorageManagementPage(repository: repository, fileStore: fileStore,
-                                  onOpenBook: onOpenBook, onLibraryChanged: onLibraryChanged)
+                                  onOpenBook: onOpenBook, onLibraryChanged: {
+                                      onLibraryChanged()
+                                      refreshStorage()
+                                  })
         } label: {
             HStack {
                 Text("storage.title")
                 Spacer()
                 Text(storageBytes.map { StorageByteCountFormatter.string(from: $0) } ?? "—")
                     .foregroundColor(.secondary)
+                    .monospacedDigit()
             }
         }
         .libraryGroupedRow()
+    }
+
+    @MainActor
+    private func refreshStorage() {
+        storageRefreshTask?.cancel()
+        storageRefreshTask = Task {
+            do {
+                async let books = repository.fetchBooks(scope: .all, sortOrder: .lastReadAt)
+                async let groups = repository.fetchGroups()
+                let loadedBooks = try await books
+                let loadedGroups = try await groups
+                try Task.checkCancellation()
+                let snapshot = await StorageUsageScanner.snapshot(fileStore: fileStore, books: loadedBooks, groups: loadedGroups)
+                try Task.checkCancellation()
+                storageBytes = snapshot.totalBytes
+            } catch is CancellationError {
+            } catch {
+                guard !Task.isCancelled else { return }
+                storageBytes = nil
+            }
+        }
     }
 
 }
@@ -209,7 +228,7 @@ private struct SettingsSortOrderPage: View {
                 }
                 .buttonStyle(.plain)
                 .libraryGroupedRow()
-
+                .accessibilityAddTraits(selection == sortOrder ? .isSelected : [])
             }
         }
     }
@@ -440,7 +459,8 @@ final class GlobalReaderSettingsModel: ObservableObject {
     @Published private(set) var settings = ReaderSettings.default
     @Published private(set) var isLoaded = false
     @Published private(set) var isLoading = false
-    @Published var errorMessage: String?
+    @Published private(set) var loadError: String?
+    @Published var saveError: String?
     private let repository: any LibraryRepository
     private var persisted = ReaderSettings.default
     private var saveTask: Task<Void, Never>?
@@ -459,6 +479,7 @@ final class GlobalReaderSettingsModel: ObservableObject {
     func load() async {
         guard !isLoaded, !isLoading else { return }
         isLoading = true
+        loadError = nil
         defer { isLoading = false }
         do {
             let value = try await repository.fetchReaderSettings().normalized
@@ -467,7 +488,7 @@ final class GlobalReaderSettingsModel: ObservableObject {
             persisted = value
             isLoaded = true
         } catch is CancellationError {
-        } catch { errorMessage = error.localizedDescription }
+        } catch { loadError = error.localizedDescription }
     }
 
     func change(_ value: ReaderSettings) {
@@ -486,7 +507,7 @@ final class GlobalReaderSettingsModel: ObservableObject {
             } catch {
                 let restored = changeGeneration == generation ? persisted : nil
                 if let restored { settings = restored }
-                errorMessage = error.localizedDescription
+                saveError = error.localizedDescription
                 onSaveFailure?(restored, error.localizedDescription)
             }
         }
@@ -498,6 +519,14 @@ final class GlobalReaderSettingsModel: ObservableObject {
 struct GlobalReaderSettingsPage: View {
     @StateObject private var model: GlobalReaderSettingsModel
     @State private var confirmsReset = false
+
+    private enum AlertKind: Identifiable {
+        case reset
+        case saveError(String)
+        var id: String {
+            switch self { case .reset: return "reset"; case .saveError(let message): return "save-" + message }
+        }
+    }
 
     init(repository: any LibraryRepository) {
         _model = StateObject(wrappedValue: GlobalReaderSettingsModel(repository: repository))
@@ -528,7 +557,7 @@ struct GlobalReaderSettingsPage: View {
                     Stepper(value: binding(\.fontSize), in: ReaderSettings.minimumFontSize...ReaderSettings.maximumFontSize, step: 1) {
                         Text(String(format: NSLocalizedString("settings.reader.fontSize", comment: ""), Int(model.settings.fontSize)))
                     }.libraryGroupedRow()
-                    Stepper(value: binding(\.autoReadSpeed), in: ReaderSettings.minimumAutoReadSpeed...ReaderSettings.maximumAutoReadSpeed, step: 1) {
+                    Stepper(value: binding(\.autoReadSpeed), in: ReaderSettings.minimumAutoReadSpeed...ReaderSettings.maximumAutoReadSpeed, step: 5) {
                         Text(String(format: NSLocalizedString("settings.reader.autoReadSpeed", comment: ""), model.settings.autoReadSpeed))
                     }.libraryGroupedRow()
                     SettingsNavigationRow {
@@ -563,8 +592,14 @@ struct GlobalReaderSettingsPage: View {
                 }
             } else {
                 Section {
-                    if model.isLoading { ProgressView("settings.reader.loading") }
-                    else { Button("bootstrap.retry") { Task { await model.load() } } }
+                    if model.isLoading || model.loadError == nil {
+                        ProgressView("settings.reader.loading").libraryGroupedRow()
+                    } else {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(model.loadError ?? "").foregroundColor(.secondary)
+                            Button("common.retry") { Task { await model.load() } }
+                        }.libraryGroupedRow()
+                    }
                 }
             }
         }
@@ -572,13 +607,18 @@ struct GlobalReaderSettingsPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarHidden(false)
         .task { await model.load() }
-        .alert("settings.reader.reset", isPresented: $confirmsReset) {
-            Button("common.cancel", role: .cancel) {}
-            Button("common.confirm", role: .destructive) { model.change(.default) }
-        } message: { Text("settings.reader.reset.message") }
-        .alert("settings.save.error", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
-            Button("common.ok", role: .cancel) { model.errorMessage = nil }
-        } message: { Text(model.errorMessage ?? "") }
+        .alert(item: Binding<AlertKind?>(get: {
+            if let message = model.saveError { return .saveError(message) }
+            return confirmsReset ? .reset : nil
+        }, set: { if $0 == nil { confirmsReset = false; model.saveError = nil } })) { alert in
+            switch alert {
+            case .reset:
+                return Alert(title: Text("settings.reader.reset"), message: Text("settings.reader.reset.message"),
+                    primaryButton: .destructive(Text("common.confirm")) { model.change(.default) }, secondaryButton: .cancel())
+            case .saveError(let message):
+                return Alert(title: Text("settings.save.error"), message: Text(message), dismissButton: .default(Text("common.ok")))
+            }
+        }
     }
 
     private func widgetToggle(_ title: LocalizedStringKey, _ keyPath: WritableKeyPath<ReaderSettings.WidgetVisibility, Bool>) -> some View {
@@ -611,10 +651,11 @@ struct ReaderSettingsChoicePage<Value: CaseIterable & Hashable>: View where Valu
 
 struct GlobalReaderTouchAreasPage: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.setTouchAreasStatusBarHidden) private var setStatusBarHidden
     @ObservedObject var model: GlobalReaderSettingsModel
 
     var body: some View {
-        ReaderTouchAreasEditor(settings: model.settings, onSave: { edited in
+        ReaderTouchAreasEditor(settings: model.settings, onStatusBarHiddenChange: setStatusBarHidden, onSave: { edited in
             // 复用编辑页仅交付触区，避免退出时覆盖其他阅读偏好。
             var next = model.settings
             next.touchAreaMap = edited.touchAreaMap
@@ -625,13 +666,26 @@ struct GlobalReaderTouchAreasPage: View {
     }
 }
 
+private struct TouchAreasStatusBarHiddenKey: EnvironmentKey {
+    static let defaultValue: (Bool) -> Void = { _ in }
+}
+
+extension EnvironmentValues {
+    var setTouchAreasStatusBarHidden: (Bool) -> Void {
+        get { self[TouchAreasStatusBarHiddenKey.self] }
+        set { self[TouchAreasStatusBarHiddenKey.self] = newValue }
+    }
+}
+
 struct ReaderTouchAreasEditor: UIViewControllerRepresentable {
     let settings: ReaderSettings
+    var onStatusBarHiddenChange: ((Bool) -> Void)? = nil
     let onSave: (ReaderSettings) -> Void
     let onClose: () -> Void
 
     func makeUIViewController(context: Context) -> ReaderPageTouchAreasViewController {
-        ReaderPageTouchAreasViewController(settings: settings, onClose: onClose, onSave: onSave)
+        ReaderPageTouchAreasViewController(settings: settings, onClose: onClose,
+            onStatusBarHiddenChange: onStatusBarHiddenChange, onSave: onSave)
     }
 
     func updateUIViewController(_ controller: ReaderPageTouchAreasViewController, context: Context) {}
@@ -663,9 +717,9 @@ struct GlobalReaderLayoutPage: View {
                 }
             }
             if model.settings.layoutPreset == .custom {
-                Section("reader.settings.layout.bodyGroup") { adjustments(Array(Adjustment.allCases.prefix(9))) }
-                Section("reader.settings.layout.titleGroup") { adjustments(Array(Adjustment.allCases.dropFirst(9).prefix(5))) }
-                Section("reader.settings.layout.widgetGroup") { adjustments(Array(Adjustment.allCases.suffix(4))) }
+                ForEach(Adjustment.Group.allCases, id: \.self) { group in
+                    Section(LocalizedStringKey(group.titleKey)) { adjustments(Adjustment.allCases.filter { $0.group == group }) }
+                }
             }
         }
         .navigationTitle("reader.settings.layoutPreset")
@@ -675,8 +729,9 @@ struct GlobalReaderLayoutPage: View {
     private func adjustments(_ items: [Adjustment]) -> some View {
         ForEach(items, id: \.self) { adjustment in
             let value = adjustment.value(in: ReaderThemeManager.layoutValues(from: model.settings))
-            Stepper(onIncrement: { change(adjustment, delta: adjustment.step) },
-                    onDecrement: { change(adjustment, delta: -adjustment.step) }) {
+            Stepper(value: Binding(get: {
+                adjustment.value(in: ReaderThemeManager.layoutValues(from: model.settings))
+            }, set: { change(adjustment, value: $0) }), in: adjustment.range, step: adjustment.step) {
                 HStack {
                     Text(LocalizedStringKey(adjustment.titleKey))
                     Spacer()
@@ -686,10 +741,10 @@ struct GlobalReaderLayoutPage: View {
         }
     }
 
-    private func change(_ adjustment: Adjustment, delta: Double) {
+    private func change(_ adjustment: Adjustment, value: Double) {
         var next = model.settings
         var values = ReaderThemeManager.layoutValues(from: next)
-        adjustment.apply(delta: delta, to: &values)
+        adjustment.apply(delta: value - adjustment.value(in: values), to: &values)
         next.layoutPreset = .custom
         next.customLayoutValues = values
         model.change(next)

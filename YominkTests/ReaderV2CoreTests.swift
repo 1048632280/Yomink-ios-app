@@ -200,7 +200,8 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(persisted.fontSize, 24)
         XCTAssertEqual(model.settings.fontSize, 24)
         XCTAssertTrue(restoredValues.isEmpty, "旧失败不能把较新的编辑回退")
-        XCTAssertNotNil(model.errorMessage)
+        XCTAssertNotNil(model.saveError)
+        XCTAssertNil(model.loadError)
     }
 
     @MainActor
@@ -525,6 +526,193 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testSettingsStorageRescansWhenPageAppearsAgain() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let reads = LibraryBookReads()
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let repository = ModuleReviewRepository(base: base, bookReads: reads)
+        let state = LibraryDrawerNavigationTestState()
+        state.isActive = true
+        let host = UIHostingController(rootView: SettingsStorageLifetimeTestPage(state: state, repository: repository, fileStore: fixture.fileStore))
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        for _ in 0..<500 {
+            let count = await reads.sorts.count
+            if count >= 1 { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let firstCount = await reads.sorts.count
+        XCTAssertEqual(firstCount, 1)
+        state.isActive = false
+        try await waitForImportUI {
+            func containsList(_ view: UIView) -> Bool {
+                view is UITableView || view is UICollectionView || view.subviews.contains(where: containsList)
+            }
+            return !containsList(host.view)
+        }
+        state.isActive = true
+        for _ in 0..<500 {
+            let count = await reads.sorts.count
+            if count >= 2 { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let secondCount = await reads.sorts.count
+        XCTAssertEqual(secondCount, 2)
+    }
+
+    @MainActor
+    func testGlobalReaderSettingsLoadErrorIsSeparateAndRetryClearsIt() async throws {
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let reads = StartupSettingsReads(failsFirst: true)
+        let repository = ModuleReviewRepository(base: base, readerSettingsReads: reads)
+        let model = GlobalReaderSettingsModel(repository: repository)
+        await model.load()
+        XCTAssertFalse(model.isLoaded)
+        XCTAssertFalse(model.isLoading)
+        XCTAssertNotNil(model.loadError)
+        XCTAssertNil(model.saveError, "加载失败不应触发保存失败弹窗")
+        await model.load()
+        XCTAssertTrue(model.isLoaded)
+        XCTAssertNil(model.loadError)
+        XCTAssertNil(model.saveError)
+        var next = model.settings
+        next.fontSize = 24
+        model.change(next)
+        await model.waitForPendingSaves()
+        let persisted = try await base.fetchReaderSettings()
+        XCTAssertEqual(persisted.fontSize, 24)
+    }
+
+    @MainActor
+    func testLayoutAdjustmentsUseNormalizedBoundsAndExplicitGroups() {
+        typealias Adjustment = ReaderV2SettingsPanelView.LayoutAdjustment
+        XCTAssertEqual(Set(Adjustment.allCases.filter { $0.group == .body }), Set([
+            .bodyKern, .bodyLineSpacing, .bodyParagraphSpacing, .bodyTopMargin, .bodyBottomMargin,
+            .bodyLeftMargin, .bodyRightMargin, .bodyFontWeight, .firstLineIndent
+        ]))
+        XCTAssertEqual(Set(Adjustment.allCases.filter { $0.group == .title }), Set([
+            .titleKern, .titleLineSpacing, .titleParagraphSpacing, .titleFontWeight, .titleFontSizeDelta
+        ]))
+        XCTAssertEqual(Set(Adjustment.allCases.filter { $0.group == .widget }), Set([
+            .widgetHorizontalMargin, .widgetBottomMargin, .widgetTitleTopMargin, .widgetTitleLeftMargin
+        ]))
+        for adjustment in Adjustment.allCases {
+            var values = ReaderSettings.LayoutValues.standard
+            adjustment.apply(delta: -10_000, to: &values)
+            XCTAssertEqual(adjustment.value(in: values), adjustment.range.lowerBound)
+            adjustment.apply(delta: -adjustment.step, to: &values)
+            XCTAssertEqual(adjustment.value(in: values), adjustment.range.lowerBound)
+            adjustment.apply(delta: 10_000, to: &values)
+            XCTAssertEqual(adjustment.value(in: values), adjustment.range.upperBound)
+            adjustment.apply(delta: adjustment.step, to: &values)
+            XCTAssertEqual(adjustment.value(in: values), adjustment.range.upperBound)
+        }
+    }
+
+    @MainActor
+    func testSettingsTouchAreasStatusBarStaysHiddenWhenReturnIsCancelled() async throws {
+        let root = UIViewController()
+        let navigation = UINavigationController(rootViewController: root)
+        let driver = ReaderAuxiliaryReturnTestDriver()
+        navigation.delegate = driver
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        defer { navigation.delegate = nil; window.isHidden = true; window.rootViewController = nil }
+        var hidden = false
+        let editor = ReaderPageTouchAreasViewController(settings: .default, onClose: {},
+            onStatusBarHiddenChange: { hidden = $0 }, onSave: { _ in })
+        navigation.pushViewController(editor, animated: false)
+        try await waitForImportUI { navigation.topViewController === editor && editor.viewIfLoaded?.window != nil }
+        XCTAssertTrue(hidden)
+        for cancels in [true, false] {
+            driver.interaction = UIPercentDrivenInteractiveTransition()
+            navigation.popViewController(animated: true)
+            try await waitForImportUI { navigation.transitionCoordinator?.isInteractive == true }
+            driver.interaction?.update(0.3)
+            XCTAssertTrue(hidden, "侧滑途中不能提前显示状态栏")
+            if cancels { driver.interaction?.cancel() } else { driver.interaction?.finish() }
+            try await waitForImportUI { navigation.transitionCoordinator == nil }
+            XCTAssertEqual(hidden, cancels)
+            XCTAssertTrue(navigation.topViewController === (cancels ? editor : root))
+            driver.interaction = nil
+        }
+    }
+
+    @MainActor
+    func testDisplayOnlySettingsAvoidBookReloadAndQueuedSortStillReloads() async throws {
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let reads = LibraryBookReads()
+        let writes = LibrarySettingsWrites()
+        let repository = ModuleReviewRepository(base: base, bookReads: reads, librarySettingsWrites: writes)
+        let model = LibraryViewModel()
+        await model.loadBooks(repository: repository, scope: .all)
+        let initialReads = await reads.sorts.count
+        var preferences = model.settings
+        preferences.appearance = .dark
+        preferences.viewMode = .grid
+        preferences.resumesLastBookOnLaunch.toggle()
+        model.updateLibrarySettings(preferences, repository: repository)
+        for _ in 0..<500 {
+            let count = await writes.count
+            if count == 1 { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let displayReads = await reads.sorts.count
+        XCTAssertEqual(displayReads, initialReads)
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: base, settingsSaveGate: gate, bookReads: reads, librarySettingsWrites: writes)
+        preferences.sortOrder = .importedAt
+        model.updateLibrarySettings(preferences, repository: delayed)
+        try await waitForReviewGate(gate)
+        preferences.appearance = .light
+        model.updateLibrarySettings(preferences, repository: delayed)
+        await gate.release()
+        for _ in 0..<500 {
+            let sorts = await reads.sorts
+            let count = await writes.count
+            if count == 3, sorts.count == initialReads + 2 { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let sorts = await reads.sorts
+        XCTAssertEqual(sorts.count, initialReads + 2, "排序变更只重读当前列表和全书列表，后续外观修改不能漏掉它")
+        XCTAssertEqual(Array(sorts.suffix(2)), [.importedAt, .importedAt])
+        let stored = try await base.fetchLibrarySettings()
+        XCTAssertEqual(stored, preferences)
+    }
+
+    @MainActor
+    func testLastSettingsFailureStillAppliesEarlierSavedSort() async throws {
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let reads = LibraryBookReads()
+        let initialRepository = ModuleReviewRepository(base: base, bookReads: reads)
+        let model = LibraryViewModel()
+        await model.loadBooks(repository: initialRepository, scope: .all)
+        let initialReads = await reads.sorts.count
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: base, settingsSaveGate: gate, bookReads: reads, failedLibraryAppearance: .dark)
+        var preferences = model.settings
+        preferences.sortOrder = .importedAt
+        model.updateLibrarySettings(preferences, repository: delayed)
+        try await waitForReviewGate(gate)
+        preferences.appearance = .dark
+        model.updateLibrarySettings(preferences, repository: delayed)
+        await gate.release()
+        try await waitForImportUI { model.importErrorMessage != nil }
+        XCTAssertEqual(model.settings.sortOrder, .importedAt)
+        XCTAssertEqual(model.settings.appearance, .system)
+        let sorts = await reads.sorts
+        XCTAssertEqual(sorts.count, initialReads + 2)
+        XCTAssertEqual(Array(sorts.suffix(2)), [.importedAt, .importedAt])
+        let stored = try await base.fetchLibrarySettings()
+        XCTAssertEqual(stored, model.settings)
+    }
+
+    @MainActor
     func testGlobalReaderSettingsSaveInOrderAndResetWithoutTouchingBooks() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
@@ -576,7 +764,8 @@ final class ReaderV2CoreTests: XCTestCase {
         model.change(next)
         await model.waitForPendingSaves()
         XCTAssertEqual(model.settings.fontSize, 20)
-        XCTAssertNotNil(model.errorMessage)
+        XCTAssertNotNil(model.saveError)
+        XCTAssertNil(model.loadError)
         let persisted = try await repository.fetchReaderSettings()
         XCTAssertEqual(persisted.fontSize, 20)
     }
@@ -6509,12 +6698,17 @@ private struct ModuleReviewRepository: LibraryRepository {
     var settingsReadGate: ModuleReviewGate? = nil
     var settingsSaveGate: ModuleReviewGate? = nil
     var settingsReads: StartupSettingsReads? = nil
+    var bookReads: LibraryBookReads? = nil
+    var librarySettingsWrites: LibrarySettingsWrites? = nil
+    var failedLibraryAppearance: LibrarySettings.Appearance? = nil
+    var readerSettingsReads: StartupSettingsReads? = nil
     var progressSaveGate: ModuleReviewGate? = nil
     var historyDeleteGate: ModuleReviewGate? = nil
     var failsHistoryDelete = false
     var readerSettingsSaveGate: ModuleReviewGate? = nil
 
     func fetchBooks(scope: LibraryScope, sortOrder: LibrarySettings.SortOrder) async throws -> [Book] {
+        if let bookReads { await bookReads.record(sortOrder) }
         return try await base.fetchBooks(scope: scope, sortOrder: sortOrder)
     }
 
@@ -6673,7 +6867,9 @@ private struct ModuleReviewRepository: LibraryRepository {
 
     func saveLibrarySettings(_ settings: LibrarySettings) async throws {
         if let settingsSaveGate { await settingsSaveGate.wait() }
+        if settings.appearance == failedLibraryAppearance { throw NSError(domain: "书架外观保存测试", code: 1) }
         try await base.saveLibrarySettings(settings)
+        if let librarySettingsWrites { await librarySettingsWrites.record() }
     }
 
     func fetchRandomPickerState() async throws -> RandomPickerState {
@@ -6686,6 +6882,7 @@ private struct ModuleReviewRepository: LibraryRepository {
     }
 
     func fetchReaderSettings() async throws -> ReaderSettings {
+        if let readerSettingsReads { try await readerSettingsReads.read() }
         return try await base.fetchReaderSettings()
     }
 
@@ -6972,5 +7169,29 @@ private final class BookEditorNavigationTestDelegate: NSObject, UINavigationCont
     }
     func navigationControllerPreferredInterfaceOrientationForPresentation(_ navigationController: UINavigationController) -> UIInterfaceOrientation {
         .portrait
+    }
+}
+
+private actor LibraryBookReads {
+    private(set) var sorts: [LibrarySettings.SortOrder] = []
+    func record(_ sort: LibrarySettings.SortOrder) { sorts.append(sort) }
+}
+
+private actor LibrarySettingsWrites {
+    private(set) var count = 0
+    func record() { count += 1 }
+}
+
+private struct SettingsStorageLifetimeTestPage: View {
+    @ObservedObject var state: LibraryDrawerNavigationTestState
+    let repository: any LibraryRepository
+    let fileStore: AppFileStore
+    var body: some View {
+        if state.isActive {
+            LibrarySettingsPage(repository: repository, fileStore: fileStore, settings: .default,
+                onOpenBook: { _ in }, onLibraryChanged: {}, onChange: { _ in })
+        } else {
+            Text("设置之外")
+        }
     }
 }

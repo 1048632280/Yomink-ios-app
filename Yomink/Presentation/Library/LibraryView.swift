@@ -17,6 +17,7 @@ struct LibraryView: View {
     @State private var exportPayload: ExportPayload?
     @State private var pendingBookDeletion: PendingBookDeletion?
     @State private var isReaderStatusBarHidden = false
+    @State private var isTouchAreasStatusBarHidden = false
     @State private var pendingReaderBook: Book?
     @State private var pendingReaderOpenID = UUID()
     @State private var readerNavigationGuardUntil: Date?
@@ -80,7 +81,8 @@ struct LibraryView: View {
         } destinations: {
             routeLinks
         }
-        .statusBar(hidden: activeReaderBook != nil && isReaderStatusBarHidden)
+        .environment(\.setTouchAreasStatusBarHidden, { hidden in isTouchAreasStatusBarHidden = hidden })
+        .statusBar(hidden: isTouchAreasStatusBarHidden || (activeReaderBook != nil && isReaderStatusBarHidden))
         .task(id: environment.localTextImport?.id) {
             guard let route = environment.localTextImport else {
                 isLocalTextImportActive = false

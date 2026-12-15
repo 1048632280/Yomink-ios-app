@@ -6,6 +6,7 @@ final class ReaderPageTouchAreasViewController: UIViewController, UIGestureRecog
     private var settings: ReaderSettings
     private let onSave: (ReaderSettings) -> Void
     private let onClose: (() -> Void)?
+    private let onStatusBarHiddenChange: ((Bool) -> Void)?
     private var buttons: [UIButton] = []
     private var didSaveSettings = false
     private weak var previousPopDelegate: UIGestureRecognizerDelegate?
@@ -13,11 +14,13 @@ final class ReaderPageTouchAreasViewController: UIViewController, UIGestureRecog
     init(
         settings: ReaderSettings,
         onClose: (() -> Void)? = nil,
+        onStatusBarHiddenChange: ((Bool) -> Void)? = nil,
         onSave: @escaping (ReaderSettings) -> Void
     ) {
         self.settings = settings.normalized
         self.onSave = onSave
         self.onClose = onClose
+        self.onStatusBarHiddenChange = onStatusBarHiddenChange
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -40,6 +43,7 @@ final class ReaderPageTouchAreasViewController: UIViewController, UIGestureRecog
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        onStatusBarHiddenChange?(true)
         navigationController?.setNavigationBarHidden(true, animated: animated)
         // 九宫格是全屏触区例外，隐藏导航栏后仍允许使用系统边缘返回手势。
         if let gesture = navigationController?.interactivePopGestureRecognizer {
@@ -72,6 +76,12 @@ final class ReaderPageTouchAreasViewController: UIViewController, UIGestureRecog
         }
 
         saveSettingsIfNeeded()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        // 等真正离场再恢复外层状态栏；取消侧滑仍停在九宫格，不提前显示状态栏。
+        onStatusBarHiddenChange?(false)
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {

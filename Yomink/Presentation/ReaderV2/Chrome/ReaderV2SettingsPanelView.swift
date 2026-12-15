@@ -753,6 +753,47 @@ extension ReaderV2SettingsPanelView {
         case widgetTitleTopMargin
         case widgetTitleLeftMargin
 
+        enum Group: CaseIterable, Hashable {
+            case body, title, widget
+            var titleKey: String {
+                switch self {
+                case .body: return "reader.settings.layout.bodyGroup"
+                case .title: return "reader.settings.layout.titleGroup"
+                case .widget: return "reader.settings.layout.widgetGroup"
+                }
+            }
+        }
+
+        var group: Group {
+            switch self {
+            case .bodyKern, .bodyLineSpacing, .bodyParagraphSpacing, .bodyTopMargin, .bodyBottomMargin,
+                 .bodyLeftMargin, .bodyRightMargin, .bodyFontWeight, .firstLineIndent:
+                return .body
+            case .titleKern, .titleLineSpacing, .titleParagraphSpacing, .titleFontWeight, .titleFontSizeDelta:
+                return .title
+            case .widgetHorizontalMargin, .widgetBottomMargin, .widgetTitleTopMargin, .widgetTitleLeftMargin:
+                return .widget
+            }
+        }
+
+        var range: ClosedRange<Double> {
+            // 与 LayoutValues.normalized 保持一致，向系统 Stepper 提供可用边界。
+            switch self {
+            case .bodyKern, .titleKern: return -1...3
+            case .bodyLineSpacing, .titleLineSpacing: return 0...28
+            case .bodyParagraphSpacing: return 0...36
+            case .bodyTopMargin: return 0...160
+            case .bodyBottomMargin: return 0...140
+            case .bodyLeftMargin, .bodyRightMargin, .widgetHorizontalMargin, .widgetTitleLeftMargin: return 0...80
+            case .bodyFontWeight, .titleFontWeight: return 0...5
+            case .firstLineIndent: return 0...4
+            case .titleParagraphSpacing: return 0...40
+            case .titleFontSizeDelta: return 0...8
+            case .widgetBottomMargin: return 0...90
+            case .widgetTitleTopMargin: return 0...120
+            }
+        }
+
         var titleKey: String {
             switch self {
             case .bodyKern:
