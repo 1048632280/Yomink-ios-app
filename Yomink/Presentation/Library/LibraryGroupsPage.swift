@@ -127,7 +127,6 @@ final class LibraryGroupsModel: ObservableObject {
 
 struct LibraryGroupsPage: View {
     @StateObject private var model: LibraryGroupsModel
-    @State private var isSorting = false
     @State private var groupNameEditor: GroupNameEditor?
     @State private var groupPendingDeletion: BookGroup?
     @State private var nameDraft = ""
@@ -153,7 +152,7 @@ struct LibraryGroupsPage: View {
     var body: some View {
         ZStack {
             LibraryPageStyle.background.ignoresSafeArea()
-            LibraryGroupsTable(model: model, isSorting: isSorting,
+            LibraryGroupsTable(model: model,
                 onRename: { group in
                     nameDraft = group.name
                     groupNameEditor = .rename(group)
@@ -168,31 +167,18 @@ struct LibraryGroupsPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("groups.page.title")
         .toolbar {
-            ToolbarItemGroup(placement: .navigationBarTrailing) {
-                if isSorting {
-                    Button("common.done") { isSorting = false }
-                } else {
-                    Button {
-                        nameDraft = ""
-                        groupNameEditor = .new
-                    } label: {
-                        Label("groups.new", systemImage: "plus")
-                    }
-                    .labelStyle(.iconOnly)
-                    .disabled(model.isSaving || !model.hasLoadedData)
-                    if model.groups.count > 1 {
-                        Button { isSorting = true } label: {
-                            Label("groups.reorder", systemImage: "arrow.up.arrow.down")
-                                .imageScale(.small)
-                        }
-                        .labelStyle(.iconOnly)
-                        .disabled(model.isSaving)
-                    }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    nameDraft = ""
+                    groupNameEditor = .new
+                } label: {
+                    Label("groups.new", systemImage: "plus")
                 }
+                .labelStyle(.iconOnly)
+                .disabled(model.isSaving || !model.hasLoadedData)
             }
         }
         .task { await model.load() }
-        .onChange(of: model.groups.count) { if $0 < 2 { isSorting = false } }
         .alert(item: Binding<GroupAlert?>(get: {
             if let message = model.errorMessage { return .error(message) }
             return groupPendingDeletion.map(GroupAlert.delete)
@@ -217,10 +203,9 @@ struct LibraryGroupsPage: View {
     private func cancelNameEditor() { groupNameEditor = nil; nameDraft = "" }
 }
 
-/// 仅分组列表使用 UIKit 公开的编辑缩进控制，不修改全局 List 或私有视图层级。
+/// 分组列表使用系统长按拖放，导航栏和普通列表始终保持同一状态。
 private struct LibraryGroupsTable: UIViewControllerRepresentable {
     let model: LibraryGroupsModel
-    let isSorting: Bool
     let onRename: (BookGroup) -> Void
     let onDelete: (BookGroup) -> Void
 
@@ -229,12 +214,12 @@ private struct LibraryGroupsTable: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: LibraryGroupsTableController, context: Context) {
-        controller.render(isSorting: isSorting, onRename: onRename, onDelete: onDelete)
+        controller.render(onRename: onRename, onDelete: onDelete)
     }
 }
 
 @MainActor
-final class LibraryGroupsTableController: UITableViewController {
+final class LibraryGroupsTableController: UITableViewController, UITableViewDragDelegate, UITableViewDropDelegate {
     private let model: LibraryGroupsModel
     private var groups: [BookGroup] = []
     private var counts: [UUID: Int] = [:]
@@ -242,7 +227,6 @@ final class LibraryGroupsTableController: UITableViewController {
     private var hasLoadedData = false
     private var loadError: String?
     private var showsLoading = true
-    private var isSorting = false
     private var onRename: (BookGroup) -> Void = { _ in }
     private var onDelete: (BookGroup) -> Void = { _ in }
 
@@ -259,13 +243,14 @@ final class LibraryGroupsTableController: UITableViewController {
         tableView.backgroundColor = .systemGray6
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 50
-        tableView.allowsSelectionDuringEditing = false
+        tableView.dragInteractionEnabled = true
+        tableView.dragDelegate = self
+        tableView.dropDelegate = self
     }
 
-    func render(isSorting: Bool, onRename: @escaping (BookGroup) -> Void, onDelete: @escaping (BookGroup) -> Void) {
+    func render(onRename: @escaping (BookGroup) -> Void, onDelete: @escaping (BookGroup) -> Void) {
         self.onRename = onRename
         self.onDelete = onDelete
-        self.isSorting = isSorting
         loadViewIfNeeded()
         let statusLoading = (!model.hasLoadedData || model.loadError != nil) && model.isLoading
         let oldRows = groupRows(groups)
@@ -311,9 +296,6 @@ final class LibraryGroupsTableController: UITableViewController {
                 tableView.reloadData()
             }
         }
-        if tableView.isEditing != isSorting {
-            tableView.setEditing(isSorting, animated: tableView.window != nil)
-        }
     }
 
     private enum GroupRow: Equatable {
@@ -339,6 +321,10 @@ final class LibraryGroupsTableController: UITableViewController {
         hasLoadedData && section == 1 ? NSLocalizedString("groups.section.custom", comment: "") : nil
     }
 
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        hasLoadedData && section == 1 ? NSLocalizedString("groups.reorder.hint", comment: "") : nil
+    }
+
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "group") ?? LibraryGroupCell(style: .value1, reuseIdentifier: "group")
         configure(cell, at: indexPath)
@@ -347,9 +333,6 @@ final class LibraryGroupsTableController: UITableViewController {
 
     private func configure(_ cell: UITableViewCell, at indexPath: IndexPath) {
         cell.selectionStyle = .none
-        cell.shouldIndentWhileEditing = false
-        cell.showsReorderControl = hasLoadedData && indexPath.section == 1 && groups.indices.contains(indexPath.row)
-        cell.indentationWidth = 0
         cell.accessoryView = nil
         cell.textLabel?.font = .preferredFont(forTextStyle: .body)
         cell.textLabel?.adjustsFontForContentSizeCategory = true
@@ -400,37 +383,75 @@ final class LibraryGroupsTableController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, editingStyleForRowAt indexPath: IndexPath) -> UITableViewCell.EditingStyle { .none }
 
-    override func tableView(_ tableView: UITableView, shouldIndentWhileEditingRowAt indexPath: IndexPath) -> Bool { false }
-
-    override func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool {
-        isSorting && groups.count > 1 && !model.isSaving
-            && self.tableView(tableView, canEditRowAt: indexPath)
+    func tableView(_ tableView: UITableView, itemsForBeginning session: UIDragSession, at indexPath: IndexPath) -> [UIDragItem] {
+        guard let group = draggableGroup(at: indexPath) else { return [] }
+        let item = UIDragItem(itemProvider: NSItemProvider(object: group.name as NSString))
+        item.localObject = group.id
+        session.localContext = tableView
+        return [item]
     }
 
-    override func tableView(_ tableView: UITableView, targetIndexPathForMoveFromRowAt sourceIndexPath: IndexPath,
-                            toProposedIndexPath proposedDestinationIndexPath: IndexPath) -> IndexPath {
-        guard proposedDestinationIndexPath.section == 1 else {
-            return IndexPath(row: proposedDestinationIndexPath.section < 1 ? 0 : groups.count - 1, section: 1)
+    func tableView(_ tableView: UITableView, dragSessionAllowsMoveOperation session: UIDragSession) -> Bool { true }
+
+    func tableView(_ tableView: UITableView, dragSessionIsRestrictedToDraggingApplication session: UIDragSession) -> Bool { true }
+
+    func tableView(_ tableView: UITableView, canHandle session: UIDropSession) -> Bool {
+        (session.localDragSession?.localContext as? UITableView) === tableView
+    }
+
+    func tableView(_ tableView: UITableView, dropSessionDidUpdate session: UIDropSession,
+                   withDestinationIndexPath destinationIndexPath: IndexPath?) -> UITableViewDropProposal {
+        let destination = destinationIndexPath ?? IndexPath(row: groups.count, section: 1)
+        guard self.tableView(tableView, canHandle: session), !model.isSaving,
+              session.items.count == 1, let id = session.items.first?.localObject as? UUID,
+              groups.contains(where: { $0.id == id }), destination.section == 1,
+              (0...groups.count).contains(destination.row) else {
+            return UITableViewDropProposal(operation: .forbidden)
         }
-        return proposedDestinationIndexPath
+        return UITableViewDropProposal(operation: .move, intent: .insertAtDestinationIndexPath)
     }
 
-    override func tableView(_ tableView: UITableView, moveRowAt sourceIndexPath: IndexPath, to destinationIndexPath: IndexPath) {
-        guard isSorting, sourceIndexPath.section == 1, destinationIndexPath.section == 1,
-              groups.indices.contains(sourceIndexPath.row), groups.indices.contains(destinationIndexPath.row),
-              !model.isSaving else { return }
-        let destination = destinationIndexPath.row > sourceIndexPath.row ? destinationIndexPath.row + 1 : destinationIndexPath.row
-        // UIKit 已完成可见行移动；先同步桥接快照，后续 SwiftUI 更新不会再刷新整张表。
-        groups.move(fromOffsets: IndexSet(integer: sourceIndexPath.row), toOffset: destination)
-        model.move(from: IndexSet(integer: sourceIndexPath.row), to: destination)
+    func tableView(_ tableView: UITableView, performDropWith coordinator: UITableViewDropCoordinator) {
+        guard coordinator.proposal.operation == .move,
+              self.tableView(tableView, canHandle: coordinator.session),
+              coordinator.items.count == 1, let item = coordinator.items.first,
+              let id = item.dragItem.localObject as? UUID else { return }
+        let destination = coordinator.destinationIndexPath ?? IndexPath(row: groups.count, section: 1)
+        if moveGroup(id: id, to: destination), let row = groups.firstIndex(where: { $0.id == id }) {
+            coordinator.drop(item.dragItem, toRowAt: IndexPath(row: row, section: 1))
+        }
+    }
+
+    func draggableGroup(at indexPath: IndexPath) -> BookGroup? {
+        guard hasLoadedData, !model.isSaving, groups.count > 1,
+              indexPath.section == 1, groups.indices.contains(indexPath.row) else { return nil }
+        return groups[indexPath.row]
+    }
+
+    @discardableResult
+    func moveGroup(id: UUID, to destinationIndexPath: IndexPath) -> Bool {
+        guard hasLoadedData, !model.isSaving, destinationIndexPath.section == 1,
+              groups.map(\.id) == model.groups.map(\.id),
+              (0...groups.count).contains(destinationIndexPath.row),
+              let source = groups.firstIndex(where: { $0.id == id }) else { return false }
+        let destination = min(destinationIndexPath.row, groups.count - 1)
+        guard source != destination else { return true }
+        let offset = destination > source ? destination + 1 : destination
+        // 只在本地放下时提交；取消拖动不写库。先更新桥接快照，避免松手后重复刷新。
+        tableView.performBatchUpdates {
+            groups.move(fromOffsets: IndexSet(integer: source), toOffset: offset)
+            model.move(from: IndexSet(integer: source), to: offset)
+            tableView.moveRow(at: IndexPath(row: source, section: 1), to: IndexPath(row: destination, section: 1))
+        }
+        return true
     }
 
     override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        guard !tableView.isEditing, !model.isSaving, !model.isLoading,
+        guard !tableView.isEditing, !tableView.hasActiveDrag, !tableView.hasActiveDrop, !model.isSaving, !model.isLoading,
               hasLoadedData, indexPath.section == 1, groups.indices.contains(indexPath.row) else { return nil }
         let group = groups[indexPath.row]
         let delete = UIContextualAction(style: .normal, title: NSLocalizedString("library.delete", comment: "")) { [weak self] _, _, completion in
-            guard let self, !isSorting, !model.isSaving, !model.isLoading,
+            guard let self, !self.tableView.hasActiveDrag, !self.tableView.hasActiveDrop, !model.isSaving, !model.isLoading,
                   model.groups.contains(where: { $0.id == group.id }) else { completion(false); return }
             onDelete(group)
             completion(true)
@@ -438,7 +459,7 @@ final class LibraryGroupsTableController: UITableViewController {
         delete.image = UIImage(systemName: "trash")
         delete.backgroundColor = .systemRed
         let rename = UIContextualAction(style: .normal, title: NSLocalizedString("groups.rename", comment: "")) { [weak self] _, _, completion in
-            guard let self, !isSorting, !model.isSaving, !model.isLoading,
+            guard let self, !self.tableView.hasActiveDrag, !self.tableView.hasActiveDrop, !model.isSaving, !model.isLoading,
                   let current = model.groups.first(where: { $0.id == group.id }) else { completion(false); return }
             onRename(current)
             completion(true)

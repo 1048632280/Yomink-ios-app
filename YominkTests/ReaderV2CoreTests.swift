@@ -661,17 +661,18 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testNativeGroupSortingKeepsRowsAndLeadingTextAndDefersDeletionUntilConfirmation() async throws {
+    func testNativeGroupLongPressDropPreservesRowsAndAutomaticallySavesOrder() async throws {
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         for name in ["A", "B", "C"] { _ = try await repository.createGroup(name: name) }
-        let model = LibraryGroupsModel(repository: repository, onGroupsChanged: { _ in })
+        let events = GroupWriteEvents()
+        let model = LibraryGroupsModel(repository: ModuleReviewRepository(base: repository, groupWriteEvents: events), onGroupsChanged: { _ in })
         await model.load()
         let original = model.groups
         let controller = LibraryGroupsTableController(model: model)
         var requestedDeletion: BookGroup?
-        func render(_ sorting: Bool) {
+        func render() {
             UIView.performWithoutAnimation {
-                controller.render(isSorting: sorting, onRename: { _ in }, onDelete: { requestedDeletion = $0 })
+                controller.render(onRename: { _ in }, onDelete: { requestedDeletion = $0 })
                 controller.tableView.layoutIfNeeded()
             }
         }
@@ -679,46 +680,60 @@ final class ReaderV2CoreTests: XCTestCase {
         window.rootViewController = controller
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
-        render(false)
+        render()
         let table = try XCTUnwrap(controller.tableView)
         let firstPath = IndexPath(row: 0, section: 1)
         let lastPath = IndexPath(row: 2, section: 1)
         let firstCell = try XCTUnwrap(table.cellForRow(at: firstPath))
-        let firstLabel = try XCTUnwrap(firstCell.textLabel)
-        let originalX = firstLabel.convert(firstLabel.bounds, to: table).minX
         let ungrouped = try XCTUnwrap(table.cellForRow(at: IndexPath(row: 0, section: 0)))
-        let ungroupedLabel = try XCTUnwrap(ungrouped.textLabel)
-        let ungroupedX = ungroupedLabel.convert(ungroupedLabel.bounds, to: table).minX
+        XCTAssertTrue(table.dragInteractionEnabled)
+        XCTAssertTrue(table.dragDelegate === controller)
+        XCTAssertTrue(table.dropDelegate === controller)
+        XCTAssertFalse(table.isEditing)
+        XCTAssertFalse(firstCell.showsReorderControl, "不再显示编辑态手柄")
+        XCTAssertNil(controller.draggableGroup(at: IndexPath(row: 0, section: 0)))
+        XCTAssertEqual(controller.draggableGroup(at: firstPath)?.id, original[0].id)
+        XCTAssertEqual(controller.tableView(table, titleForFooterInSection: 1), NSLocalizedString("groups.reorder.hint", comment: ""))
+        XCTAssertNil(controller.tableView(table, titleForFooterInSection: 0))
+        XCTAssertFalse(controller.moveGroup(id: original[0].id, to: IndexPath(row: 0, section: 0)))
         let actions = try XCTUnwrap(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: firstPath))
         let delete = try XCTUnwrap(actions.actions.first)
         XCTAssertEqual(delete.style, .normal)
         XCTAssertEqual(delete.backgroundColor, .systemRed)
         XCTAssertFalse(actions.performsFirstActionWithFullSwipe)
-        render(true)
-        XCTAssertTrue(table.cellForRow(at: firstPath) === firstCell, "切换排序不能替换行")
-        XCTAssertFalse(firstCell.shouldIndentWhileEditing)
-        XCTAssertEqual(firstLabel.convert(firstLabel.bounds, to: table).minX, originalX, accuracy: 1)
-        XCTAssertEqual(ungroupedLabel.convert(ungroupedLabel.bounds, to: table).minX, ungroupedX, accuracy: 1)
-        XCTAssertFalse(controller.tableView(table, canMoveRowAt: IndexPath(row: 0, section: 0)))
-        XCTAssertEqual(controller.tableView(table, editingStyleForRowAt: firstPath), .none)
-        XCTAssertNil(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: firstPath))
+        let beforeDrop = await events.values
+        XCTAssertTrue(beforeDrop.isEmpty, "开始拖动或拒绝非法落点不能提交排序")
         UIView.performWithoutAnimation {
-            table.moveRow(at: firstPath, to: lastPath)
-            controller.tableView(table, moveRowAt: firstPath, to: lastPath)
+            XCTAssertTrue(controller.moveGroup(id: original[0].id, to: lastPath))
             table.layoutIfNeeded()
         }
         XCTAssertEqual(model.groups.map(\.id), [original[1].id, original[2].id, original[0].id])
-        render(true)
-        XCTAssertTrue(table.cellForRow(at: lastPath) === firstCell, "拖动后同步更新不能刷新可见行")
+        render()
+        XCTAssertTrue(table.cellForRow(at: lastPath) === firstCell, "放下后同步更新不能刷新可见行")
+        XCTAssertTrue(table.cellForRow(at: IndexPath(row: 0, section: 0)) === ungrouped)
         await model.waitForPendingWrites()
-        render(true)
+        render()
+        let persisted = try await repository.fetchGroups()
+        XCTAssertEqual(persisted.map(\.id), model.groups.map(\.id), "放下后无需完成按钮即可保存")
         XCTAssertTrue(table.cellForRow(at: lastPath) === firstCell, "排序落盘不应重新加载行")
-        render(false)
+        XCTAssertTrue(controller.moveGroup(id: original[0].id, to: lastPath))
+        await model.waitForPendingWrites()
+        let afterNoOp = await events.values
+        XCTAssertEqual(afterNoOp, ["reorder"], "原位放下不重复写库")
         // 动作捕获的是拖动前的 A，即使行号变化也不能误删现在位于首行的 B。
         delete.handler(delete, UIView()) { XCTAssertTrue($0) }
         XCTAssertEqual(requestedDeletion?.id, original[0].id)
         XCTAssertEqual(model.groups.count, 3, "弹确认前不删除数据或可见行")
         XCTAssertEqual(table.numberOfRows(inSection: 1), 3)
+        UIView.performWithoutAnimation {
+            XCTAssertTrue(controller.moveGroup(id: original[0].id, to: firstPath))
+            table.layoutIfNeeded()
+        }
+        await model.waitForPendingWrites()
+        render()
+        let reversed = try await repository.fetchGroups()
+        XCTAssertEqual(reversed.map(\.id), original.map(\.id), "向上拖回也按目标行保存")
+        XCTAssertTrue(table.cellForRow(at: firstPath) === firstCell)
     }
 
     @MainActor
@@ -733,7 +748,7 @@ final class ReaderV2CoreTests: XCTestCase {
         defer { window.isHidden = true; window.rootViewController = nil }
         func render() {
             UIView.performWithoutAnimation {
-                controller.render(isSorting: false, onRename: { _ in }, onDelete: { _ in })
+                controller.render(onRename: { _ in }, onDelete: { _ in })
                 controller.tableView.layoutIfNeeded()
             }
         }
@@ -787,7 +802,7 @@ final class ReaderV2CoreTests: XCTestCase {
         let delayed = ModuleReviewRepository(base: base, groupReadAttempts: attempts)
         let model = LibraryGroupsModel(repository: delayed, initialSnapshot: ([first, second], initialBooks),
             onGroupsChanged: { _ in })
-        XCTAssertTrue(model.hasLoadedData, "入场前已有完整快照，不能先隐藏排序入口或禁用加号")
+        XCTAssertTrue(model.hasLoadedData, "入场前已有完整快照，加号和列表无需等待重查")
         XCTAssertEqual(model.groups.map(\.id), [first.id, second.id])
         XCTAssertEqual(model.groupCounts[first.id], 1)
         XCTAssertEqual(model.ungroupedCount, 1)

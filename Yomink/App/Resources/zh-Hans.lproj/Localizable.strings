@@ -169,7 +169,7 @@
 "groups.name.message" = "请输入分组名称。";
 "groups.delete.title" = "删除分组";
 "groups.delete.message" = "删除分组后，分组下的书籍会移入未分组。";
-"groups.reorder" = "排序";
+"groups.reorder.hint" = "长按分组拖动调整顺序，松手自动保存。";
 "groups.section.custom" = "自定义分组";
 "groups.error.title" = "分组操作失败";
 
