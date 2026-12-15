@@ -129,6 +129,7 @@ struct ReaderProgressBridge: Sendable {
 final class ReaderProgressWriter {
     private let repository: any LibraryRepository
     private let openedAt: Date
+    private var lastSavedProgress: ReadingProgress?
     private var didRecordOpenHistory = false
     private var pending: Task<Void, Error>?
 
@@ -143,7 +144,10 @@ final class ReaderProgressWriter {
         let writing = Task {
             // 前一次失败不阻止下一次写入，也保留补记打开历史的机会。
             _ = try? await previous?.value
-            try await repository.saveReadingProgress(progress)
+            if lastSavedProgress != progress {
+                try await repository.saveReadingProgress(progress)
+                lastSavedProgress = progress
+            }
             if !didRecordOpenHistory {
                 try await repository.markBookOpened(id: progress.bookID, at: openedAt)
                 didRecordOpenHistory = true

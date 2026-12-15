@@ -322,6 +322,80 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testProgressWriterSkipsUnchangedSuccessfulSavesAndRetriesFailedSave() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let database = try AppDatabase.inMemory()
+        let repository = GRDBLibraryRepository(database: database)
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let writer = ReaderProgressWriter(repository: repository, openedAt: Date())
+        let initial = ReadingProgress(bookID: book.id, chapterID: nil, chapterOffset: 0, globalProgress: 0)
+        try await writer.save(initial).value
+        try await database.writer.write { db in
+            try db.execute(sql: "CREATE TRIGGER reject_progress BEFORE UPDATE ON reading_progress BEGIN SELECT RAISE(ABORT, '测试重复或失败写入'); END")
+        }
+        // 已成功的同一位置不应再触发任何更新。
+        try await writer.save(initial).value
+        let moved = ReadingProgress(bookID: book.id, chapterID: nil, chapterOffset: 5, globalProgress: 0.5)
+        do { try await writer.save(moved).value; XCTFail("变化的位置应尝试写入并报告失败") }
+        catch { }
+        try await database.writer.write { db in try db.execute(sql: "DROP TRIGGER reject_progress") }
+        try await writer.save(moved).value
+        let saved = try await repository.fetchReadingProgress(bookID: book.id)
+        XCTAssertEqual(saved?.chapterOffset, 5, "失败的请求不能被当成已经保存")
+    }
+
+    @MainActor
+    func testAutoReadPaginationPauseDoesNotResumeInBackgroundOrAfterStop() {
+        let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        scroll.contentSize = CGSize(width: 100, height: 1000)
+        let controller = ReaderAutoReadController()
+        controller.start(scrollView: scroll, speed: 60)
+        controller.pauseForPagination()
+        controller.pauseForBackground()
+        controller.resumeAfterPaginationIfNeeded(scrollView: scroll)
+        XCTAssertFalse(controller.hasDisplayLink)
+        controller.advance()
+        XCTAssertEqual(scroll.contentOffset.y, 0)
+        controller.resumeAfterBackgroundIfNeeded(scrollView: scroll)
+        XCTAssertTrue(controller.hasDisplayLink)
+        controller.pauseForPagination()
+        controller.stop()
+        controller.resumeAfterPaginationIfNeeded(scrollView: scroll)
+        XCTAssertFalse(controller.hasDisplayLink)
+        XCTAssertFalse(controller.isReading)
+    }
+
+    @MainActor
+    func testAutoReadWaitsForNativeTouchAndStartupDelayAndRechecksAppendedContent() async throws {
+        let scroll = AutoReadTrackingTestScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        scroll.contentSize = CGSize(width: 100, height: 1000)
+        let controller = ReaderAutoReadController()
+        defer { controller.stop() }
+        controller.start(scrollView: scroll, speed: 60)
+        scroll.tracking = true
+        controller.advance()
+        XCTAssertEqual(scroll.contentOffset.y, 0)
+        scroll.tracking = false
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(controller.hasDisplayLink, "轻触结束不能跳过剩余启动延时")
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertTrue(controller.hasDisplayLink)
+        controller.pauseForPagination()
+        controller.resumeAfterPaginationIfNeeded(scrollView: scroll)
+        scroll.contentOffset.y = 900
+        var reachedEnd = false
+        controller.onScrollTick = { scroll.contentSize.height = 2000 }
+        controller.onReachedEnd = { reachedEnd = true }
+        controller.advance()
+        XCTAssertFalse(reachedEnd, "追加章节后必须按新的最大偏移判断触底")
+        scroll.tracking = true
+        let offset = scroll.contentOffset
+        controller.advance()
+        XCTAssertEqual(scroll.contentOffset, offset)
+    }
+
+    @MainActor
     func testAutoReadUsesPointsPerSecondAtThirtySixtyAnd120FramesPerSecond() {
         func distance(frames: Int, speed: Double) -> CGFloat {
             let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
@@ -356,10 +430,10 @@ final class ReaderV2CoreTests: XCTestCase {
         controller.resumeAfterBackgroundIfNeeded(scrollView: scroll)
         controller.advance(elapsedTime: 1.0 / 60)
         XCTAssertEqual(scroll.contentOffset.y - before, 1, accuracy: 0.001)
-        controller.pauseForUserInteraction()
+        controller.pauseForPagination()
         controller.advance(elapsedTime: 1)
         XCTAssertEqual(scroll.contentOffset.y, before + 1, accuracy: 0.001)
-        controller.resumeAfterUserInteractionIfNeeded(scrollView: scroll)
+        controller.resumeAfterPaginationIfNeeded(scrollView: scroll)
         controller.updateSpeed(120)
         controller.advance(elapsedTime: 1.0 / 60)
         XCTAssertEqual(scroll.contentOffset.y, before + 3, accuracy: 0.001)
@@ -4479,6 +4553,116 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    private func makeReadyAutoReadReader(mode: ReaderSettings.PageMode) async throws -> (ReaderV2ViewController, UIWindow) {
+        let fixture = try makeFileBackedBookFixture()
+        let source = fixture.fileStore.contentURL(for: fixture.book.id)
+        let body = "第一章 开始\n" + String(repeating: "这是验证自动阅读位置与容器切换的正文。\n", count: 140)
+            + "第二章 结束\n" + String(repeating: "最后一章的正文。\n", count: 100)
+        try body.write(to: source, atomically: true, encoding: .utf8)
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository).importBook(from: source)
+        let settings = ReaderSettings(pageMode: mode)
+        try await repository.saveReaderSettings(settings)
+        let reader = ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: repository,
+            onClose: {}, onStatusBarHiddenChange: { _ in })
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = reader
+        window.makeKeyAndVisible()
+        reader.beginAppearanceTransition(true, animated: false)
+        reader.endAppearanceTransition()
+        do {
+            try await waitForImportUI {
+                reader.view.frame = window.bounds
+                reader.view.setNeedsLayout()
+                reader.view.layoutIfNeeded()
+                return reader.children.contains { ($0 as? any ReaderContainerProtocol)?.currentPageModel?.isNormal == true }
+            }
+        } catch {
+            window.isHidden = true
+            window.rootViewController = nil
+            throw error
+        }
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        return (reader, window)
+    }
+
+    @MainActor
+    func testAutoReadStartsInPlaceAndStopsAtFinalChapterReleasingIdleTimer() async throws {
+        let originalIdle = UIApplication.shared.isIdleTimerDisabled
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .scroll)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            UIApplication.shared.isIdleTimerDisabled = originalIdle
+        }
+        let scroll = try XCTUnwrap(reader.children.compactMap { $0 as? ReaderScrollContainer }.first)
+        let path = try XCTUnwrap(scroll.tableView.indexPathsForVisibleRows?.first)
+        let cell = try XCTUnwrap(scroll.tableView.cellForRow(at: path))
+        reader.requestStartAutoReading()
+        try await waitForImportUI { reader.isAutoReading }
+        XCTAssertTrue(scroll.tableView.cellForRow(at: path) === cell, "原地启动不能重建可见 cell")
+        XCTAssertFalse(reader.view.gestureRecognizers?.contains { $0 is UILongPressGestureRecognizer && ($0 as? UILongPressGestureRecognizer)?.minimumPressDuration == 0 } ?? false)
+        try await waitForImportUI { scroll.sections.last?.chapterIndex == 1 }
+        let table = scroll.tableView
+        let bottom = max(-table.adjustedContentInset.top, table.contentSize.height + table.adjustedContentInset.bottom - table.bounds.height)
+        table.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
+        try await waitForImportUI { !reader.isAutoReading }
+        XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled, "末章停止后必须释放自动阅读的常亮请求")
+    }
+
+    @MainActor
+    func testAutoReadViewportReflowStaysPausedInBackgroundAndResumesAfterDisplay() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .scroll)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        }
+        reader.requestStartAutoReading()
+        try await waitForImportUI { reader.isAutoReading }
+        let scroll = try XCTUnwrap(reader.children.compactMap { $0 as? ReaderScrollContainer }.first)
+        reader.view.frame.size.width = 350
+        reader.view.setNeedsLayout()
+        reader.view.layoutIfNeeded()
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        // 重排可以在后台完成，但绝不能重启时钟或移动新旧列表。
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertTrue(reader.isAutoReading)
+        let afterDisplay = scroll.tableView.contentOffset
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(scroll.tableView.contentOffset, afterDisplay)
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        let beforeResume = scroll.tableView.contentOffset.y
+        try await waitForImportUI { scroll.tableView.contentOffset.y > beforeResume + 1 }
+        let panel = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? ReaderV2AutoReadPanelView }.first)
+        panel.exitButton.sendActions(for: .touchUpInside)
+        XCTAssertFalse(reader.isAutoReading)
+    }
+
+    @MainActor
+    func testAutoReadExitKeepsScrollContainerUntilPagedOrCurlPageIsReady() async throws {
+        for mode in [ReaderSettings.PageMode.paged, .curl] {
+            let (reader, window) = try await makeReadyAutoReadReader(mode: mode)
+            defer { window.isHidden = true; window.rootViewController = nil }
+            reader.requestStartAutoReading()
+            try await waitForImportUI { reader.isAutoReading }
+            let scroll = try XCTUnwrap(reader.children.compactMap { $0 as? ReaderScrollContainer }.first)
+            let panel = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? ReaderV2AutoReadPanelView }.first)
+            panel.exitButton.sendActions(for: .touchUpInside)
+            XCTAssertFalse(reader.isAutoReading)
+            XCTAssertTrue(reader.children.contains { $0 === scroll }, "目标页尚未分页完成前保留原画面")
+            try await waitForImportUI {
+                reader.view.layoutIfNeeded()
+                return reader.children.contains {
+                    guard let container = $0 as? any ReaderContainerProtocol else { return false }
+                    return container.turnPageType == ReaderThemeManager.turnPageType(from: ReaderSettings(pageMode: mode))
+                        && container.currentPageModel?.isNormal == true
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testAutoReadPreparationCannotStartAfterLeavingOrBackgrounding() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
@@ -4532,6 +4716,9 @@ final class ReaderV2CoreTests: XCTestCase {
     @MainActor
     func testAutoReadPanelSurvivesAppSwitcherWhileScrollingPauses() async throws {
         let fixture = try makeFileBackedBookFixture()
+        let source = fixture.fileStore.contentURL(for: fixture.book.id)
+        try ("第一章 开始\n" + String(repeating: "用长正文验证切后台时保留自动阅读面板，不提前触发全书结束。\n", count: 180))
+            .write(to: source, atomically: true, encoding: .utf8)
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
             .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
@@ -4874,11 +5061,14 @@ final class ReaderV2CoreTests: XCTestCase {
     @MainActor
     func testBackgroundNotificationFlushesManualReadingProgress() async throws {
         let fixture = try makeFileBackedBookFixture()
+        let source = fixture.fileStore.contentURL(for: fixture.book.id)
+        try ("第一章 开始\n" + String(repeating: "用足够长的正文验证手动滚动后退后台保存精确位置。\n", count: 160))
+            .write(to: source, atomically: true, encoding: .utf8)
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
         let book = try await service.importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let chapters = try await repository.fetchChapters(bookID: book.id)
-        let firstChapter = try XCTUnwrap(chapters.first)
+        try await repository.saveReaderSettings(ReaderSettings(pageMode: .scroll))
         let controller = ReaderV2ViewController(
             book: book, fileStore: fixture.fileStore, repository: repository,
             onClose: {}, onStatusBarHiddenChange: { _ in }
@@ -4889,7 +5079,7 @@ final class ReaderV2CoreTests: XCTestCase {
         defer { window.isHidden = true; window.rootViewController = nil }
         try await waitForImportUI { controller.viewIfLoaded?.window != nil }
         controller.view.layoutIfNeeded()
-        // 首章读取、分页和首次进度写入全部完成后，再覆盖数据库以验证后台刷新。
+        // 首次进度写入完成后移动真实视口，验证后台保存最新的行锚点。
         let openDeadline = Date().addingTimeInterval(10)
         while try await repository.fetchReadingHistory(limit: 1).isEmpty, Date() < openDeadline {
             try await Task.sleep(nanoseconds: 10_000_000)
@@ -4898,19 +5088,20 @@ final class ReaderV2CoreTests: XCTestCase {
         let openedProgress = try XCTUnwrap(progressAfterOpening)
         let historyAfterOpening = try await repository.fetchReadingHistory(limit: 1)
         XCTAssertFalse(historyAfterOpening.isEmpty)
-        let sentinel = max(firstChapter.byteLength - 1, 1)
-        XCTAssertNotEqual(openedProgress.chapterOffset, Int64(sentinel), "覆盖值必须区别于当前阅读位置")
-        try await repository.saveReadingProgress(ReadingProgress(
-            bookID: book.id, chapterID: firstChapter.id, chapterOffset: Int64(sentinel), globalProgress: 1
-        ))
+        let scroll = try XCTUnwrap(controller.children.compactMap { $0 as? ReaderScrollContainer }.first)
+        scroll.tableView.setContentOffset(CGPoint(x: 0, y: 180), animated: false)
+        scroll.tableView.layoutIfNeeded()
+        let visible = try XCTUnwrap(scroll.topVisiblePageModel())
+        let expected = try XCTUnwrap(ReaderProgressBridge(book: book, chapters: chapters).readingProgress(from: visible))
+        XCTAssertNotEqual(expected.chapterOffset, openedProgress.chapterOffset)
         NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
         var restoredOffset: Int64?
         for _ in 0..<200 {
             restoredOffset = try await repository.fetchReadingProgress(bookID: book.id)?.chapterOffset
-            if restoredOffset == openedProgress.chapterOffset { break }
+            if restoredOffset == expected.chapterOffset { break }
             try await Task.sleep(nanoseconds: 10_000_000)
         }
-        XCTAssertEqual(restoredOffset, openedProgress.chapterOffset)
+        XCTAssertEqual(restoredOffset, expected.chapterOffset)
     }
 
     func testPageIndexUsesProgressTimesPageCountAndClamps() {
@@ -7652,11 +7843,11 @@ final class ReaderV2CoreTests: XCTestCase {
             controller.onScrollTick = { ticks += 1 }
             controller.onProgressSaveNeeded = { saves += 1 }
             controller.start(scrollView: scroll, speed: 60)
-            for _ in 0..<(frames * 2) {
+            for _ in 0..<(frames * 10) {
                 controller.advance(elapsedTime: 1.0 / Double(frames))
             }
-            XCTAssertEqual(scroll.contentOffset.y, 120, accuracy: 0.001)
-            XCTAssertEqual(ticks, 20)
+            XCTAssertEqual(scroll.contentOffset.y, 600, accuracy: 0.001)
+            XCTAssertEqual(ticks, 100)
             XCTAssertEqual(saves, 2)
             controller.pauseForBackground()
             XCTAssertEqual(saves, 3)
@@ -7682,20 +7873,23 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testReaderAutoReadControllerStaysReadingAtContentEndWithoutContinuation() {
+    func testReaderAutoReadControllerStopsWhenOwnerConfirmsFinalContentEnd() {
         let scrollView = UIScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
-        scrollView.contentSize = CGSize(width: 100, height: 95)
+        scrollView.contentSize = CGSize(width: 100, height: 1000)
         let controller = ReaderAutoReadController()
         var reachedEndCount = 0
-        controller.onReachedEnd = {
+        controller.onReachedEnd = { [weak controller] in
             reachedEndCount += 1
+            controller?.stop()
         }
 
         controller.start(scrollView: scrollView, speed: ReaderSettings.defaultAutoReadSpeed)
+        scrollView.contentOffset.y = 900
         controller.advance()
 
         XCTAssertEqual(reachedEndCount, 1)
-        XCTAssertTrue(controller.isReading)
+        XCTAssertFalse(controller.isReading)
+        XCTAssertFalse(controller.hasDisplayLink)
     }
 
     @MainActor
@@ -7703,6 +7897,7 @@ final class ReaderV2CoreTests: XCTestCase {
         let scrollView = UIScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
         scrollView.contentSize = CGSize(width: 100, height: 95)
         let controller = ReaderAutoReadController()
+        defer { controller.stop() }
         var reachedEndCount = 0
         controller.onReachedEnd = {
             reachedEndCount += 1
@@ -8692,4 +8887,10 @@ private actor GroupWriteEvents {
 private actor BookSearchRequests {
     private(set) var values: [String] = []
     func record(_ value: String) { values.append(value) }
+}
+
+@MainActor
+private final class AutoReadTrackingTestScrollView: UIScrollView {
+    var tracking = false
+    override var isTracking: Bool { tracking }
 }

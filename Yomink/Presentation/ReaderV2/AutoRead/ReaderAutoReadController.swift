@@ -12,7 +12,7 @@ final class ReaderAutoReadController {
     private var offsetRemainder: CGFloat = 0
     private(set) var isReading = false
     private(set) var isPausedForBackground = false
-    private(set) var isPausedForUserInteraction = false
+    private(set) var isPausedForPagination = false
     private(set) var speed: CGFloat = CGFloat(ReaderSettings.default.autoReadSpeed)
 
     var onScrollTick: (() -> Void)?
@@ -32,12 +32,13 @@ final class ReaderAutoReadController {
         scrollView: UIScrollView,
         speed: Double
     ) {
+        invalidateDisplayLink()
         self.scrollView = scrollView
         offsetRemainder = 0
         self.speed = Self.normalizedSpeed(speed)
         isReading = true
         isPausedForBackground = false
-        isPausedForUserInteraction = false
+        isPausedForPagination = false
         maintenanceElapsed = 0.1
         progressSaveElapsed = 0
         scheduleDisplayLinkStart()
@@ -49,7 +50,7 @@ final class ReaderAutoReadController {
         invalidateDisplayLink()
         isReading = false
         isPausedForBackground = false
-        isPausedForUserInteraction = false
+        isPausedForPagination = false
         scrollView = nil
     }
 
@@ -72,30 +73,26 @@ final class ReaderAutoReadController {
         self.scrollView = scrollView
         offsetRemainder = 0
         isPausedForBackground = false
-        if !isPausedForUserInteraction {
+        if !isPausedForPagination {
             startDisplayLinkIfNeeded()
         }
     }
 
-    func pauseForUserInteraction() {
-        guard isReading else {
-            return
-        }
-        isPausedForUserInteraction = true
+    func pauseForPagination() {
+        guard isReading else { return }
+        pendingStartTask?.cancel()
+        pendingStartTask = nil
+        invalidateDisplayLink()
         offsetRemainder = 0
+        isPausedForPagination = true
     }
 
-    func resumeAfterUserInteractionIfNeeded(scrollView: UIScrollView) {
-        guard isReading,
-              isPausedForUserInteraction else {
-            return
-        }
+    func resumeAfterPaginationIfNeeded(scrollView: UIScrollView) {
+        guard isReading, isPausedForPagination else { return }
         self.scrollView = scrollView
         offsetRemainder = 0
-        isPausedForUserInteraction = false
-        if !isPausedForBackground {
-            startDisplayLinkIfNeeded()
-        }
+        isPausedForPagination = false
+        if !isPausedForBackground { startDisplayLinkIfNeeded() }
     }
 
     func updateSpeed(_ speed: Double) {
@@ -105,7 +102,7 @@ final class ReaderAutoReadController {
     func advance(elapsedTime: TimeInterval = 1.0 / 60) {
         guard isReading,
               let scrollView,
-              !isPausedForUserInteraction,
+              !isPausedForPagination,
               !isPausedForBackground,
               elapsedTime.isFinite, elapsedTime > 0,
               !scrollView.isDragging,
@@ -132,19 +129,19 @@ final class ReaderAutoReadController {
         )
         // UIScrollView 会按物理像素取整，保留未消耗的小数位移，低速时也不随帧率改变速度。
         offsetRemainder = nextOffsetY - scrollView.contentOffset.y
-        // 显示帧只移动内容；章节预取、页码通知降到每秒十次，精确进度每秒保存一次。
+        // 显示帧只移动内容；章节预取、页码通知降到每秒十次，精确进度每五秒保存一次。
         maintenanceElapsed += elapsedTime
         progressSaveElapsed += elapsedTime
         if maintenanceElapsed >= 0.1 - 0.000_001 {
             maintenanceElapsed = 0
             onScrollTick?()
-            guard isReading else { return }
-            let pageHeight = Self.autoReadPageHeight(for: scrollView)
-            if scrollView.contentOffset.y + pageHeight >= scrollView.contentSize.height {
+            guard isReading, !isPausedForPagination else { return }
+            // 预取回调可能刚追加章节，必须按追加后的实际内容高度判断。
+            if scrollView.contentOffset.y >= Self.maxOffsetY(for: scrollView) - 0.5 {
                 onReachedEnd?()
             }
         }
-        if isReading, progressSaveElapsed >= 1 - 0.000_001 {
+        if isReading, !isPausedForPagination, progressSaveElapsed >= 5 - 0.000_001 {
             progressSaveElapsed = 0
             onProgressSaveNeeded?()
         }
@@ -163,17 +160,6 @@ final class ReaderAutoReadController {
         )
     }
 
-    private static func autoReadPageHeight(for scrollView: UIScrollView) -> CGFloat {
-        let footerHeight = (scrollView as? UITableView)?.tableFooterView?.bounds.height ?? 0
-        return max(
-            1,
-            scrollView.bounds.height
-                - scrollView.adjustedContentInset.bottom
-                - footerHeight
-                - 5
-        )
-    }
-
     static func normalizedSpeed(_ speed: Double) -> CGFloat {
         CGFloat(ReaderSettings.normalizedAutoReadSpeed(speed))
     }
@@ -181,12 +167,13 @@ final class ReaderAutoReadController {
     private func scheduleDisplayLinkStart() {
         pendingStartTask?.cancel()
         pendingStartTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            guard let self,
-                  !Task.isCancelled,
-                  self.isReading,
+            do { try await Task.sleep(nanoseconds: 350_000_000) }
+            catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.pendingStartTask = nil
+            guard self.isReading,
                   !self.isPausedForBackground,
-                  !self.isPausedForUserInteraction else {
+                  !self.isPausedForPagination else {
                 return
             }
             self.startDisplayLinkIfNeeded()

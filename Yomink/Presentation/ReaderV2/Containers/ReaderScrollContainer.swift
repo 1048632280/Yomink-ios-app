@@ -39,6 +39,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
     var onLoadPreviousChapter: (() -> Void)?
     var onLoadNextChapter: (() -> Void)?
     var onScrollBegan: (() -> Void)?
+    var onManualScrollFinished: (() -> Void)?
 
     var turnPageType: ReaderTurnPageType {
         .verticalContinuous
@@ -836,11 +837,13 @@ extension ReaderScrollContainer: UITableViewDataSource, UITableViewDelegate {
         onScrollBegan?()
     }
 
-    func scrollViewDidEndDragging(_: UIScrollView, willDecelerate _: Bool) {
+    func scrollViewDidEndDragging(_: UIScrollView, willDecelerate: Bool) {
+        guard !willDecelerate else { return }
         notifyVisiblePageIfNeeded(
             preferredPageModel: topVisiblePageModel(),
             allowsProgressChange: true
         )
+        onManualScrollFinished?()
     }
 
     func scrollViewDidEndDecelerating(_: UIScrollView) {
@@ -848,6 +851,7 @@ extension ReaderScrollContainer: UITableViewDataSource, UITableViewDelegate {
             preferredPageModel: topVisiblePageModel(),
             allowsProgressChange: true
         )
+        onManualScrollFinished?()
     }
 
     func scrollViewDidEndScrollingAnimation(_: UIScrollView) {
