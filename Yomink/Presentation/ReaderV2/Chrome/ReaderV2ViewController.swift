@@ -1484,9 +1484,13 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             guard let self, self.openGeneration == generation else { return }
             self.scrollChapterFailures[chapterIndex] = error
             readerV2Logger.error("ReaderV2 scroll chapter load failed: \(error.localizedDescription, privacy: .public)")
-            if self.autoReadController.isReading, self.waitingAutoReadChapterIndex == chapterIndex {
-                self.stopAutoReading(animated: true)
-                self.showError(error)
+            if self.waitingAutoReadChapterIndex == chapterIndex {
+                self.waitingAutoReadChapterIndex = nil
+                // 后台只记录失败，保留分页暂停；回到前台检查触底后再停机提示。
+                if self.autoReadController.isReading, self.isViewVisible, self.isApplicationActive {
+                    self.stopAutoReading(animated: true)
+                    self.showError(error)
+                }
             }
         }
     }
@@ -1530,11 +1534,13 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             return
         }
         let scrollContainer = activeContainer as? ReaderScrollContainer
-        let retained = ReaderPageCalculator.cachedChapterIndexes(
+        var retained = ReaderPageCalculator.cachedChapterIndexes(
             around: currentPageModel.chapterIndex,
             chapterCount: chapters.count,
             visibleIndexes: scrollContainer?.visibleChapterIndexes ?? []
         )
+        // 等待中的章节拥有独立于可见范围的存活期，不能被排队的淘汰请求取消。
+        if let waitingAutoReadChapterIndex { retained.insert(waitingAutoReadChapterIndex) }
         chapterPreloader.retainChapters(retained)
         scrollContainer?.retainChapters(retained)
         loadedScrollChapterIndexes.removeAll { !retained.contains($0) }
@@ -2564,6 +2570,22 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         guard let scrollContainer = activeContainer as? ReaderScrollContainer else {
             return
         }
+        if let waiting = waitingAutoReadChapterIndex, !chapterPreloader.isLoading(waiting) {
+            // 任务若已取消或结束却未交付，解除旧等待，再按当前视口重新决定加载或停止。
+            waitingAutoReadChapterIndex = nil
+        }
+        if autoReadController.isReading, autoReadController.isPausedForPagination, !isReflowingAutoRead,
+           waitingAutoReadChapterIndex == nil {
+            let table = scrollContainer.tableView
+            let bottom = max(-table.adjustedContentInset.top,
+                table.contentSize.height + table.adjustedContentInset.bottom - table.bounds.height)
+            if table.contentOffset.y >= bottom - 0.5 {
+                autoReadReachedLoadedContentEnd()
+            } else {
+                _ = loadNextScrollChapterIfNeeded()
+            }
+        }
+        // 先处理丢失的等待任务与已记录的失败，不能先开钟再等下一帧发现错误。
         autoReadController.resumeAfterBackgroundIfNeeded(scrollView: scrollContainer.tableView)
         resumeAutoReadAfterPaginationIfPossible()
         updateMenuState()
@@ -2592,7 +2614,8 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     }
 
     private func autoReadReachedLoadedContentEnd() {
-        guard autoReadController.isReading, !isReflowingAutoRead, let currentPageModel else { return }
+        guard autoReadController.isReading, !isReflowingAutoRead, isViewVisible, isApplicationActive,
+              let currentPageModel else { return }
         let next = (loadedScrollChapterIndexes.last ?? currentPageModel.chapterIndex) + 1
         guard chapters.indices.contains(next) else {
             stopAutoReading(animated: true)

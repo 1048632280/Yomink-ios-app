@@ -247,11 +247,12 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
             let location = map.displayUTF16Index(containingOriginalByteOffset: byteOffset)
             let localIndex = min(max(location - range.location, 0), max(range.length - 1, 0))
             cell.layoutIfNeeded()
-            if let textRect = cell.textView.textRects(for: NSRange(location: localIndex, length: 1)).first {
+            // 切片开头保留行顶定位；选区矩形带高亮扩边，不能拿它把视口推回上一切片。
+            if localIndex > 0, let textRect = cell.textView.textRects(for: NSRange(location: localIndex, length: 1)).first {
                 let tableRect = cell.textView.convert(textRect, to: tableView)
                 let anchoredOffset = CGPoint(
                     x: targetOffset.x,
-                    y: tableRect.minY - tableView.adjustedContentInset.top
+                    y: max(targetOffset.y, tableRect.minY - tableView.adjustedContentInset.top)
                 )
                 finalOffset = clampedContentOffset(anchoredOffset)
             }
@@ -544,10 +545,10 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
 
     private func topReadingInset() -> CGFloat {
         if widgetVisibility.chapterTitle {
-            return ReaderPageWidgetLayout.titleFrame(
+            return max(layout.topMargin, ReaderPageWidgetLayout.titleFrame(
                 screenSize: view.bounds.size,
                 layout: layout
-            ).maxY
+            ).maxY)
         }
         return layout.topMargin
     }
@@ -563,7 +564,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
                 screenSize: view.bounds.size,
                 layout: layout
             )
-            return max(0, view.bounds.height - bottomFrame.minY)
+            return max(layout.bottomMargin, view.bounds.height - bottomFrame.minY)
         }
         return layout.bottomMargin
     }
