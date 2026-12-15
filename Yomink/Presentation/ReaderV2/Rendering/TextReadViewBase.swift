@@ -35,6 +35,7 @@ class TextReadViewBase: UIView {
     }
     var contentColor = UIColor.label {
         didSet {
+            guard !oldValue.isEqual(contentColor) else { return }
             applyContentColor()
         }
     }

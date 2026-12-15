@@ -274,6 +274,20 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         updateWidgetAppearance()
     }
 
+    func updateWidgetVisibility(_ visibility: ReaderSettings.WidgetVisibility) {
+        guard visibility != widgetVisibility else { return }
+        // 只改变上下覆盖层和阅读 inset，不重载正文，也不跳到分页切片开头。
+        let anchor = visualAnchor()
+        let wasProgrammatic = isProgrammaticScroll
+        isProgrammaticScroll = true
+        defer { isProgrammaticScroll = wasProgrammatic }
+        widgetVisibility = visibility
+        updateWidgetAppearance()
+        updateTableInsets()
+        tableView.layoutIfNeeded()
+        restoreVisualAnchor(anchor)
+    }
+
     func indexPath(for pageModel: ReaderPageModel) -> IndexPath? {
         for sectionIndex in sections.indices {
             let section = sections[sectionIndex]

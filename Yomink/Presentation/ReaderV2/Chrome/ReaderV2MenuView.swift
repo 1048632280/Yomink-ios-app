@@ -23,7 +23,6 @@ final class ReaderV2MenuView: UIView {
     private let topBar = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
     private let bottomBar = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
     private let titleLabel = UILabel()
-    private let progressLabel = UILabel()
     private let progressTooltipView = UIView()
     private let progressTooltipLabel = UILabel()
     private let floatingActionStack = UIStackView()
@@ -33,7 +32,8 @@ final class ReaderV2MenuView: UIView {
     private var menuTransitionID = 0
     private var isAnimatingMenu = false
     private var isTrackingProgressSlider = false
-    private var lastChapterTitle = ""
+    private var tooltipTransitionID = 0
+    private var dragStartProgress: (chapter: Double, global: Double, page: Int)?
     private var lastChapterProgress: Double = 0
     private var lastGlobalProgress: Double = 0
     private var lastPageIndex = 0
@@ -61,6 +61,7 @@ final class ReaderV2MenuView: UIView {
     var onProgressSliderBegan: (() -> Void)?
     var onProgressSliderChanged: ((Double) -> Void)?
     var onProgressSliderFinished: ((Double) -> Void)?
+    var onProgressSliderCancelled: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -115,22 +116,16 @@ final class ReaderV2MenuView: UIView {
     }
 
     func updateProgress(
-        chapterTitle: String,
+        chapterTitle _: String,
         chapterProgress: Double,
         globalProgress: Double,
         pageIndex: Int,
         pageCount: Int
     ) {
-        lastChapterTitle = chapterTitle
         lastChapterProgress = ReaderPageModel.clampedProgress(chapterProgress)
         lastGlobalProgress = ReaderPageModel.clampedProgress(globalProgress)
         lastPageIndex = max(pageIndex, 0)
         lastPageCount = max(pageCount, 1)
-        progressLabel.text = progressText(
-            chapterTitle: chapterTitle,
-            chapterProgress: lastChapterProgress,
-            globalProgress: lastGlobalProgress
-        )
         progressTooltipLabel.text = progressTooltipText(
             chapterProgress: lastChapterProgress,
             pageIndex: lastPageIndex
@@ -152,11 +147,6 @@ final class ReaderV2MenuView: UIView {
         lastChapterProgress = chapterProgress
         lastGlobalProgress = globalProgress
         lastPageIndex = pageIndex
-        progressLabel.text = progressText(
-            chapterTitle: lastChapterTitle,
-            chapterProgress: chapterProgress,
-            globalProgress: globalProgress
-        )
         progressTooltipLabel.text = progressTooltipText(
             chapterProgress: chapterProgress,
             pageIndex: pageIndex
@@ -165,8 +155,9 @@ final class ReaderV2MenuView: UIView {
     }
 
     func updateAutoRead(isReading: Bool) {
-        autoReadButton.setImage(UIImage(systemName: "circle"), for: .normal)
-        autoReadButton.isSelected = isReading
+        autoReadButton.isSelected = false
+        autoReadButton.setImage(UIImage(systemName: isReading ? "pause.circle" : "circle"), for: .normal)
+        autoReadButton.accessibilityValue = NSLocalizedString(isReading ? "reader.autoRead.running" : "reader.autoRead.stopped", comment: "")
     }
 
     func updateDarkMode(isDark: Bool) {
@@ -210,7 +201,7 @@ final class ReaderV2MenuView: UIView {
         setNavigationButton(nextChapterButton, enabled: canGoNext)
     }
 
-    func apply(chromeTheme _: ReaderChromeTheme) {
+    func applyMenuStyle() {
         topBar.effect = nil
         topBar.backgroundColor = MenuStyle.barBackgroundColor
         topBar.contentView.backgroundColor = MenuStyle.barBackgroundColor
@@ -222,7 +213,6 @@ final class ReaderV2MenuView: UIView {
         progressTooltipView.backgroundColor = MenuStyle.progressTooltipBackgroundColor
 
         titleLabel.textColor = MenuStyle.secondaryTextColor
-        progressLabel.textColor = MenuStyle.secondaryTextColor
 
         [
             closeButton,
@@ -240,8 +230,13 @@ final class ReaderV2MenuView: UIView {
             settingsButton
         ].forEach { button in
             button.tintColor = MenuStyle.secondaryTextColor
-            button.setTitleColor(MenuStyle.secondaryTextColor, for: .normal)
-            button.setTitleColor(MenuStyle.primaryTextColor, for: .highlighted)
+            if var configuration = button.configuration {
+                configuration.baseForegroundColor = MenuStyle.secondaryTextColor
+                button.configuration = configuration
+            } else {
+                button.setTitleColor(MenuStyle.secondaryTextColor, for: .normal)
+                button.setTitleColor(MenuStyle.primaryTextColor, for: .highlighted)
+            }
         }
 
         [
@@ -288,6 +283,7 @@ final class ReaderV2MenuView: UIView {
 
         menuTransitionID += 1
         let transitionID = menuTransitionID
+        if !bottom && isTrackingProgressSlider { progressSliderTouchCancelled() }
         isMenuVisible = top || bottom || floatingActions
         isTopBarVisible = top
         isBottomBarVisible = bottom
@@ -426,7 +422,7 @@ final class ReaderV2MenuView: UIView {
         configureProgressTooltip()
         configureFloatingActionButtons()
         configureMoreMenu()
-        apply(chromeTheme: .standard)
+        applyMenuStyle()
     }
 
     private func configureTopBar() {
@@ -520,15 +516,10 @@ final class ReaderV2MenuView: UIView {
         progressSlider.addTarget(
             self,
             action: #selector(progressSliderTouchFinished),
-            for: [.touchUpInside, .touchUpOutside, .touchCancel]
+            for: [.touchUpInside, .touchUpOutside]
         )
+        progressSlider.addTarget(self, action: #selector(progressSliderTouchCancelled), for: .touchCancel)
         progressSlider.translatesAutoresizingMaskIntoConstraints = false
-
-        progressLabel.font = .preferredFont(forTextStyle: .footnote)
-        progressLabel.adjustsFontForContentSizeCategory = true
-        progressLabel.textAlignment = .center
-        progressLabel.numberOfLines = 2
-        progressLabel.translatesAutoresizingMaskIntoConstraints = false
 
         catalogButton.setImage(UIImage(systemName: "list.bullet"), for: .normal)
         catalogButton.setTitle(NSLocalizedString("reader.catalog", comment: ""), for: .normal)
@@ -844,40 +835,22 @@ final class ReaderV2MenuView: UIView {
             UIImage.SymbolConfiguration(pointSize: 18, weight: .regular),
             forImageIn: .normal
         )
-        button.titleLabel?.font = .preferredFont(forTextStyle: .caption1)
-        button.titleLabel?.adjustsFontForContentSizeCategory = true
-        button.titleLabel?.textAlignment = .center
-        button.contentHorizontalAlignment = .center
-        button.contentVerticalAlignment = .center
-        alignImageAboveTitle(button, spacing: 4)
-        button.contentEdgeInsets = UIEdgeInsets(top: 12, left: 0, bottom: 0, right: 0)
-        button.translatesAutoresizingMaskIntoConstraints = false
-    }
-
-    private func alignImageAboveTitle(
-        _ button: UIButton,
-        spacing: CGFloat
-    ) {
-        guard let imageView = button.imageView,
-              let titleLabel = button.titleLabel
-        else {
-            return
+        var configuration = UIButton.Configuration.plain()
+        configuration.title = button.title(for: .normal)
+        configuration.image = button.image(for: .normal)
+        configuration.baseForegroundColor = MenuStyle.primaryTextColor
+        configuration.imagePlacement = .top
+        configuration.imagePadding = 4
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 0, bottom: 0, trailing: 0)
+        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 18, weight: .regular)
+        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var result = attributes
+            result.font = UIFont.preferredFont(forTextStyle: .caption1)
+            return result
         }
-
-        let imageSize = imageView.intrinsicContentSize
-        let titleSize = titleLabel.intrinsicContentSize
-        button.imageEdgeInsets = UIEdgeInsets(
-            top: -(titleSize.height + spacing),
-            left: 0,
-            bottom: 0,
-            right: -titleSize.width
-        )
-        button.titleEdgeInsets = UIEdgeInsets(
-            top: 0,
-            left: -imageSize.width,
-            bottom: -(imageSize.height + spacing),
-            right: 0
-        )
+        button.configuration = configuration
+        button.titleLabel?.adjustsFontForContentSizeCategory = true
+        button.translatesAutoresizingMaskIntoConstraints = false
     }
 
     private func applyMenuPosition() {
@@ -899,6 +872,8 @@ final class ReaderV2MenuView: UIView {
     }
 
     private func setProgressTooltipVisible(_ visible: Bool) {
+        tooltipTransitionID += 1
+        let transitionID = tooltipTransitionID
         if visible {
             progressTooltipView.isHidden = false
         }
@@ -908,10 +883,9 @@ final class ReaderV2MenuView: UIView {
             options: [.beginFromCurrentState, .curveEaseOut]
         ) {
             self.progressTooltipView.alpha = visible ? 1 : 0
-        } completion: { _ in
-            if !visible {
-                self.progressTooltipView.isHidden = true
-            }
+        } completion: { [weak self] _ in
+            guard let self, self.tooltipTransitionID == transitionID else { return }
+            self.progressTooltipView.isHidden = !visible
         }
     }
 
@@ -921,19 +895,6 @@ final class ReaderV2MenuView: UIView {
             return 0
         }
         return min(max(Int((Double(last) * chapterProgress).rounded()), 0), last)
-    }
-
-    private func progressText(
-        chapterTitle: String,
-        chapterProgress: Double,
-        globalProgress: Double
-    ) -> String {
-        String(
-            format: NSLocalizedString("reader.progress.format", comment: ""),
-            chapterTitle,
-            ReadingProgressFormatter.percentString(from: chapterProgress),
-            ReadingProgressFormatter.percentString(from: globalProgress)
-        )
     }
 
     private func progressTooltipText(
@@ -1025,6 +986,7 @@ final class ReaderV2MenuView: UIView {
     }
 
     @objc private func progressSliderTouchBegan() {
+        dragStartProgress = (lastChapterProgress, lastGlobalProgress, lastPageIndex)
         isTrackingProgressSlider = true
         let progress = ReaderPageModel.clampedProgress(Double(progressSlider.value))
         updateProgressPreview(
@@ -1048,9 +1010,23 @@ final class ReaderV2MenuView: UIView {
     }
 
     @objc private func progressSliderTouchFinished() {
+        guard isTrackingProgressSlider else { return }
+        dragStartProgress = nil
         isTrackingProgressSlider = false
         setProgressTooltipVisible(false)
         onProgressSliderFinished?(ReaderPageModel.clampedProgress(Double(progressSlider.value)))
+    }
+
+    @objc private func progressSliderTouchCancelled() {
+        guard isTrackingProgressSlider else { return }
+        isTrackingProgressSlider = false
+        if let start = dragStartProgress {
+            progressSlider.value = Float(start.chapter)
+            updateProgressPreview(chapterProgress: start.chapter, globalProgress: start.global, pageIndex: start.page)
+        }
+        dragStartProgress = nil
+        setProgressTooltipVisible(false)
+        onProgressSliderCancelled?()
     }
 }
 

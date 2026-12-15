@@ -70,6 +70,11 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
         view.isOpaque = true
         pageViewController.view.backgroundColor = theme.backgroundColor
         pageViewController.view.isOpaque = true
+        pageViewController.children.compactMap { $0 as? ReaderPageViewController }.forEach { $0.apply(theme: theme) }
+    }
+
+    func updateWidgetVisibility(_ visibility: ReaderSettings.WidgetVisibility) {
+        pageViewController.children.compactMap { $0 as? ReaderPageViewController }.forEach { $0.updateWidgetVisibility(visibility) }
     }
 
     func selectableTextView(

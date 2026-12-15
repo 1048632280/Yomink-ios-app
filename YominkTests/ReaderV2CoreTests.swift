@@ -6558,13 +6558,185 @@ final class ReaderV2CoreTests: XCTestCase {
 
         var themeChanged = settings
         themeChanged.theme = .white
-        XCTAssertTrue(ReaderThemeManager.needsRepagination(from: settings, to: themeChanged))
-        XCTAssertTrue(ReaderThemeManager.needsChromeRefresh(from: settings, to: themeChanged))
+        XCTAssertFalse(ReaderThemeManager.needsRepagination(from: settings, to: themeChanged))
 
         var chromeOnlyChanged = settings
         chromeOnlyChanged.keepScreenAwake.toggle()
         XCTAssertFalse(ReaderThemeManager.needsRepagination(from: settings, to: chromeOnlyChanged))
-        XCTAssertTrue(ReaderThemeManager.needsChromeRefresh(from: settings, to: chromeOnlyChanged))
+    }
+
+    @MainActor
+    func testReaderPanelsRapidReopenSurvivesLayoutAndOldCompletion() async throws {
+        let controller = UIViewController()
+        let settings = ReaderV2SettingsPanelView(frame: CGRect(x: 0, y: 250, width: 390, height: 594))
+        let autoRead = ReaderV2AutoReadPanelView(frame: CGRect(x: 0, y: 654, width: 390, height: 190))
+        controller.view.addSubview(settings)
+        controller.view.addSubview(autoRead)
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        settings.setPanelVisible(true, animated: false)
+        autoRead.setPanelVisible(true, animated: false)
+        settings.setPanelVisible(false, animated: true)
+        autoRead.setPanelVisible(false, animated: true)
+        try await Task.sleep(nanoseconds: 30_000_000)
+        settings.setPanelVisible(true, animated: true)
+        autoRead.setPanelVisible(true, animated: true)
+        settings.bounds.size.height -= 10
+        autoRead.bounds.size.height -= 10
+        settings.setNeedsLayout()
+        autoRead.setNeedsLayout()
+        settings.layoutIfNeeded()
+        autoRead.layoutIfNeeded()
+        try await Task.sleep(nanoseconds: 350_000_000)
+        for panel in [settings as UIView, autoRead as UIView] {
+            XCTAssertFalse(panel.isHidden)
+            XCTAssertTrue(panel.isUserInteractionEnabled)
+            XCTAssertEqual(panel.transform, .identity)
+        }
+        let scroll = try XCTUnwrap(settings.subviews.compactMap { $0 as? UIScrollView }.first)
+        XCTAssertEqual(scroll.contentInset.bottom, settings.safeAreaInsets.bottom + 16, accuracy: 0.1)
+        XCTAssertEqual(scroll.verticalScrollIndicatorInsets.bottom, scroll.contentInset.bottom, accuracy: 0.1)
+        XCTAssertTrue(scroll.touchesShouldCancel(in: settings.fontIncreaseButton))
+        XCTAssertTrue(scroll.panGestureRecognizer.isEnabled)
+        XCTAssertNil(settings.fontIncreaseButton.gestureRecognizers?.first { $0 is UIPanGestureRecognizer })
+    }
+
+    @MainActor
+    func testCustomLayoutStartsFromVisiblePresetAndDisablesBoundaryButtons() throws {
+        let panel = ReaderV2SettingsPanelView()
+        var emitted: ReaderSettings?
+        panel.onChange = { emitted = $0 }
+        for preset in [ReaderSettings.LayoutPreset.compact, .relaxed] {
+            var settings = ReaderSettings.default
+            settings.layoutPreset = preset
+            panel.setSettings(settings)
+            panel.layoutControl.selectedSegmentIndex = try XCTUnwrap(ReaderSettings.LayoutPreset.allCases.firstIndex(of: .custom))
+            panel.layoutControl.sendActions(for: .valueChanged)
+            XCTAssertEqual(emitted?.customLayoutValues, ReaderThemeManager.layoutValues(from: settings))
+        }
+        func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { descendants($0) } }
+        let buttons = descendants(panel).compactMap { $0 as? ReaderV2SettingsPanelView.LayoutAdjustmentButton }
+        XCTAssertEqual(buttons.count, ReaderV2SettingsPanelView.LayoutAdjustment.allCases.count * 2)
+        for direction in [-1.0, 1.0] {
+            var settings = ReaderSettings.default
+            var values = ReaderSettings.LayoutValues.standard
+            for adjustment in ReaderV2SettingsPanelView.LayoutAdjustment.allCases { adjustment.apply(delta: direction * 10_000, to: &values) }
+            settings.layoutPreset = .custom
+            settings.customLayoutValues = values
+            settings.fontSize = direction < 0 ? ReaderSettings.minimumFontSize : ReaderSettings.maximumFontSize
+            panel.setSettings(settings)
+            let fontButton = direction < 0 ? panel.fontDecreaseButton : panel.fontIncreaseButton
+            XCTAssertFalse(fontButton.isEnabled)
+            for button in buttons where button.delta * direction > 0 { XCTAssertFalse(button.isEnabled) }
+        }
+        XCTAssertFalse(panel.fontValueButton.accessibilityHint?.isEmpty ?? true)
+    }
+
+    @MainActor
+    func testCancelledProgressRestoresValueAndReopenedTooltipStaysVisible() async throws {
+        let menu = ReaderV2MenuView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        var finished = 0
+        menu.onProgressSliderFinished = { _ in finished += 1 }
+        menu.updateProgress(chapterTitle: "第一章", chapterProgress: 0.2, globalProgress: 0.1, pageIndex: 1, pageCount: 8)
+        menu.setMenuVisible(true, animated: false)
+        menu.progressSlider.sendActions(for: .touchDown)
+        menu.progressSlider.value = 0.8
+        menu.progressSlider.sendActions(for: .valueChanged)
+        menu.progressSlider.sendActions(for: .touchCancel)
+        XCTAssertEqual(finished, 0)
+        XCTAssertEqual(menu.progressSlider.value, 0.2, accuracy: 0.0001)
+        menu.progressSlider.sendActions(for: .touchDown)
+        try await Task.sleep(nanoseconds: 150_000_000)
+        func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { descendants($0) } }
+        let tooltip = try XCTUnwrap(descendants(menu).compactMap { $0 as? UILabel }.first {
+            $0.text == String(format: NSLocalizedString("reader.progress.tooltip.format", comment: ""), ReadingProgressFormatter.tooltipPercentString(from: 0.2), 2)
+        })
+        XCTAssertFalse(try XCTUnwrap(tooltip.superview).isHidden)
+        XCTAssertEqual(tooltip.superview?.alpha, 1)
+        menu.progressSlider.sendActions(for: .touchCancel)
+        XCTAssertEqual(finished, 0)
+    }
+
+    @MainActor
+    func testLightReadingThemesAndBatteryResolveIndependentlyOfSystemAppearance() throws {
+        for option in [ReaderSettings.Theme.eyeCare, .paper] {
+            var settings = ReaderSettings.default
+            settings.theme = option
+            let color = ReaderThemeManager.theme(from: settings).headerColor
+            XCTAssertEqual(color.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light)),
+                           color.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark)))
+        }
+        let host = UIViewController()
+        let battery = WKJBatteryView(frame: CGRect(x: 0, y: 0, width: 20, height: 10))
+        host.view.addSubview(battery)
+        battery.color = .secondaryLabel
+        battery.batteryState = .unplugged
+        battery.value = 0.8
+        let window = makeTestWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            host.overrideUserInterfaceStyle = style
+            host.view.layoutIfNeeded()
+            let expected = UIColor.secondaryLabel.resolvedColor(with: battery.traitCollection)
+            let layers = try XCTUnwrap(battery.layer.sublayers?.compactMap { $0 as? CAShapeLayer })
+            XCTAssertEqual(layers.first?.strokeColor, expected.cgColor)
+            XCTAssertEqual(battery.fillColor, expected)
+        }
+    }
+
+    @MainActor
+    func testReaderNonLayoutSwitchesAndNightModeKeepScrollCellAndPosition() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let source = fixture.fileStore.contentURL(for: fixture.book.id)
+        try Data(("第一章 开始\n" + String(repeating: "这是连续滚动的正文，用于验证原始阅读位置。\n", count: 450)
+            + "第二章 继续\n" + String(repeating: "后续正文。\n", count: 100)).utf8).write(to: source)
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository).importBook(from: source)
+        var settings = ReaderSettings.default
+        settings.pageMode = .scroll
+        settings.theme = .paper
+        try await repository.saveReaderSettings(settings)
+        let reader = ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: repository,
+            onClose: {}, onStatusBarHiddenChange: { _ in })
+        let window = makeTestWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = reader
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        try await waitForImportUI {
+            reader.children.compactMap { $0 as? ReaderScrollContainer }.first?.sections.isEmpty == false
+        }
+        let container = try XCTUnwrap(reader.children.compactMap { $0 as? ReaderScrollContainer }.first)
+        let table = container.tableView
+        table.setContentOffset(CGPoint(x: 0, y: 180), animated: false)
+        table.layoutIfNeeded()
+        let first = try XCTUnwrap(table.indexPathsForVisibleRows?.first)
+        let cell = try XCTUnwrap(table.cellForRow(at: first) as? ReaderScrollPageCell)
+        let offset = table.contentOffset
+        let panel = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? ReaderV2SettingsPanelView }.first)
+        let menu = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? ReaderV2MenuView }.first)
+        for toggle in [panel.keepAwakeSwitch, panel.homeIndicatorSwitch, panel.statusBarSwitch] {
+            toggle.isOn.toggle()
+            toggle.sendActions(for: .valueChanged)
+            XCTAssertTrue(table.cellForRow(at: first) === cell)
+            XCTAssertEqual(table.contentOffset.y, offset.y, accuracy: 0.1)
+        }
+        let pages = container.sections.flatMap(\.pageModels)
+        for _ in 0..<2 {
+            menu.darkModeButton.sendActions(for: .touchUpInside)
+            XCTAssertTrue(table.cellForRow(at: first) === cell)
+            XCTAssertEqual(table.contentOffset.y, offset.y, accuracy: 0.1)
+            XCTAssertEqual(container.sections.flatMap(\.pageModels), pages)
+        }
+        XCTAssertEqual(panel.themeControl.selectedSegmentIndex, ReaderSettings.Theme.allCases.firstIndex(of: .paper))
+        XCTAssertEqual(cell.textView.contentColor, ReaderThemeManager.theme(from: settings).contentColor)
+        panel.chapterTitleSwitch.isOn.toggle()
+        panel.chapterTitleSwitch.sendActions(for: .valueChanged)
+        XCTAssertTrue(table.cellForRow(at: first) === cell)
+        XCTAssertEqual(table.contentOffset.y, offset.y, accuracy: 0.1)
     }
 
     @MainActor

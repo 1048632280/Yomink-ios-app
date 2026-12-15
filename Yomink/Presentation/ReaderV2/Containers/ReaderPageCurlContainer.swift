@@ -37,10 +37,25 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
     }
 
     override func apply(theme: ReaderTheme) {
+        let colorChanged = !currentTheme.backgroundColor.isEqual(theme.backgroundColor)
+            || !currentTheme.contentColor.isEqual(theme.contentColor)
         currentTheme = theme
         super.apply(theme: theme)
         placeholderPageController.apply(backgroundColor: theme.backgroundColor)
         backPagePool.forEach { $0.apply(backgroundColor: theme.backgroundColor) }
+        if colorChanged { invalidateBackPageImages() }
+    }
+
+    override func updateWidgetVisibility(_ visibility: ReaderSettings.WidgetVisibility) {
+        super.updateWidgetVisibility(visibility)
+        invalidateBackPageImages()
+    }
+
+    private func invalidateBackPageImages() {
+        scheduledBackPagePreparationToken += 1
+        preparedBackPages.removeAll()
+        backPagePool.forEach { $0.clearMirroredImage() }
+        scheduleCurrentBackPagePreparation()
     }
 
     override func display(
@@ -329,6 +344,11 @@ final class ReaderPageCurlBackViewController: UIViewController {
             imageView.backgroundColor = backgroundColor
             imageView.isOpaque = true
         }
+    }
+
+    func clearMirroredImage() {
+        mirroredImage = nil
+        imageView.image = nil
     }
 
     func mirror(
