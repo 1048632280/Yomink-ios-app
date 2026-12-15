@@ -3217,6 +3217,193 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testBackgroundBatchImportUnlocksShelfAndDefersResultsWhileReading() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let originalService = ImportService(fileStore: fixture.fileStore, libraryRepository: base)
+        let original = try await originalService.importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let target = try await base.createGroup(name: "导入目标")
+        let moved = try await base.createGroup(name: "移动目标")
+        let folder = fixture.fileStore.applicationSupportURL.appendingPathComponent("BatchInput", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for index in 0..<3 { try Data("第一章\n后台导入的独立正文 \(index)".utf8).write(to: folder.appendingPathComponent("\(index).txt")) }
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let repository = ModuleReviewRepository(base: base, importInsertGate: gate, gatedImportFileName: "1.txt")
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        let model = LibraryViewModel()
+        await model.loadBooks(repository: repository, scope: .all)
+        var completed = 0
+        model.handleBatchImportResult(.success([folder]), importService: service, targetGroupID: target.id) { completed += 1 }
+        try await waitForReviewGate(gate)
+        XCTAssertTrue(model.isBatchImporting)
+        XCTAssertFalse(model.isImporting)
+        XCTAssertFalse(model.isBusy)
+        XCTAssertTrue(model.showsBatchImportCard)
+        model.minimizeBatchImport()
+        XCTAssertFalse(model.showsBatchImportCard)
+        model.handleBatchImportResult(.success([folder]), importService: service, targetGroupID: nil) { XCTFail("不能同时启动第二批") }
+        await model.loadBooks(repository: repository, scope: .all)
+        XCTAssertEqual(model.books.count, 2, "导入中仍可刷新书架，已提交书籍应可见")
+        model.beginSelection(with: original.id)
+        model.moveSelectedBooks(to: moved.id, repository: repository)
+        try await waitForImportUI { !model.isMutating }
+        XCTAssertEqual(model.books.first { $0.id == original.id }?.groupID, moved.id)
+        model.toggleBookPin(original, repository: repository)
+        try await waitForImportUI { !model.isMutating }
+        XCTAssertNotNil(model.books.first { $0.id == original.id }?.pinnedAt)
+        model.setBookFavorite(id: original.id, isFavorite: true, repository: repository)
+        try await waitForImportUI { !model.isMutating }
+        XCTAssertTrue(model.books.first { $0.id == original.id }?.isFavorite == true)
+        XCTAssertTrue(model.prepareImportPreview(from: folder.appendingPathComponent("2.txt"), importService: service, targetGroupID: nil))
+        try await waitForImportUI { !model.isImporting }
+        XCTAssertNotNil(model.importPreview)
+        XCTAssertNotNil(model.batchImportProgress, "单本预览不能清掉批量任务进度")
+        model.clearImportPreview()
+        model.beginSelection(with: original.id)
+        let export = try await model.exportURLs(fileStore: fixture.fileStore)
+        defer { try? FileManager.default.removeItem(at: export.directoryURL) }
+        XCTAssertEqual(export.urls.count, 1)
+        model.deleteBooks(ids: [original.id], repository: repository, fileStore: fixture.fileStore)
+        try await waitForImportUI { !model.isMutating }
+        XCTAssertFalse(model.books.contains { $0.id == original.id })
+        await model.loadBooks(repository: repository, scope: .group(moved.id))
+        model.setShelfVisible(false)
+        let revision = model.batchRefreshRevision
+        await gate.release()
+        try await waitForImportUI { !model.isBatchImporting }
+        XCTAssertEqual(completed, 1)
+        XCTAssertEqual(model.batchImportOutcome?.summary.importedCount, 3)
+        XCTAssertNil(model.importErrorMessage, "后台完成不能用 Alert 打断阅读或其他页面")
+        XCTAssertFalse(model.showsBatchImportCard)
+        XCTAssertEqual(model.batchRefreshRevision, revision, "离开书架后不反复刷新隐藏书架")
+        model.setShelfVisible(true)
+        XCTAssertGreaterThan(model.batchRefreshRevision, revision)
+        await model.loadBooks(repository: repository, scope: model.currentScope)
+        XCTAssertEqual(model.currentScope, .group(moved.id), "导入完成不能改变用户当前分组")
+        let imported = try await base.fetchBooks(scope: .group(target.id), sortOrder: .importedAt)
+        XCTAssertEqual(imported.count, 3, "导入目标不随用户切组或移动已有书而改变")
+        model.dismissBatchImportOutcome()
+        XCTAssertNil(model.batchImportOutcome)
+    }
+
+    @MainActor
+    func testBatchPublishesPartialShelfUpdatesBeforeCompletion() async throws {
+        for completedCount in [1, 5] {
+            let fixture = try makeFileBackedBookFixture()
+            let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+            let folder = fixture.fileStore.applicationSupportURL.appendingPathComponent("BatchInput", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for index in 0...completedCount {
+                try Data("第一章\n增量刷新正文 \(index)".utf8).write(to: folder.appendingPathComponent("\(index).txt"))
+            }
+            let gate = ModuleReviewGate()
+            addTeardownBlock { await gate.release() }
+            let repository = ModuleReviewRepository(base: base, importInsertGate: gate,
+                gatedImportFileName: "\(completedCount).txt")
+            let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            let model = LibraryViewModel()
+            await model.loadBooks(repository: repository, scope: .all)
+            model.handleBatchImportResult(.success([folder]), importService: service, targetGroupID: nil) {}
+            model.minimizeBatchImport()
+            try await waitForReviewGate(gate)
+            try await waitForImportUI { model.batchRefreshRevision > 0 }
+            XCTAssertTrue(model.isBatchImporting, "不能等整批结束才刷新书架")
+            await model.loadBooks(repository: repository, scope: model.currentScope)
+            XCTAssertEqual(model.books.count, completedCount)
+            model.cancelBatchImport()
+            await gate.release()
+            try await waitForImportUI { !model.isBatchImporting }
+            XCTAssertEqual(model.batchImportOutcome?.summary.importedCount, completedCount)
+        }
+    }
+
+    @MainActor
+    func testBatchExpirationResumesCheckpointAndCancelRetainsCompletedBooks() async throws {
+        for cancels in [false, true] {
+            let fixture = try makeFileBackedBookFixture()
+            let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+            let folder = fixture.fileStore.applicationSupportURL.appendingPathComponent("BatchInput", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for index in 0..<3 { try Data("第一章\n暂停续导正文 \(index)".utf8).write(to: folder.appendingPathComponent("\(index).txt")) }
+            let gate = ModuleReviewGate()
+            addTeardownBlock { await gate.release() }
+            let repository = ModuleReviewRepository(base: base, importInsertGate: gate, gatedImportFileName: "1.txt")
+            let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            let model = LibraryViewModel()
+            var completed = 0
+            model.handleBatchImportResult(.success([folder]), importService: service, targetGroupID: nil) { completed += 1 }
+            try await waitForReviewGate(gate)
+            XCTAssertEqual(model.batchImportProgress?.importedCount, 1)
+            model.setShelfVisible(false)
+            model.batchImportDidEnterBackground()
+            if cancels { model.cancelBatchImport() }
+            else { model.pauseBatchImportForBackgroundExpiration() }
+            await gate.release()
+            if !cancels {
+                try await waitForImportUI { model.isBatchImportPaused }
+                XCTAssertEqual(completed, 0)
+                XCTAssertTrue(model.isBatchImporting)
+                XCTAssertFalse(model.isBusy)
+                XCTAssertEqual(model.batchImportProgress?.processedCount, 1)
+                try FileManager.default.removeItem(at: folder.appendingPathComponent("0.txt"))
+                try Data("不属于本批队列的文件".utf8).write(to: folder.appendingPathComponent("Later.txt"))
+                model.resumeBatchImportIfNeeded()
+            }
+            try await waitForImportUI { !model.isBatchImporting }
+            XCTAssertEqual(completed, 1)
+            XCTAssertEqual(model.batchImportOutcome?.wasCancelled, cancels)
+            XCTAssertEqual(model.batchImportOutcome?.summary.importedCount, cancels ? 1 : 3)
+            XCTAssertEqual(model.batchImportOutcome?.summary.duplicateCount, 0)
+            XCTAssertEqual(model.batchImportOutcome?.summary.failedCount, 0)
+            XCTAssertNil(model.importErrorMessage)
+            let books = try await base.fetchBooks(scope: .all, sortOrder: .importedAt)
+            XCTAssertEqual(books.count, cancels ? 1 : 3)
+            let attempts = await gate.entries
+            XCTAssertEqual(attempts, cancels ? 1 : 2, "只重试被暂停的当前文件，不重导已提交文件")
+        }
+    }
+
+    @MainActor
+    func testCancellingSingleImportDoesNotCancelSharedHashPreparationForBatch() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let database = try AppDatabase.inMemory()
+        let base = GRDBLibraryRepository(database: database)
+        let initialService = ImportService(fileStore: fixture.fileStore, libraryRepository: base)
+        let source = fixture.fileStore.contentURL(for: fixture.book.id)
+        let original = try await initialService.importBook(from: source)
+        try await database.writer.write { db in
+            try db.execute(sql: "UPDATE books SET contentHash = NULL WHERE id = ?", arguments: [original.id.uuidString])
+        }
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let repository = ModuleReviewRepository(base: base, missingHashGate: gate)
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        let cancelled = expectation(description: "取消的单本等待及时结束")
+        let single = Task {
+            do { _ = try await service.findExistingBook(for: source); XCTFail("应取消当前等待") }
+            catch { XCTAssertTrue(error is CancellationError) }
+            cancelled.fulfill()
+        }
+        try await waitForReviewGate(gate)
+        let folder = fixture.fileStore.applicationSupportURL.appendingPathComponent("BatchInput", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: source, to: folder.appendingPathComponent("Same.txt"))
+        let batch = Task { try await service.importBooks(in: folder) }
+        single.cancel()
+        await fulfillment(of: [cancelled], timeout: 2)
+        await gate.release()
+        let summary = try await batch.value
+        XCTAssertEqual(summary.duplicateCount, 1)
+        XCTAssertEqual(summary.importedCount, 0)
+        XCTAssertEqual(summary.failedCount, 0)
+        let scans = await gate.entries
+        XCTAssertEqual(scans, 1, "回填任务不因单个等待者取消而重启")
+        let missing = try await base.fetchBooksMissingContentHash()
+        XCTAssertTrue(missing.isEmpty)
+    }
+
+    @MainActor
     func testCloudWaitStopsOnFailureTimesOutWithoutProgressAndHonorsCancellation() async throws {
         do {
             try await ImportService.waitForDownloadProgress(timeout: 1, pollInterval: 0.005) {
@@ -9933,6 +10120,9 @@ private struct ModuleReviewRepository: LibraryRepository {
     var historyDeleteCalls: StartupSettingsReads? = nil
     var failsHistoryDelete = false
     var readerSettingsSaveGate: ModuleReviewGate? = nil
+    var importInsertGate: ModuleReviewGate? = nil
+    var gatedImportFileName: String? = nil
+    var missingHashGate: ModuleReviewGate? = nil
 
     func fetchBooks(scope: LibraryScope, sortOrder: LibrarySettings.SortOrder) async throws -> [Book] {
         if let bookReads { await bookReads.record(sortOrder) }
@@ -9948,7 +10138,8 @@ private struct ModuleReviewRepository: LibraryRepository {
     }
 
     func fetchBooksMissingContentHash() async throws -> [Book] {
-        try await base.fetchBooksMissingContentHash()
+        if let missingHashGate { await missingHashGate.wait() }
+        return try await base.fetchBooksMissingContentHash()
     }
     func saveBookContentHash(id: UUID, contentHash: String) async throws {
         try await base.saveBookContentHash(id: id, contentHash: contentHash)
@@ -10166,6 +10357,10 @@ private struct ModuleReviewRepository: LibraryRepository {
     }
 
     func insertImportedBook(_ draft: ImportedBookDraft) async throws -> Book {
+        if draft.fileName == gatedImportFileName, let importInsertGate {
+            await importInsertGate.wait()
+            try Task.checkCancellation()
+        }
         return try await base.insertImportedBook(draft)
     }
 

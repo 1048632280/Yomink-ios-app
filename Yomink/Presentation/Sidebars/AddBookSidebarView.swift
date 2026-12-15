@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct AddBookSidebarView: View {
+    let isFolderImportEnabled: Bool
     let onImportFromFile: () -> Void
     let onImportFromFolder: () -> Void
     let onOpenTagsPage: () -> Void
@@ -9,12 +10,14 @@ struct AddBookSidebarView: View {
     let onOpenRandomPickerPage: () -> Void
 
     init(
+        isFolderImportEnabled: Bool = true,
         onImportFromFile: @escaping () -> Void = {},
         onImportFromFolder: @escaping () -> Void = {},
         onOpenTagsPage: @escaping () -> Void = {},
         onOpenHistoryPage: @escaping () -> Void = {},
         onOpenRandomPickerPage: @escaping () -> Void = {}
     ) {
+        self.isFolderImportEnabled = isFolderImportEnabled
         self.onImportFromFile = onImportFromFile
         self.onImportFromFolder = onImportFromFolder
         self.onOpenTagsPage = onOpenTagsPage
@@ -38,6 +41,7 @@ struct AddBookSidebarView: View {
                     SidebarItemRow(localizedTitle: "add.import.folder")
                 }
                 .buttonStyle(.plain)
+                .disabled(!isFolderImportEnabled)
 
                 Button {
                     onOpenTagsPage()

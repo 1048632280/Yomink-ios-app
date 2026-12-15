@@ -419,3 +419,10 @@
 "reader.touchAreas.position.bottomRight" = "右下";
 
 "import.error.downloadTimedOut" = "iCloud 文件下载长时间没有进展，请检查网络后重试。";
+
+"import.batch.background" = "后台导入";
+"import.batch.paused" = "已暂停，返回 App 后继续";
+"import.batch.openProgress" = "查看导入进度或取消任务";
+"import.batch.result.cancelled" = "批量导入已取消";
+"import.batch.result.kept" = "已完成导入的书籍已保留。";
+"import.batch.result.compact" = "成功 %d · 重复 %d · 失败 %d";

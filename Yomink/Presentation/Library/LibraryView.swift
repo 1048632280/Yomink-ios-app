@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct LibraryView: View {
     @EnvironmentObject private var environment: AppEnvironment
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var viewModel = LibraryViewModel()
     @State private var activeDrawer: LibraryDrawerSide?
     @State private var activeReaderBook: Book?
@@ -70,12 +71,12 @@ struct LibraryView: View {
 
                 ToolbarItem(placement: .navigationBarLeading) {
                     libraryLeadingToolbarContent
-                        .disabled(!isLibraryInteractive || viewModel.isBusy || isDrawerOpen)
+                        .disabled(!isLibraryInteractive || viewModel.isBusy || isDrawerOpen || isBatchCardVisible)
                 }
 
                 ToolbarItem(placement: .navigationBarTrailing) {
                     libraryTrailingToolbarContent
-                        .disabled(!isLibraryInteractive || viewModel.isBusy || isDrawerOpen)
+                        .disabled(!isLibraryInteractive || viewModel.isBusy || isDrawerOpen || isBatchCardVisible)
                 }
             }
         } destinations: {
@@ -125,6 +126,14 @@ struct LibraryView: View {
             }
         } message: {
             Text(viewModel.importErrorMessage ?? "")
+        }
+        .onAppear { viewModel.setShelfVisible(isShelfAtFront) }
+        .onDisappear { viewModel.setShelfVisible(false) }
+        .onChange(of: isShelfAtFront) { viewModel.setShelfVisible($0) }
+        .onChange(of: viewModel.batchRefreshRevision) { _ in reloadBooksIfReady() }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active { viewModel.resumeBatchImportIfNeeded() }
+            if phase == .background { viewModel.batchImportDidEnterBackground() }
         }
         .onChange(of: viewModel.settings.appearance) { environment.setAppearance($0) }
         .onReceive(NotificationCenter.default.publisher(for: .localTextBookImported)) { _ in
@@ -212,6 +221,9 @@ struct LibraryView: View {
                 .ignoresSafeArea()
 
             VStack(spacing: 0) {
+                if viewModel.isBatchImporting || viewModel.batchImportOutcome != nil {
+                    batchImportStatusBar
+                }
                 contentView
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
@@ -220,8 +232,9 @@ struct LibraryView: View {
                 }
             }
             .disabled(viewModel.isImporting)
+            .accessibilityHidden(viewModel.isImporting || isBatchCardVisible)
 
-            if viewModel.isImporting {
+            if viewModel.isImporting || isBatchCardVisible {
                 importingOverlay
             }
         }
@@ -258,9 +271,7 @@ struct LibraryView: View {
                     result,
                     importService: services.importService,
                     targetGroupID: currentImportGroupID,
-                    onCompleted: {
-                        reloadBooksIfReady()
-                    }
+                    onCompleted: {}
                 )
             }
             .frame(width: 0, height: 0)
@@ -450,6 +461,7 @@ struct LibraryView: View {
             }
         case .right:
             AddBookSidebarView(
+                isFolderImportEnabled: !viewModel.isBatchImporting,
                 onImportFromFile: {
                     requestImportFromDrawer()
                 },
@@ -958,49 +970,138 @@ struct LibraryView: View {
                 }
             }
             .buttonStyle(.bordered)
+            .disabled(viewModel.isBatchImporting)
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private var isShelfAtFront: Bool {
+        activeRoute == nil && activeReaderBook == nil && pendingReaderBook == nil
+            && environment.localTextImport == nil && !isLocalTextImportActive
+            && activeSheet == nil && !isImportPickerPresented && !isBatchImportPickerPresented
+            && scenePhase == .active
+    }
+
+    private var isBatchCardVisible: Bool { isShelfAtFront && viewModel.showsBatchImportCard }
+
+    private var batchImportStatusText: String {
+        if viewModel.isCancellingImport { return NSLocalizedString("import.batch.cancelling", comment: "") }
+        if viewModel.isBatchImportPaused { return NSLocalizedString("import.batch.paused", comment: "") }
+        return viewModel.importProgressStatusText
+    }
+
+    // 进度占据真实布局高度，既不盖住书架末行，也不与多选操作栏重叠。
+    private var batchImportStatusBar: some View {
+        HStack(spacing: 8) {
+            Button {
+                closeDrawer()
+                viewModel.showsBatchImportCard = true
+            } label: {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        if let progress = viewModel.batchImportProgress {
+                            if progress.totalCount > 0 {
+                                Text("\(progress.processedCount)/\(progress.totalCount)").monospacedDigit().fixedSize()
+                                Text("·").accessibilityHidden(true)
+                            }
+                            Text(progress.currentFileName ?? batchImportStatusText)
+                                .lineLimit(1).truncationMode(.tail)
+                        } else if let outcome = viewModel.batchImportOutcome {
+                            Text(outcome.title).lineLimit(1)
+                            Text(String(format: NSLocalizedString("import.batch.result.compact", comment: ""),
+                                outcome.summary.importedCount, outcome.summary.duplicateCount, outcome.summary.failedCount))
+                                .foregroundColor(.secondary).lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").font(.caption2).foregroundColor(.secondary)
+                    }
+                    if let progress = viewModel.batchImportProgress {
+                        if progress.totalCount > 0 {
+                            ProgressView(value: Double(progress.processedCount), total: Double(progress.totalCount))
+                                .progressViewStyle(.linear).frame(height: 2)
+                        } else {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                }
+                .font(.caption)
+                .padding(.vertical, 9)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(Text("import.batch.openProgress"))
+            .accessibilityIdentifier("batch-import-status")
+            if viewModel.batchImportOutcome != nil {
+                Button { viewModel.dismissBatchImportOutcome() } label: {
+                    Image(systemName: "xmark").font(.caption).padding(8)
+                }
+                .buttonStyle(.plain).accessibilityLabel(Text("common.close"))
+            }
+        }
+        .padding(.horizontal, 16)
+        .background(.regularMaterial)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
     private var importingOverlay: some View {
         ZStack {
-            Color.black.opacity(0.16)
-                .ignoresSafeArea()
-
-            VStack(spacing: 9) {
-                Text(verbatim: viewModel.batchImportProgress?.currentFileName ?? " ")
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(width: 240, height: 18)
-
-                if let progress = viewModel.batchImportProgress,
-                   progress.totalCount > 0 {
-                    ProgressView(
-                        value: Double(progress.processedCount),
-                        total: Double(progress.totalCount)
-                    )
-                    .frame(width: 210)
-                } else {
-                    ProgressView()
-                        .frame(width: 210, height: 20)
-                }
-
-                importProgressStatusRow
-                if viewModel.batchImportProgress != nil {
-                    Button(LocalizedStringKey(viewModel.isCancellingImport ? "import.batch.cancelling" : "common.cancel")) {
-                        viewModel.cancelBatchImport()
-                    }
-                    .disabled(viewModel.isCancellingImport)
+            Color.black.opacity(0.2).ignoresSafeArea().contentShape(Rectangle())
+            VStack(spacing: 0) {
+                if viewModel.isImporting {
+                    VStack(spacing: 12) {
+                        ProgressView()
+                        Text("import.progress.message").font(.subheadline).foregroundColor(.secondary)
+                    }.padding(20)
+                } else if viewModel.isBatchImporting {
+                    VStack(spacing: 10) {
+                        Text(verbatim: viewModel.batchImportProgress?.currentFileName ?? " ")
+                            .font(.footnote).foregroundColor(.secondary)
+                            .lineLimit(1).truncationMode(.tail).frame(height: 18)
+                        if let progress = viewModel.batchImportProgress, progress.totalCount > 0 {
+                            ProgressView(value: Double(progress.processedCount), total: Double(progress.totalCount))
+                        } else { ProgressView() }
+                        if viewModel.isBatchImportPaused {
+                            Text("import.batch.paused").font(.subheadline).foregroundColor(.secondary)
+                        } else { importProgressStatusRow }
+                    }.padding(20)
+                    Divider()
+                    HStack(spacing: 0) {
+                        Button {
+                            viewModel.cancelBatchImport()
+                        } label: {
+                            Text(LocalizedStringKey(viewModel.isCancellingImport ? "import.batch.cancelling" : "common.cancel"))
+                                .frame(maxWidth: .infinity, minHeight: 46)
+                                .contentShape(Rectangle())
+                        }
+                        .foregroundColor(.red).disabled(viewModel.isCancellingImport)
+                        Divider().frame(height: 46)
+                        Button { viewModel.minimizeBatchImport() } label: {
+                            Text("import.batch.background")
+                                .font(.body.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 46)
+                                .contentShape(Rectangle())
+                        }
+                    }.buttonStyle(.plain)
+                } else if let outcome = viewModel.batchImportOutcome {
+                    VStack(spacing: 12) {
+                        Text(outcome.title).font(.headline)
+                        ScrollView {
+                            Text(outcome.message).font(.subheadline)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(maxHeight: 260)
+                    }.padding(20)
+                    Divider()
+                    Button { viewModel.dismissBatchImportOutcome() } label: {
+                        Text("common.done").font(.body.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 46).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
             .frame(width: 280)
             .background(.regularMaterial)
-            .cornerRadius(8)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .accessibilityIdentifier("batch-import-card")
+            .accessibilityElement(children: .contain)
         }
     }
 
@@ -1252,7 +1353,7 @@ struct LibraryView: View {
     }
 
     private func requestBatchImportFromDrawer() {
-        guard isDrawerInputEnabled else { return }
+        guard isDrawerInputEnabled, !viewModel.isBatchImporting else { return }
         environment.cancelStartupReading()
         isBatchImportPickerPresented = true
     }

@@ -1595,6 +1595,68 @@ final class ImportServiceDuplicateTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.fileExists(atPath: store.url(forRelativePath: try XCTUnwrap(books.first).sourcePath).path))
     }
 
+    func testBatchCheckpointResumesWithoutRescanningOrLosingCancelledResults() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try AppFileStore.preview(rootURL: root)
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: store, libraryRepository: repository)
+        let folder = root.appendingPathComponent("Input", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for index in 0..<3 { try Data("第一章\n续导不同内容 \(index)".utf8).write(to: folder.appendingPathComponent("\(index).txt")) }
+        let checkpoint = ImportBatchCheckpoint()
+        let task = Task {
+            try await service.importBooks(in: folder, checkpoint: checkpoint) { progress in
+                if progress.processedCount == 1, progress.currentFileName == nil {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+            }
+        }
+        do { _ = try await task.value; XCTFail("暂停必须结束本轮处理") } catch is CancellationError {}
+        let paused = await checkpoint.snapshot()
+        XCTAssertEqual(paused.nextIndex, 1)
+        XCTAssertEqual(paused.summary.importedCount, 1)
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("0.txt"))
+        try Data("后加文件不能进入已有队列".utf8).write(to: folder.appendingPathComponent("Later.txt"))
+        let recorder = ImportBatchProgressRecorder()
+        let summary = try await service.importBooks(in: folder, checkpoint: checkpoint) { await recorder.append($0) }
+        XCTAssertEqual(summary.totalCount, 3)
+        XCTAssertEqual(summary.importedCount, 3)
+        XCTAssertEqual(summary.duplicateCount, 0)
+        XCTAssertEqual(summary.failedCount, 0)
+        let events = await recorder.events
+        XCTAssertFalse(events.contains { $0.phase == .scanning })
+        XCTAssertEqual(events.last?.importedCount, 3)
+        let books = try await repository.fetchBooks(scope: .all, sortOrder: .importedAt)
+        XCTAssertEqual(books.count, 3)
+        XCTAssertEqual(Set(books.map(\.fileName)), Set(["0.txt", "1.txt", "2.txt"]))
+    }
+
+    func testSingleAndBatchConcurrentDuplicateImportKeepOneBookAndDirectory() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try AppFileStore.preview(rootURL: root)
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: store, libraryRepository: repository)
+        let folder = root.appendingPathComponent("Input", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let source = folder.appendingPathComponent("Same.txt")
+        try Data("第一章\n单本与批量导入同一本书的正文。".utf8).write(to: source)
+        async let batch = service.importBooks(in: folder)
+        async let single = service.importBookCheckingDuplicate(from: source)
+        let (summary, result) = try await (batch, single)
+        let singleImported: Int
+        switch result { case .imported: singleImported = 1; case .duplicate: singleImported = 0 }
+        XCTAssertEqual(summary.importedCount + singleImported, 1)
+        XCTAssertEqual(summary.importedCount + summary.duplicateCount, 1)
+        XCTAssertEqual(summary.failedCount, 0)
+        let books = try await repository.fetchBooks(scope: .all, sortOrder: .importedAt)
+        XCTAssertEqual(books.count, 1)
+        let directories = try FileManager.default.contentsOfDirectory(at: store.booksURL, includingPropertiesForKeys: [.isDirectoryKey])
+            .filter { $0.lastPathComponent != ".deleting" && (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+        XCTAssertEqual(directories.count, 1)
+    }
+
     func testLegacyUnreadableDuplicateCandidateIsSkipped() async throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("YominkTests-\(UUID().uuidString)", isDirectory: true)

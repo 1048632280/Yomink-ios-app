@@ -116,101 +116,64 @@ final class ImportService {
     func importBooks(
         in directoryURL: URL,
         targetGroupID: UUID? = nil,
+        checkpoint: ImportBatchCheckpoint = ImportBatchCheckpoint(),
         progress: ((ImportBatchProgress) async -> Void)? = nil
     ) async throws -> ImportBatchSummary {
+        try await ImportExecutionContext.$priority.withValue(.utility) {
+            try await performBatchImport(in: directoryURL, targetGroupID: targetGroupID,
+                checkpoint: checkpoint, progress: progress)
+        }
+    }
+
+    private func performBatchImport(
+        in directoryURL: URL, targetGroupID: UUID?, checkpoint: ImportBatchCheckpoint,
+        progress: ((ImportBatchProgress) async -> Void)?
+    ) async throws -> ImportBatchSummary {
         let accessGranted = directoryURL.startAccessingSecurityScopedResource()
-        defer {
-            if accessGranted {
-                directoryURL.stopAccessingSecurityScopedResource()
-            }
-        }
-
-        if let progress = progress {
-            await progress(
-                ImportBatchProgress(
-                    phase: .scanning,
-                    processedCount: 0,
-                    totalCount: 0,
-                    currentFileName: nil
-                )
-            )
-        }
-
-        let sourceURLs = try await supportedTextFiles(in: directoryURL)
-        var summary = ImportBatchSummary(
-            totalCount: sourceURLs.count,
-            importedBooks: [],
-            duplicateBooks: [],
-            failures: []
-        )
-
-        guard !sourceURLs.isEmpty else {
-            return summary
-        }
-
-        try await contentHashIndex.prepare()
-
-        for (index, sourceURL) in sourceURLs.enumerated() {
+        defer { if accessGranted { directoryURL.stopAccessingSecurityScopedResource() } }
+        var saved = await checkpoint.snapshot()
+        if saved.urls == nil {
+            await progress?(ImportBatchProgress(phase: .scanning, processedCount: 0, totalCount: 0, currentFileName: nil))
+            let urls = try await supportedTextFiles(in: directoryURL)
             try Task.checkCancellation()
+            await checkpoint.initialize(urls)
+            saved = await checkpoint.snapshot()
+        }
+        let urls = saved.urls ?? []
+        var importedCount = saved.summary.importedCount
+        guard !urls.isEmpty else { return saved.summary }
+        try await contentHashIndex.prepare()
+        for index in saved.nextIndex..<urls.count {
+            try Task.checkCancellation()
+            let sourceURL = urls[index]
+            var result: ImportResult?
+            var failure: ImportBatchFailure?
             do {
                 let needsDownload = !(try await ubiquitousDownloadState(sourceURL)).isAvailable
-                if needsDownload, let progress = progress {
-                    await progress(
-                        ImportBatchProgress(
-                            phase: .downloading,
-                            processedCount: index,
-                            totalCount: sourceURLs.count,
-                            currentFileName: Self.sourceFileName(from: sourceURL)
-                        )
-                    )
+                if needsDownload {
+                    await progress?(ImportBatchProgress(phase: .downloading, processedCount: index,
+                        totalCount: urls.count, currentFileName: Self.sourceFileName(from: sourceURL),
+                        importedCount: importedCount))
+                    try await waitForUbiquitousDownload(sourceURL)
                 }
-
-                if needsDownload { try await waitForUbiquitousDownload(sourceURL) }
                 try Task.checkCancellation()
-                if let progress = progress {
-                    await progress(
-                        ImportBatchProgress(
-                            phase: .importing,
-                            processedCount: index,
-                            totalCount: sourceURLs.count,
-                            currentFileName: Self.sourceFileName(from: sourceURL)
-                        )
-                    )
-                }
-                switch try await importBookCheckingDuplicate(
-                    from: sourceURL,
-                    targetGroupID: targetGroupID
-                ) {
-                case let .imported(book):
-                    summary.importedBooks.append(book)
-                case let .duplicate(book):
-                    summary.duplicateBooks.append(book)
-                }
+                await progress?(ImportBatchProgress(phase: .importing, processedCount: index,
+                    totalCount: urls.count, currentFileName: Self.sourceFileName(from: sourceURL),
+                    importedCount: importedCount))
+                result = try await importBookCheckingDuplicate(from: sourceURL, targetGroupID: targetGroupID)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                summary.failures.append(
-                    ImportBatchFailure(
-                        fileName: Self.sourceFileName(from: sourceURL),
-                        errorDescription: error.localizedDescription
-                    )
-                )
+                try Task.checkCancellation()
+                failure = ImportBatchFailure(fileName: Self.sourceFileName(from: sourceURL), errorDescription: error.localizedDescription)
             }
-
-            if let progress = progress {
-                await progress(
-                    ImportBatchProgress(
-                        phase: .importing,
-                        processedCount: index + 1,
-                        totalCount: sourceURLs.count,
-                        currentFileName: nil
-                    )
-                )
-            }
+            // 当前书已提交后先记账，再响应取消；暂停续导不能重算已完成的结果。
+            importedCount = await checkpoint.record(result, failure: failure, at: index)
+            await progress?(ImportBatchProgress(phase: .importing, processedCount: index + 1,
+                totalCount: urls.count, currentFileName: nil, importedCount: importedCount))
         }
-
         try Task.checkCancellation()
-        return summary
+        return await checkpoint.snapshot().summary
     }
 
     func findExistingBook(for sourceURL: URL) async throws -> Book? {
@@ -283,9 +246,8 @@ final class ImportService {
     private func persistPreparedImport(_ preparedImport: PreparedImport) async throws -> Book {
         do {
             try Task.checkCancellation()
-            let book = try await libraryRepository.insertImportedBook(preparedImport.draft)
-            try Task.checkCancellation()
-            return book
+            // 数据库事务成功返回即已完成一本书，之后的取消只阻止继续导入下一本。
+            return try await libraryRepository.insertImportedBook(preparedImport.draft)
         } catch {
             await cleanUpFailedImport(preparedImport, deletingDatabaseRecord: error is CancellationError)
             throw error
@@ -528,11 +490,11 @@ final class ImportService {
     }
 
     private static func runInBackground<Value: Sendable>(
-        priority: TaskPriority = .userInitiated,
+        priority: TaskPriority? = nil,
         onCancel: @escaping @Sendable () -> Void = {},
         _ operation: @escaping @Sendable () throws -> Value
     ) async throws -> Value {
-        let worker = Task.detached(priority: priority) {
+        let worker = Task.detached(priority: priority ?? ImportExecutionContext.priority) {
             try Task.checkCancellation()
             return try operation()
         }
@@ -736,7 +698,6 @@ private actor ImportContentHashIndex {
     let repository: any LibraryRepository
     private var prepared = false
     private var task: Task<Void, Error>?
-    private var generation = 0
 
     init(fileStore: AppFileStore, repository: any LibraryRepository) {
         self.fileStore = fileStore
@@ -749,31 +710,30 @@ private actor ImportContentHashIndex {
         let worker: Task<Void, Error>
         if let task { worker = task }
         else {
-            generation += 1
             let fileStore = fileStore
             let repository = repository
-            worker = Task {
-                let books = try await repository.fetchBooksMissingContentHash()
-                for book in books {
-                    try Task.checkCancellation()
-                    guard let url = try? fileStore.url(forRelativePath: book.sourcePath) else { continue }
-                    let hash: String
-                    do { hash = try await ImportService.contentHashForReadableFile(at: url) }
-                    catch is CancellationError { throw CancellationError() }
-                    catch { continue }
-                    try await repository.saveBookContentHash(id: book.id, contentHash: hash)
+            worker = Task(priority: .utility) {
+                do {
+                    let books = try await repository.fetchBooksMissingContentHash()
+                    for book in books {
+                        guard let url = try? fileStore.url(forRelativePath: book.sourcePath) else { continue }
+                        let hash: String
+                        do { hash = try await ImportService.contentHashForReadableFile(at: url) }
+                        catch { continue }
+                        try await repository.saveBookContentHash(id: book.id, contentHash: hash)
+                    }
+                    self.prepared = true
+                    self.task = nil
+                } catch {
+                    self.task = nil
+                    throw error
                 }
             }
             task = worker
         }
-        let currentGeneration = generation
-        do {
-            try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
-            if generation == currentGeneration { prepared = true; task = nil }
-        } catch {
-            if generation == currentGeneration { task = nil }
-            throw error
-        }
+        // 调用者立即响应取消，共享回填独立完成；取消不能清除另一调用者正在复用的任务。
+        try await ImportHashPreparationWaiter().wait(for: worker)
+        try Task.checkCancellation()
     }
 }
 
@@ -801,4 +761,38 @@ private final class UbiquitousDownloadProgressMonitor {
     }
 
     func stop() { query.stop() }
+}
+
+private enum ImportExecutionContext {
+    @TaskLocal static var priority: TaskPriority = .userInitiated
+}
+
+/// 取消只结束当前等待者，锁内只交换结果，恢复 continuation 放到锁外执行。
+private final class ImportHashPreparationWaiter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var result: Result<Void, Error>?
+
+    func wait(for worker: Task<Void, Error>) async throws {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                lock.lock()
+                let resolved = result
+                if resolved == nil { self.continuation = continuation }
+                lock.unlock()
+                if let resolved { continuation.resume(with: resolved) }
+                else { Task { self.finish(await worker.result) } }
+            }
+        } onCancel: { self.finish(.failure(CancellationError())) }
+    }
+
+    private func finish(_ result: Result<Void, Error>) {
+        lock.lock()
+        guard self.result == nil else { lock.unlock(); return }
+        self.result = result
+        let continuation = self.continuation
+        self.continuation = nil
+        lock.unlock()
+        continuation?.resume(with: result)
+    }
 }

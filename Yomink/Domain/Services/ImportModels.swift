@@ -39,6 +39,7 @@ struct ImportBatchProgress: Equatable, Sendable {
     var processedCount: Int
     var totalCount: Int
     var currentFileName: String?
+    var importedCount: Int = 0
 }
 
 struct ImportBatchFailure: Equatable, Sendable {
@@ -62,5 +63,35 @@ struct ImportBatchSummary: Equatable, Sendable {
 
     var failedCount: Int {
         failures.count
+    }
+}
+
+/// 同一批次在暂停后保留文件队列和已提交结果；不持有打开的文件或安全访问范围。
+actor ImportBatchCheckpoint {
+    private var sourceURLs: [URL]?
+    private var nextIndex = 0
+    private var summary = ImportBatchSummary(totalCount: 0, importedBooks: [], duplicateBooks: [], failures: [])
+
+    func snapshot() -> (urls: [URL]?, nextIndex: Int, summary: ImportBatchSummary) {
+        (sourceURLs, nextIndex, summary)
+    }
+
+    func initialize(_ urls: [URL]) {
+        guard sourceURLs == nil else { return }
+        sourceURLs = urls
+        summary.totalCount = urls.count
+    }
+
+    func record(_ result: ImportService.ImportResult?, failure: ImportBatchFailure?, at index: Int) -> Int {
+        guard index == nextIndex else { return summary.importedCount }
+        if let result {
+            switch result {
+            case let .imported(book): summary.importedBooks.append(book)
+            case let .duplicate(book): summary.duplicateBooks.append(book)
+            }
+        }
+        if let failure { summary.failures.append(failure) }
+        nextIndex += 1
+        return summary.importedCount
     }
 }
