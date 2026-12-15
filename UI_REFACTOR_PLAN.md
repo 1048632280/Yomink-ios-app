@@ -651,3 +651,8 @@
 - 稳定分区内按组 ID 生成 CollectionDifference，通过 UITableView.performBatchUpdates 执行系统插入/删除动画；首个与最后一个分组和空态行共同参与差异。改名与数量更新直接配置可见行，保持其他行对象，首次加载或错误分区结构变化才 reloadData；拖动仍先同步快照，不重复增删或重载。
 - 将单元格整块 backgroundColor 覆盖改成原生 UIBackgroundConfiguration.listGroupedCell().updated(for:)，让系统按抬起/移动状态配置分组背景和圆角。保留原生手柄和拖动，不访问系统快照私有视图、不自绘拖动阴影、不取消整表裁剪。浓黑阴影与边缘是否恢复到旧版观感仍需 iOS 15.5 真机复核，Windows 无法观察该系统合成效果。
 - 新增回归覆盖空态到首组、追加组、重命名、删除回空态，验证行数与文本及未受影响行对象保持；保留之前拖动落盘不重建行的测试。Windows 完成 Swift 语法、UTF-8、本地化和差异检查，未运行 Xcode/XCTest 或真机；继续 2.1.5，推送后不跟踪 Actions。
+
+### 2026-12-15 2.1.5 分组导航栏回归系统自适应
+
+- 移除分组 toolbar 内自定义 HStack/ZStack、固定 44pt 框、20/16pt 字号、8pt 间距和 0.22 秒淡入淡出；原生 ToolbarItemGroup 中依次放置加号、排序 SF Symbols 按钮，排序态仅保留系统文字“完成”，由 SwiftUI/UIKit 管理尺寸、间距、点击区域和切换。不再用透明占位或叠层模拟导航项。
+- 不修改列表手柄、拖动、增删动画或数据保存。同步 README；这是可逆的局部外观调整，不增加镜像实现的测试。Windows 完成 Swift 语法解析、UTF-8 与差异检查，未运行 Xcode 或 iOS 真机；继续 2.1.5，提交推送后不跟踪 Actions。

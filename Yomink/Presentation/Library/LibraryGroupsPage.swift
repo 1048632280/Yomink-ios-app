@@ -122,7 +122,6 @@ struct LibraryGroupsPage: View {
     @State private var groupNameEditor: GroupNameEditor?
     @State private var groupPendingDeletion: BookGroup?
     @State private var nameDraft = ""
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum GroupAlert: Identifiable {
         case delete(BookGroup)
@@ -157,35 +156,26 @@ struct LibraryGroupsPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("groups.page.title")
         .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                HStack(spacing: 8) {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                if isSorting {
+                    Button("common.done") { isSorting = false }
+                } else {
                     Button {
                         nameDraft = ""
                         groupNameEditor = .new
                     } label: {
-                        Image(systemName: "plus").font(.system(size: 20))
-                            .frame(width: 44, height: 44)
+                        Label("groups.new", systemImage: "plus")
                     }
-                    .accessibilityLabel(Text("groups.new"))
-                    .disabled(isSorting || model.isSaving || model.isLoading || !model.hasLoadedData)
-                    .opacity(isSorting ? 0 : 1)
-                    .accessibilityHidden(isSorting)
+                    .labelStyle(.iconOnly)
+                    .disabled(model.isSaving || model.isLoading || !model.hasLoadedData)
                     if model.groups.count > 1 {
-                        // 保持同一个按钮和固定右侧位置，图标与完成文字原位淡入淡出。
-                        Button { isSorting.toggle() } label: {
-                            ZStack {
-                                Image(systemName: "arrow.up.arrow.down")
-                                    .font(.system(size: 16, weight: .regular))
-                                    .opacity(isSorting ? 0 : 1)
-                                Text("common.done").font(.body.weight(.semibold))
-                                    .opacity(isSorting ? 1 : 0)
-                            }.frame(minWidth: 44, minHeight: 44)
+                        Button { isSorting = true } label: {
+                            Label("groups.reorder", systemImage: "arrow.up.arrow.down")
                         }
-                        .accessibilityLabel(Text(LocalizedStringKey(isSorting ? "common.done" : "groups.reorder")))
-                        .disabled(!isSorting && (model.isSaving || model.isLoading))
+                        .labelStyle(.iconOnly)
+                        .disabled(model.isSaving || model.isLoading)
                     }
                 }
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: isSorting)
             }
         }
         .task { await model.load() }
