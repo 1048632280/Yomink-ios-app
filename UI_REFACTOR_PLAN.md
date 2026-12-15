@@ -626,3 +626,11 @@
 - 搜索键先取消待聚焦、结束 markedText、收键盘，再显式同步最终关键词并提交，不依赖系统额外发送 editingChanged；输入框回归同时验证组字中直接提交拼音和已提交中文，记录提交回调当时的关键词。
 - Actions 49441444256 的 Debug/Release 编译均因分组测试无法访问另一个测试类内的私有 insertBook 失败；将现有辅助函数移为同文件私有函数，两个测试类共用，不改生产建书逻辑。
 - Windows 执行 Swift 语法解析、辅助函数作用域、UTF-8 与差异检查；无 Xcode，未运行 XCTest 或真机。保持 2.1.5，修复推送后不跟踪新 Actions。
+
+### 2026-12-15 2.1.5 分组原地排序、搜索底色与 Actions 测试失败修复
+
+- 导航栏右侧只保留新建加号；“自定义分组”Section 标题右侧提供“排序/完成”，不足两个分组隐藏入口。分组行与 swipeActions 修饰符保持同一结构，仅动作内容随编辑态启停，保留原生手柄和未分组固定位置，避免两套行结构切换时重新插入动画。
+- 书籍搜索恢复系统白色页面，结果继续列表展示。三处输入框统一 tertiarySystemFill，UIKit 搜索栏清除旧底图并保持 10pt 圆角，避免仅改 backgroundColor 与原生底图叠色；页面/导航底色不改灰，深色模式使用对应系统颜色。README 修正之前灰色整页的说明。
+- Actions 49444333899 的 IPA 成功，Debug/Release 各在两项测试出现三条断言失败。长简介编辑补齐 contentLayoutGuide 四边和 frameLayoutGuide 定宽约束，文本变化时完成根视图及滚动布局，TextKit 完成排版后定位光标，内容尺寸变化也重新跟滚；原光标可见性断言保留，新增内容高度与布局检查。
+- 目录错误提示已正确呈现在可见导航栈；UIKit 容器可让底层 reader.presentedViewController 也查询到同一 alert，因此“底层必须为 nil”断言错误。改为等待弹窗实际进入窗口，验证目录仍在栈顶、真实 presentingViewController 是目录或其导航容器且标题正确，不修改有效的生产呈现路径。
+- Windows 进行 Swift 语法解析、UTF-8、本地化及差异检查，不能运行 Xcode/XCTest；未宣称云端回归通过。仍为 2.1.5，提交推送后不跟踪新 Actions，不创建正式 Release。

@@ -219,7 +219,11 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
         searchBar.backgroundColor = .systemBackground
         searchBar.barTintColor = .systemBackground
         searchBar.backgroundImage = UIImage()
-        searchBar.searchTextField.backgroundColor = .systemBackground
+        // 清除系统底图后统一使用原生搜索框灰色填充，页面底色仍为系统背景。
+        searchBar.setSearchFieldBackgroundImage(UIImage(), for: .normal)
+        searchBar.searchTextField.backgroundColor = .tertiarySystemFill
+        searchBar.searchTextField.layer.cornerRadius = 10
+        searchBar.searchTextField.clipsToBounds = true
         searchBar.autocapitalizationType = .none
         searchBar.autocorrectionType = .no
         searchBar.returnKeyType = .search

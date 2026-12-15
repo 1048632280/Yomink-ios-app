@@ -2445,10 +2445,15 @@ final class ReaderV2CoreTests: XCTestCase {
         let table = try XCTUnwrap(contents.view.subviews.compactMap { $0 as? UITableView }.first)
         try FileManager.default.removeItem(at: fixture.fileStore.contentURL(for: book.id))
         contents.tableView(table, didSelectRowAt: IndexPath(row: chapters.count - 1, section: 0))
-        try await waitForImportUI { contents.presentedViewController is UIAlertController }
+        try await waitForImportUI {
+            contents.presentedViewController is UIAlertController
+                && contents.presentedViewController?.viewIfLoaded?.window === window
+        }
         XCTAssertTrue(navigation.topViewController === contents)
-        XCTAssertNil(reader.presentedViewController)
-        XCTAssertEqual(contents.presentedViewController?.title, NSLocalizedString("reader.error.title", comment: ""))
+        let alert = try XCTUnwrap(contents.presentedViewController as? UIAlertController)
+        // UIKit 可将子页面的呈现交给导航容器，底层页也可能查询到同一个弹窗。
+        XCTAssertTrue(alert.presentingViewController === contents || alert.presentingViewController === navigation)
+        XCTAssertEqual(alert.title, NSLocalizedString("reader.error.title", comment: ""))
     }
 
     @MainActor
@@ -2544,7 +2549,7 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertTrue(table.indexPathsForVisibleRows?.contains(IndexPath(row: 99, section: 0)) == true)
         XCTAssertEqual(controller.navigationItem.rightBarButtonItem?.title, NSLocalizedString("reader.catalog.jumpTop", comment: ""))
         let search = try XCTUnwrap(controller.view.subviews.flatMap(\.subviews).compactMap { $0 as? UISearchBar }.first)
-        XCTAssertEqual(search.searchTextField.backgroundColor, .systemBackground)
+        XCTAssertEqual(search.searchTextField.backgroundColor, .tertiarySystemFill)
         controller.searchBar(search, textDidChange: "第0章")
         try await waitForImportUI { table.numberOfRows(inSection: 0) == 1 }
         controller.searchBarCancelButtonClicked(search)
@@ -3366,6 +3371,8 @@ final class ReaderV2CoreTests: XCTestCase {
         editor.view.layoutIfNeeded()
         let end = try XCTUnwrap(intro.selectedTextRange?.end)
         let bottomCaret = intro.convert(intro.caretRect(for: end), to: scroll)
+        XCTAssertGreaterThanOrEqual(scroll.contentSize.height, bottomCaret.maxY)
+        XCTAssertFalse(scroll.hasAmbiguousLayout)
         XCTAssertLessThanOrEqual(bottomCaret.maxY, scroll.bounds.maxY + 1)
         XCTAssertGreaterThan(scroll.contentOffset.y, 0)
         intro.selectedRange = NSRange(location: 0, length: 0)

@@ -165,6 +165,19 @@ struct LibraryGroupsPage: View {
                                 model.move(from: offsets, to: destination)
                             }
                         }
+                    } header: {
+                        HStack {
+                            Text("groups.section.custom")
+                            Spacer()
+                            if model.groups.count > 1 {
+                                Button(sortingButtonTitle) {
+                                    withAnimation { editMode = isSorting ? .inactive : .active }
+                                }
+                                .buttonStyle(.borderless)
+                                .font(.subheadline)
+                                .disabled(model.isSaving || model.isLoading)
+                            }
+                        }.textCase(nil)
                     }
                 }
                 if !model.hasLoadedData || model.loadError != nil {
@@ -192,12 +205,7 @@ struct LibraryGroupsPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("groups.page.title")
         .toolbar {
-            ToolbarItemGroup(placement: .navigationBarTrailing) {
-                if model.groups.count > 1 {
-                    Button(sortingButtonTitle) {
-                        withAnimation { editMode = isSorting ? .inactive : .active }
-                    }.disabled(model.isSaving || model.isLoading)
-                }
+            ToolbarItem(placement: .navigationBarTrailing) {
                 Button {
                     guard !isSorting, !model.isSaving else { return }
                     nameDraft = ""
@@ -235,12 +243,11 @@ struct LibraryGroupsPage: View {
         }.contentShape(Rectangle())
     }
 
-    @ViewBuilder private func managedGroupRow(_ group: BookGroup) -> some View {
-        if isSorting {
-            groupRow(name: group.name, count: model.groupCounts[group.id, default: 0])
-        } else {
-            groupRow(name: group.name, count: model.groupCounts[group.id, default: 0])
-                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+    private func managedGroupRow(_ group: BookGroup) -> some View {
+        // 行与修饰符保持同一结构，切换排序只改变系统编辑态和可用的左滑动作。
+        groupRow(name: group.name, count: model.groupCounts[group.id, default: 0])
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                if !isSorting {
                     Button { groupPendingDeletion = group } label: {
                         Label("library.delete", systemImage: "trash")
                     }.tint(.red).disabled(model.isSaving || model.isLoading)
@@ -252,7 +259,7 @@ struct LibraryGroupsPage: View {
                         Label("groups.rename", systemImage: "pencil")
                     }.tint(.orange).disabled(model.isSaving || model.isLoading)
                 }
-        }
+            }
     }
 
     private func saveGroup() {

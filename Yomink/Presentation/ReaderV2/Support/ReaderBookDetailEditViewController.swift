@@ -25,6 +25,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     private weak var protectedNavigationController: UINavigationController?
     private var allowsExit = false
     private var lastScrollViewportSize = CGSize.zero
+    private var lastScrollContentSize = CGSize.zero
 
     init(
         book: Book,
@@ -104,8 +105,10 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         updateIntroLayout()
-        if scrollView.bounds.size != lastScrollViewportSize {
+        scrollView.layoutIfNeeded()
+        if scrollView.bounds.size != lastScrollViewportSize || scrollView.contentSize != lastScrollContentSize {
             lastScrollViewportSize = scrollView.bounds.size
+            lastScrollContentSize = scrollView.contentSize
             revealIntroCaret()
         }
     }
@@ -205,7 +208,9 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
 
     func textViewDidChange(_ textView: UITextView) {
         updateIntroLayout()
+        view.setNeedsLayout()
         view.layoutIfNeeded()
+        scrollView.layoutIfNeeded()
         revealIntroCaret()
     }
 
@@ -215,7 +220,8 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
 
     private func revealIntroCaret() {
         guard introTextView.isFirstResponder, let selection = introTextView.selectedTextRange else { return }
-        // 简介由整页滚动，输入、移动光标和键盘压缩视口时都保持插入点可见。
+        // 先完成文本排版，再按更新后的整页内容尺寸定位光标。
+        introTextView.layoutManager.ensureLayout(for: introTextView.textContainer)
         let caret = introTextView.caretRect(for: selection.end)
         let rect = introTextView.convert(caret, to: scrollView).insetBy(dx: 0, dy: -12)
         scrollView.scrollRectToVisible(rect, animated: false)
@@ -366,8 +372,9 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
             scrollView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
             scrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             scrollView.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
-            stackView.leadingAnchor.constraint(equalTo: scrollView.frameLayoutGuide.leadingAnchor, constant: 16),
-            stackView.trailingAnchor.constraint(equalTo: scrollView.frameLayoutGuide.trailingAnchor, constant: -16),
+            stackView.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 16),
+            stackView.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -16),
+            stackView.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -32),
             stackView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 16),
             stackView.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -16)
         ])

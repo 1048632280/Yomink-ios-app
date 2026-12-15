@@ -153,7 +153,7 @@ struct GlobalBookSearchView: View {
 
     var body: some View {
         ZStack {
-            LibraryPageStyle.background.ignoresSafeArea()
+            Color(.systemBackground).ignoresSafeArea()
             VStack(alignment: .leading, spacing: 16) {
                 searchBar.padding(.horizontal, 16).padding(.top, 16)
                 if model.trimmedKeyword.isEmpty && !model.historyItems.isEmpty {
@@ -199,7 +199,7 @@ struct GlobalBookSearchView: View {
         }
         .padding(.horizontal, 10)
         .frame(height: searchBarHeight)
-        .background(Color(.systemBackground))
+        .background(Color(.tertiarySystemFill))
         .clipShape(RoundedRectangle(cornerRadius: SearchBarStyle.cornerRadius, style: .continuous))
     }
 
