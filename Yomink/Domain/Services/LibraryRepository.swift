@@ -6,6 +6,7 @@ enum LibraryRepositoryError: LocalizedError, Sendable {
     case emptyGroupName
     case duplicateGroupName
     case reservedGroupName
+    case groupNotFound
     case emptyFilterSource
     case filterRuleNotFound
     case duplicateBookContent(Book)
@@ -23,6 +24,8 @@ enum LibraryRepositoryError: LocalizedError, Sendable {
             return NSLocalizedString("groups.error.duplicateName", comment: "")
         case .reservedGroupName:
             return NSLocalizedString("groups.error.reservedName", comment: "")
+        case .groupNotFound:
+            return NSLocalizedString("groups.error.notFound", comment: "")
         case .emptyFilterSource:
             return NSLocalizedString("reader.filter.error.emptySource", comment: "")
         case .filterRuleNotFound:

@@ -1,6 +1,8 @@
 import Foundation
+import OSLog
 
 final class AppFileStore: @unchecked Sendable {
+    private static let recoveryLogger = Logger(subsystem: "com.yomink.reader", category: "FileRecovery")
     enum StoreError: LocalizedError {
         case missingSystemDirectory(FileManager.SearchPathDirectory)
         case invalidRelativePath(String)
@@ -141,23 +143,25 @@ final class AppFileStore: @unchecked Sendable {
             includingPropertiesForKeys: [.isDirectoryKey]
         )
         for stagedURL in stagedURLs {
-            let values = try stagedURL.resourceValues(forKeys: [.isDirectoryKey])
-            guard values.isDirectory == true else {
-                try removeStagedBookFiles(stagedURL)
-                continue
-            }
-
-            guard let bookID = Self.bookID(fromStagedDeletionURL: stagedURL) else {
-                try removeStagedBookFiles(stagedURL)
-                continue
-            }
-
-            let bookDirectoryURL = bookDirectoryURL(for: bookID)
-            if validBookIDs.contains(bookID),
-               !FileManager.default.fileExists(atPath: bookDirectoryURL.path) {
-                try restoreStagedBookFiles(stagedURL, id: bookID)
-            } else {
-                try removeStagedBookFiles(stagedURL)
+            do {
+                let values = try stagedURL.resourceValues(forKeys: [.isDirectoryKey])
+                guard values.isDirectory == true else {
+                    try removeStagedBookFiles(stagedURL)
+                    continue
+                }
+                guard let bookID = Self.bookID(fromStagedDeletionURL: stagedURL) else {
+                    try removeStagedBookFiles(stagedURL)
+                    continue
+                }
+                let bookDirectoryURL = bookDirectoryURL(for: bookID)
+                if validBookIDs.contains(bookID),
+                   !FileManager.default.fileExists(atPath: bookDirectoryURL.path) {
+                    try restoreStagedBookFiles(stagedURL, id: bookID)
+                } else {
+                    try removeStagedBookFiles(stagedURL)
+                }
+            } catch {
+                Self.recoveryLogger.error("单项暂存删书恢复失败，保留文件继续处理其他书籍：\(stagedURL.lastPathComponent, privacy: .public)，\(error.localizedDescription, privacy: .public)")
             }
         }
 

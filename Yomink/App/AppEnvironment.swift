@@ -23,9 +23,11 @@ final class AppEnvironment: ObservableObject {
 
     func setAppearance(_ value: LibrarySettings.Appearance) { appearance = value }
 
+    func cancelStartupReading() { consideredStartupReading = true }
+
     func receivedDocument() {
         receivedExternalDocument = true
-        consideredStartupReading = true
+        cancelStartupReading()
     }
 
     /// 启动自动阅读只考虑一次，书籍与文件有效性由调用方按当前数据库快照判断。
@@ -120,6 +122,7 @@ final class AppEnvironment: ObservableObject {
                             guard self.bootstrapGeneration == generation else { return }
                             self.appearance = preferences.appearance
                             self.bootstrapState = .ready(services)
+                            BookExportService.scheduleStartupCleanup()
                         } catch {
                             guard self.bootstrapGeneration == generation else { return }
                             self.bootstrapState = .failed(error.localizedDescription)

@@ -367,6 +367,10 @@ struct GRDBLibraryRepository: LibraryRepository {
         }
 
         try await database.writer.write { db in
+            if let groupID,
+               try Row.fetchOne(db, sql: "SELECT 1 FROM book_groups WHERE id = ?", arguments: [groupID.uuidString]) == nil {
+                throw LibraryRepositoryError.groupNotFound
+            }
             for bookID in ids {
                 try db.execute(
                     sql: """
@@ -861,6 +865,8 @@ struct GRDBLibraryRepository: LibraryRepository {
                 ]
             )
 
+            guard db.changesCount > 0 else { throw Self.bookNotFoundError() }
+
             // 足迹只保留每本书最近一次打开；与登记同事务，插入失败会恢复旧记录。
             try db.execute(sql: "DELETE FROM reading_history WHERE bookId = ?", arguments: [id.uuidString])
             try db.execute(
@@ -899,6 +905,11 @@ struct GRDBLibraryRepository: LibraryRepository {
         )
 
         return try await database.writer.write { db in
+            let groupID: UUID?
+            if let requested = draft.groupID,
+               try Row.fetchOne(db, sql: "SELECT 1 FROM book_groups WHERE id = ?", arguments: [requested.uuidString]) != nil {
+                groupID = requested
+            } else { groupID = nil }
             try db.execute(
                 sql: """
                 INSERT INTO books (
@@ -919,7 +930,7 @@ struct GRDBLibraryRepository: LibraryRepository {
                     draft.encoding,
                     normalizedWordCount,
                     importedAt,
-                    draft.groupID?.uuidString,
+                    groupID?.uuidString,
                     draft.contentHash,
                     draft.importSourceDisplayPath,
                     draft.sourcePath
@@ -956,7 +967,10 @@ struct GRDBLibraryRepository: LibraryRepository {
                 )
             }
             try progress.insert(db)
-            try Self.replaceBookTags(db, bookID: draft.id, tagIDs: draft.tagIDs)
+            let tagIDs = try Set(draft.tagIDs.filter { id in
+                try Row.fetchOne(db, sql: "SELECT 1 FROM tags WHERE id = ?", arguments: [id.uuidString]) != nil
+            })
+            try Self.replaceBookTags(db, bookID: draft.id, tagIDs: tagIDs)
 
             return Book(
                 id: draft.id,
@@ -970,7 +984,7 @@ struct GRDBLibraryRepository: LibraryRepository {
                 importedAt: draft.importedAt,
                 lastReadAt: nil,
                 favoriteAt: nil,
-                groupID: draft.groupID,
+                groupID: groupID,
                 progressPercentage: 0,
                 contentHash: draft.contentHash,
                 sourcePath: draft.sourcePath

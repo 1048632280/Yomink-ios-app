@@ -1,7 +1,9 @@
 import Foundation
 import GRDB
+import OSLog
 
 final class AppDatabase: @unchecked Sendable {
+    private static let logger = Logger(subsystem: "com.yomink.reader", category: "DatabaseRecovery")
     let writer: DatabaseWriter
     private let fileStore: AppFileStore?
 
@@ -19,6 +21,7 @@ final class AppDatabase: @unchecked Sendable {
 
     static func inMemory() throws -> AppDatabase {
         var configuration = Configuration()
+        configuration.busyMode = .timeout(5)
         configuration.prepareDatabase { db in
             try db.execute(sql: "PRAGMA foreign_keys = ON")
         }
@@ -27,6 +30,7 @@ final class AppDatabase: @unchecked Sendable {
 
     private static func makeWriter(path: String) throws -> DatabaseWriter {
         var configuration = Configuration()
+        configuration.busyMode = .timeout(5)
         configuration.prepareDatabase { db in
             try db.execute(sql: "PRAGMA foreign_keys = ON")
         }
@@ -560,6 +564,22 @@ final class AppDatabase: @unchecked Sendable {
             try db.execute(sql: "CREATE INDEX books_pinnedAt_index ON books(pinnedAt)")
         }
 
+        migrator.registerMigration("v10_library_indexes_and_history_cleanup") { db in
+            try db.execute(sql: "CREATE INDEX books_groupId_index ON books(groupId)")
+            // 与足迹读取保持相同的时间、ID 顺序，每本书只保留最新一条旧记录。
+            try db.execute(sql: """
+                DELETE FROM reading_history
+                WHERE id IN (
+                    SELECT id FROM (
+                        SELECT id, ROW_NUMBER() OVER (
+                            PARTITION BY bookId ORDER BY readAt DESC, id DESC
+                        ) AS position
+                        FROM reading_history
+                    ) WHERE position > 1
+                )
+                """)
+        }
+
         return migrator
     }
 
@@ -572,6 +592,10 @@ final class AppDatabase: @unchecked Sendable {
             try String.fetchAll(db, sql: "SELECT id FROM books")
                 .compactMap(UUID.init(uuidString:))
         }
-        try fileStore.recoverStagedBookDeletions(validBookIDs: Set(bookIDs))
+        // 数据库查询失败仍抛出；只有清理或恢复文件的失败不阻断启动，绝不把失败查询当空书架。
+        do { try fileStore.recoverStagedBookDeletions(validBookIDs: Set(bookIDs)) }
+        catch {
+            Self.logger.error("暂存删书目录恢复未完成，保留现场供后续重试：\(error.localizedDescription, privacy: .public)")
+        }
     }
 }

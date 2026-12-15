@@ -4,6 +4,97 @@ import XCTest
 @testable import Yomink
 
 final class AppDatabaseConstraintsTests: XCTestCase {
+    func testDatabaseDateFormatterIsStableAcrossConcurrentReadsAndWrites() {
+        XCTAssertEqual(DatabaseDateFormatter.string(from: Date(timeIntervalSince1970: 0)), "1970-01-01T00:00:00.000Z")
+        DispatchQueue.concurrentPerform(iterations: 800) { index in
+            let date = Date(timeIntervalSince1970: 1_700_000_000 + Double(index) * 1.001)
+            let encoded = DatabaseDateFormatter.string(from: date)
+            guard let decoded = DatabaseDateFormatter.date(from: encoded) else { return XCTFail("并发解析不能串值或失败") }
+            XCTAssertEqual(decoded.timeIntervalSince1970, date.timeIntervalSince1970, accuracy: 0.0011)
+            XCTAssertNil(DatabaseDateFormatter.date(from: "不是日期"))
+        }
+    }
+
+    func testImportDropsDeletedReferencesAndMoveRejectsMissingTargetAtomically() async throws {
+        let database = try AppDatabase.inMemory()
+        let repository = GRDBLibraryRepository(database: database)
+        let deletedGroup = try await repository.createGroup(name: "即将删除")
+        let deletedTag = try await repository.createTag(name: "旧标签")
+        let keptTag = try await repository.createTag(name: "保留标签")
+        try await repository.deleteGroup(id: deletedGroup.id)
+        try await repository.deleteTag(id: deletedTag.id)
+        let id = UUID()
+        let draft = ImportedBookDraft(id: id, title: "失效引用导入", author: nil, intro: nil,
+            fileName: "source.txt", fileSize: 10, encoding: "utf-8", wordCount: 4,
+            contentHash: UUID().uuidString, chapters: [], importedAt: Date(), importSourceDisplayPath: nil,
+            sourcePath: "Books/\(id.uuidString.lowercased())/content.txt", groupID: deletedGroup.id,
+            tagIDs: [deletedTag.id, keptTag.id])
+        let book = try await repository.insertImportedBook(draft)
+        XCTAssertNil(book.groupID, "返回对象也必须反映事务内实际写入的分组")
+        let books = try await repository.fetchBooks(scope: .ungrouped, sortOrder: .importedAt)
+        XCTAssertEqual(books.map(\.id), [id])
+        let tags = try await repository.fetchTags(bookID: id)
+        XCTAssertEqual(tags.map(\.id), [keptTag.id])
+        let originalGroup = try await repository.createGroup(name: "原分组")
+        try await repository.moveBooks(ids: [id], to: originalGroup.id)
+        do {
+            try await repository.moveBooks(ids: [id], to: deletedGroup.id)
+            XCTFail("失效目标分组不能静默移入未分组")
+        } catch LibraryRepositoryError.groupNotFound { }
+        let unchanged = try await repository.fetchBooks(scope: .group(originalGroup.id), sortOrder: .importedAt)
+        XCTAssertEqual(unchanged.map(\.id), [id])
+        let timeout = try await database.writer.write { db in try Int.fetchOne(db, sql: "PRAGMA busy_timeout") }
+        XCTAssertEqual(timeout, 5_000)
+        try await repository.deleteBook(id: id)
+        do {
+            try await repository.markBookOpened(id: id, at: Date())
+            XCTFail("不存在的书籍不能写足迹")
+        } catch {
+            let error = error as NSError
+            XCTAssertEqual(error.domain, "Yomink.LibraryRepository")
+            XCTAssertEqual(error.code, 404)
+        }
+        let count = try await database.writer.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM reading_history") }
+        XCTAssertEqual(count, 0)
+    }
+
+    func testHistoryCleanupMigrationKeepsLatestTimestampAndIDAndCreatesGroupIndex() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let store = try AppFileStore.preview(rootURL: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let database = try AppDatabase(fileStore: store)
+        let repository = GRDBLibraryRepository(database: database)
+        let first = try await insertBook(title: "第一本", contentHash: UUID().uuidString, repository: repository)
+        let second = try await insertBook(title: "第二本", contentHash: UUID().uuidString, repository: repository)
+        try await database.writer.write { db in
+            for (id, bookID, date, offset) in [
+                ("old", first.id, "2026-01-01T00:00:00.000Z", 1),
+                ("a", first.id, "2026-02-01T00:00:00.000Z", 2),
+                ("z", first.id, "2026-02-01T00:00:00.000Z", 3),
+                ("single", second.id, "2026-01-01T00:00:00.000Z", 4)
+            ] {
+                try db.execute(sql: "INSERT INTO reading_history (id, bookId, offset, readAt) VALUES (?, ?, ?, ?)",
+                    arguments: [id, bookID.uuidString, offset, date])
+            }
+            // 构造 v9 升级现场，仅让本次新增迁移在重新打开时执行。
+            try db.execute(sql: "DROP INDEX books_groupId_index")
+            try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = 'v10_library_indexes_and_history_cleanup'")
+        }
+        try database.writer.close()
+        let upgraded = try AppDatabase(fileStore: store)
+        let ids = try await upgraded.writer.read { db in try String.fetchAll(db, sql: "SELECT id FROM reading_history ORDER BY id") }
+        XCTAssertEqual(ids, ["single", "z"])
+        let offset = try await upgraded.writer.read { db in try Int.fetchOne(db, sql: "SELECT offset FROM reading_history WHERE id = 'z'") }
+        XCTAssertEqual(offset, 3)
+        let index = try await upgraded.writer.read { db in try String.fetchOne(db, sql: "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'books_groupId_index'") }
+        XCTAssertEqual(index, "books_groupId_index")
+        try upgraded.writer.close()
+        let reopened = try AppDatabase(fileStore: store)
+        let retained = try await reopened.writer.read { db in try String.fetchAll(db, sql: "SELECT id FROM reading_history ORDER BY id") }
+        XCTAssertEqual(retained, ids)
+    }
+
+
     func testBookPinsPersistLeadBothSortOrdersAndRespectScope() async throws {
         let database = try AppDatabase.inMemory()
         let repository = GRDBLibraryRepository(database: database)
@@ -624,6 +715,23 @@ final class DomainModelBoundsTests: XCTestCase {
 }
 
 final class AppFileStoreDeletionStagingTests: XCTestCase {
+    func testMalformedStagingDirectoryDoesNotPreventDatabaseStartup() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let store = try AppFileStore.preview(rootURL: root)
+        defer { try? manager.removeItem(at: root) }
+        let staging = store.booksURL.appendingPathComponent(".deleting")
+        let content = Data("保留异常现场".utf8)
+        // 用普通文件占据目录路径，稳定模拟目录枚举失败，不依赖系统权限行为。
+        try content.write(to: staging)
+        let database = try AppDatabase(fileStore: store)
+        let table = try database.writer.read { db in
+            try String.fetchOne(db, sql: "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'books'")
+        }
+        XCTAssertEqual(table, "books")
+        XCTAssertEqual(try Data(contentsOf: staging), content)
+    }
+
     func testStagedDeletionRecoveryRestoresFilesForExistingBook() throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("YominkTests-\(UUID().uuidString)", isDirectory: true)
@@ -672,6 +780,34 @@ final class AppFileStoreDeletionStagingTests: XCTestCase {
 }
 
 final class BookExportServiceTests: XCTestCase {
+    func testStartupCleanupRemovesOnlyAbandonedExportDirectories() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let store = try AppFileStore.preview(rootURL: root)
+        defer { try? manager.removeItem(at: root) }
+        let book = try makeBook(title: "分享期间保留", content: "导出正文", fileStore: store)
+        let active = try BookExportService.exportURLs(for: [book], fileStore: store)
+        defer { BookExportService.cleanupExportDirectory(active.directoryURL) }
+        let abandoned = manager.temporaryDirectory.appendingPathComponent("YominkExports-\(UUID().uuidString)", isDirectory: true)
+        defer { try? manager.removeItem(at: abandoned) }
+        try manager.createDirectory(at: abandoned, withIntermediateDirectories: true)
+        try Data("旧导出".utf8).write(to: abandoned.appendingPathComponent("old.txt"))
+        BookExportService.cleanupAbandonedExports()
+        XCTAssertFalse(manager.fileExists(atPath: abandoned.path))
+        XCTAssertEqual(try String(contentsOf: XCTUnwrap(active.urls.first), encoding: .utf8), "导出正文")
+
+        let unrelated = root.appendingPathComponent("YominkExports-not-a-uuid", isDirectory: true)
+        let protected = root.appendingPathComponent("protected", isDirectory: true)
+        let link = root.appendingPathComponent("YominkExports-\(UUID().uuidString)", isDirectory: true)
+        try manager.createDirectory(at: unrelated, withIntermediateDirectories: true)
+        try manager.createDirectory(at: protected, withIntermediateDirectories: true)
+        try manager.createSymbolicLink(at: link, withDestinationURL: protected)
+        BookExportService.cleanupAbandonedExports(in: root)
+        XCTAssertTrue(manager.fileExists(atPath: unrelated.path))
+        XCTAssertTrue(manager.fileExists(atPath: protected.path))
+        XCTAssertEqual(try manager.destinationOfSymbolicLink(atPath: link.path), protected.path)
+    }
+
     func testExportNamesIgnoreCaseNormalizeUnicodeAndNeverStartWithDot() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let store = try AppFileStore.preview(rootURL: root)
@@ -1695,18 +1831,23 @@ final class ModuleReviewPersistenceTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ModuleReview-\(UUID())")
         let fileStore = try AppFileStore.preview(rootURL: root)
         defer { try? FileManager.default.removeItem(at: root) }
-        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let database = try AppDatabase.inMemory()
+        let repository = GRDBLibraryRepository(database: database)
         let service = ImportService(fileStore: fileStore, libraryRepository: repository)
         let url = root.appendingPathComponent("source.txt")
         try "原子导入正文".write(to: url, atomically: true, encoding: .utf8)
+        let tag = try await repository.createTag(name: "导入标签")
+        try await database.writer.write { db in
+            try db.execute(sql: "CREATE TRIGGER reject_import_tag BEFORE INSERT ON book_tags BEGIN SELECT RAISE(ABORT, '测试标签写入失败'); END")
+        }
         do {
-            _ = try await service.importBookCheckingDuplicate(from: url, tagIDs: [UUID()])
+            _ = try await service.importBookCheckingDuplicate(from: url, tagIDs: [tag.id])
             XCTFail("标签写入失败必须回滚导入")
         } catch { }
         let failedBooks = try await repository.fetchBooks(scope: .all, sortOrder: .importedAt)
         XCTAssertTrue(failedBooks.isEmpty)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: fileStore.booksURL.path).isEmpty)
-        let tag = try await repository.createTag(name: "导入标签")
+        try await database.writer.write { db in try db.execute(sql: "DROP TRIGGER reject_import_tag") }
         let result = try await service.importBookCheckingDuplicate(from: url, tagIDs: [tag.id])
         guard case let .imported(book) = result else { return XCTFail("失败后的重试不应被当成重复书籍") }
         let tags = try await repository.fetchTags(bookID: book.id)

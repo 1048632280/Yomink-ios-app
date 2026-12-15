@@ -935,6 +935,18 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testManualShelfInteractionCancelsStartupReadingPermanentlyForThisLaunch() {
+        let environment = AppEnvironment(bootstrapState: .bootstrapping)
+        var book = makeBookFixture().book
+        book.lastReadAt = Date()
+        let settings = LibrarySettings(resumesLastBookOnLaunch: true)
+        environment.cancelStartupReading()
+        environment.cancelStartupReading()
+        XCTAssertNil(environment.consumeStartupReading(settings: settings, books: [book]))
+        XCTAssertNil(environment.consumeStartupReading(settings: settings, books: [book]))
+    }
+
+    @MainActor
     func testBookSearchDebouncesInputAndRejectsStaleResultAfterNewQuery() async throws {
         let requests = BookSearchRequests()
         let gate = ModuleReviewGate()

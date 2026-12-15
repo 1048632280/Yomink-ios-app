@@ -358,6 +358,7 @@ struct LibraryView: View {
         } else {
             HStack(spacing: 16) {
                 Button {
+                    environment.cancelStartupReading()
                     activeRoute = .search
                 } label: {
                     Image(systemName: "magnifyingglass")
@@ -419,6 +420,7 @@ struct LibraryView: View {
                     selectedScope: selectedScope,
                     settings: viewModel.settings
                 ) { scope in
+                    environment.cancelStartupReading()
                     selectedScope = scope
                     viewModel.exitSelection()
                     closeDrawer()
@@ -762,7 +764,7 @@ struct LibraryView: View {
             },
             onOpen: handleBookTap,
             onToggleSelection: { viewModel.toggleSelection(for: $0) },
-            onBeginSelection: { viewModel.beginSelection(with: $0) },
+            onBeginSelection: { beginBookSelection(with: $0) },
             onDelete: { bookID in
                 if isFavoritesScope, let book = viewModel.books.first(where: { $0.id == bookID }) {
                     cancelFavorite(book)
@@ -771,6 +773,7 @@ struct LibraryView: View {
                 }
             },
             onPin: { book in
+                environment.cancelStartupReading()
                 if let repository = currentRepository { viewModel.toggleBookPin(book, repository: repository) }
             }
         )
@@ -816,7 +819,7 @@ struct LibraryView: View {
                                 handleBookTap(book)
                             },
                             longPressAction: viewModel.isSelecting || viewModel.isBusy ? nil : {
-                                viewModel.beginSelection(with: book.id)
+                                beginBookSelection(with: book.id)
                             }
                         )
                         .buttonStyle(.plain)
@@ -923,6 +926,7 @@ struct LibraryView: View {
                 .foregroundColor(.secondary)
 
             Button {
+                environment.cancelStartupReading()
                 isImportPickerPresented = true
             } label: {
                 Label {
@@ -935,6 +939,7 @@ struct LibraryView: View {
             .padding(.top, 8)
 
             Button {
+                environment.cancelStartupReading()
                 isBatchImportPickerPresented = true
             } label: {
                 Label {
@@ -1068,8 +1073,14 @@ struct LibraryView: View {
         selectedScope = .ungrouped
     }
 
+    private func beginBookSelection(with id: UUID) {
+        environment.cancelStartupReading()
+        viewModel.beginSelection(with: id)
+    }
+
     private func handleBookTap(_ book: Book) {
         guard !viewModel.isBusy else { return }
+        environment.cancelStartupReading()
         if viewModel.isSelecting && !isFavoritesScope {
             viewModel.toggleSelection(for: book.id)
         } else {
@@ -1091,6 +1102,7 @@ struct LibraryView: View {
     @ViewBuilder
     private func favoriteBookContextMenu(for book: Book) -> some View {
         Button {
+            environment.cancelStartupReading()
             activeSheet = .favoriteDetail(book)
         } label: {
             Label {
@@ -1112,6 +1124,7 @@ struct LibraryView: View {
     }
 
     private func cancelFavorite(_ book: Book) {
+        environment.cancelStartupReading()
         guard let repository = currentRepository else {
             return
         }
@@ -1129,6 +1142,7 @@ struct LibraryView: View {
         guard !viewModel.isBusy, !deletableIDs.isEmpty else {
             return
         }
+        environment.cancelStartupReading()
         pendingBookDeletion = PendingBookDeletion(ids: deletableIDs)
     }
 
@@ -1178,6 +1192,7 @@ struct LibraryView: View {
     }
 
     private func openDrawer(_ drawer: LibraryDrawerSide) {
+        environment.cancelStartupReading()
         drawerGeneration += 1
         activeDrawer = drawer
         withAnimation(Self.drawerAnimation) {
@@ -1222,20 +1237,24 @@ struct LibraryView: View {
 
     private func requestImportFromDrawer() {
         guard isDrawerInputEnabled else { return }
+        environment.cancelStartupReading()
         isImportPickerPresented = true
     }
 
     private func requestBatchImportFromDrawer() {
         guard isDrawerInputEnabled else { return }
+        environment.cancelStartupReading()
         isBatchImportPickerPresented = true
     }
 
     private func openRouteFromDrawer(_ route: LibraryRoute) {
         guard isDrawerInputEnabled else { return }
+        environment.cancelStartupReading()
         activeRoute = route
     }
 
     private func openBookAfterRouteDismissal(_ book: Book, onOpened: (() -> Void)? = nil) {
+        environment.cancelStartupReading()
         pendingReaderBook = book
         let openID = UUID()
         pendingReaderOpenID = openID

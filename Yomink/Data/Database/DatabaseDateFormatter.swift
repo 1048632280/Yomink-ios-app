@@ -1,12 +1,18 @@
 import Foundation
 
 enum DatabaseDateFormatter {
+    private static let lock = NSLock()
+    private static let formatter = makeFormatter()
     static func string(from date: Date) -> String {
-        makeFormatter().string(from: date)
+        lock.lock()
+        defer { lock.unlock() }
+        return formatter.string(from: date)
     }
 
     static func date(from string: String) -> Date? {
-        makeFormatter().date(from: string)
+        lock.lock()
+        defer { lock.unlock() }
+        return formatter.date(from: string)
     }
 
     private static func makeFormatter() -> ISO8601DateFormatter {
