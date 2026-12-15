@@ -6777,12 +6777,21 @@ final class ReaderV2CoreTests: XCTestCase {
         try await repository.saveReaderSettings(settings)
         let reader = ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: repository,
             onClose: {}, onStatusBarHiddenChange: { _ in })
-        let window = makeTestWindow(frame: UIScreen.main.bounds)
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = reader
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
+        // 测试窗口未接入 Scene，显式交付生命周期与布局，让异步开书获得有效的分页尺寸。
+        reader.loadViewIfNeeded()
+        reader.beginAppearanceTransition(true, animated: false)
+        reader.endAppearanceTransition()
         try await waitForImportUI {
-            reader.children.compactMap { $0 as? ReaderScrollContainer }.first?.sections.isEmpty == false
+            reader.view.frame = window.bounds
+            reader.view.setNeedsLayout()
+            reader.view.layoutIfNeeded()
+            guard let container = reader.children.compactMap({ $0 as? ReaderScrollContainer }).first else { return false }
+            return container.currentPageModel?.isNormal == true && !container.sections.isEmpty
+                && container.tableView.indexPathsForVisibleRows?.isEmpty == false
         }
         let container = try XCTUnwrap(reader.children.compactMap { $0 as? ReaderScrollContainer }.first)
         let table = container.tableView
