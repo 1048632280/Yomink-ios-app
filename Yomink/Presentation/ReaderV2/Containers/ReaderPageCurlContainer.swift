@@ -64,6 +64,7 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
         direction: ReaderPageTurnDirection,
         animated: Bool
     ) {
+        synchronizeAppearance(of: pageController)
         setCurrentPageModel(pageModel)
         prunePreparedBackPages(keeping: [ObjectIdentifier(pageController)])
         if animated {
@@ -101,6 +102,7 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
     }
 
     override func readerWillTransition(to pendingViewControllers: [UIViewController]) {
+        super.readerWillTransition(to: pendingViewControllers)
         isPageCurlTransitionActive = true
         scheduledBackPagePreparationToken += 1
     }

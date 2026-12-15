@@ -6200,6 +6200,69 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testPagedAppearanceUpdatesCachedNeighborWithoutReplacingCurrentPage() throws {
+        let container = ReaderPageContainer()
+        let firstModel = readerV2PageModel(pageIndex: 0, pageCount: 3)
+        let nextModel = readerV2PageModel(pageIndex: 1, pageCount: 3)
+        let first = readerV2PageController(pageModel: firstModel)
+        var madePages = 0
+        container.makePageController = { [weak self] model in
+            madePages += 1
+            return self?.readerV2PageController(pageModel: model)
+        }
+        container.adjacentPageModel = { _, _ in nextModel }
+        container.display(pageModel: firstModel, pageController: first, direction: .forward, animated: false)
+        let cached = try XCTUnwrap(container.pageController(adjacentTo: first, delta: 1))
+        XCTAssertFalse(container.pageViewController.children.contains { $0 === cached })
+        let createdBeforeUpdate = madePages
+        container.apply(theme: .dark)
+        container.updateWidgetVisibility(.hidden)
+        for page in [first, cached] {
+            XCTAssertEqual(page.view.backgroundColor, ReaderTheme.dark.backgroundColor)
+            XCTAssertEqual(page.textView.contentColor, ReaderTheme.dark.contentColor)
+            XCTAssertTrue(page.chapterTitleLabel.isHidden)
+            XCTAssertTrue(page.bottomWidgetView.progressLabel.isHidden)
+        }
+        XCTAssertTrue(container.currentPageController() === first)
+        XCTAssertEqual(container.currentPageModel, firstModel)
+        XCTAssertEqual(madePages, createdBeforeUpdate, "外观变化不得重新创建当前页或邻页")
+
+        let future = try XCTUnwrap(container.pageController(adjacentTo: first, delta: 1))
+        XCTAssertEqual(future.textView.contentColor, ReaderTheme.dark.contentColor)
+        XCTAssertTrue(future.chapterTitleLabel.isHidden)
+        container.updateWidgetVisibility(.default)
+        container.apply(theme: .standard)
+        XCTAssertFalse(cached.chapterTitleLabel.isHidden)
+        XCTAssertFalse(cached.bottomWidgetView.progressLabel.isHidden)
+        XCTAssertEqual(cached.textView.contentColor, ReaderTheme.standard.contentColor)
+        XCTAssertTrue(container.currentPageController() === first)
+    }
+
+    @MainActor
+    func testPendingPageUsesLatestAppearanceBeforeTransitionIncludingCancelledTurn() {
+        let container = ReaderPageContainer()
+        let firstModel = readerV2PageModel(pageIndex: 0, pageCount: 2)
+        let nextModel = readerV2PageModel(pageIndex: 1, pageCount: 2)
+        let first = readerV2PageController(pageModel: firstModel)
+        container.display(pageModel: firstModel, pageController: first, direction: .forward, animated: false)
+        container.apply(theme: .dark)
+        container.updateWidgetVisibility(.hidden)
+        // 模拟 UIKit 交付未在 children 中的旧外观邻页，在开始横滑前校正。
+        let pending = readerV2PageController(pageModel: nextModel)
+        container.pageViewController(container.pageViewController, willTransitionTo: [pending])
+        XCTAssertEqual(pending.textView.contentColor, ReaderTheme.dark.contentColor)
+        XCTAssertTrue(pending.chapterTitleLabel.isHidden)
+        container.pageViewController(container.pageViewController, didFinishAnimating: true,
+            previousViewControllers: [pending], transitionCompleted: false)
+        XCTAssertTrue(container.currentPageController() === first)
+        XCTAssertEqual(container.currentPageModel, firstModel)
+        container.apply(theme: .standard)
+        container.updateWidgetVisibility(.default)
+        XCTAssertEqual(pending.textView.contentColor, ReaderTheme.standard.contentColor)
+        XCTAssertFalse(pending.chapterTitleLabel.isHidden)
+    }
+
+    @MainActor
     func testReaderPageContainerDisplaysAdjacentPagesAndNotifiesCompletion() {
         let container = ReaderPageContainer()
         container.loadViewIfNeeded()
