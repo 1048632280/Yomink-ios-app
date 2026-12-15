@@ -15,8 +15,8 @@ struct ImportBookEditPage: View {
     @State private var intro: String
     @State private var selectedTagIDs: Set<UUID> = []
     @State private var isImporting = false
-    @State private var duplicateBook: Book?
-    @State private var errorMessage: String?
+    @State private var activeAlert: ImportEditAlert?
+    @State private var activeField: ImportField?
     @State private var importTask: Task<Void, Never>?
 
     init(
@@ -59,35 +59,16 @@ struct ImportBookEditPage: View {
                 .disabled(isImporting)
             }
         }
-        .alert(item: $duplicateBook) { book in
-            Alert(
-                title: Text("import.duplicate.title"),
-                message: Text("import.duplicate.message"),
-                primaryButton: .default(Text("import.duplicate.openExisting")) {
-                    isImporting = false
-                    onOpenExistingBook(book)
-                },
-                secondaryButton: .cancel(Text("import.duplicate.cancel")) {
-                    isImporting = false
-                }
-            )
-        }
-        .alert(
-            "import.error.title",
-            isPresented: Binding(
-                get: { errorMessage != nil },
-                set: { isPresented in
-                    if !isPresented {
-                        errorMessage = nil
-                    }
-                }
-            )
-        ) {
-            Button("common.ok", role: .cancel) {
-                errorMessage = nil
+        .alert(item: $activeAlert) { alert in
+            switch alert {
+            case let .duplicate(book):
+                return Alert(title: Text("import.duplicate.title"), message: Text("import.duplicate.message"),
+                    primaryButton: .default(Text("import.duplicate.openExisting")) { onOpenExistingBook(book) },
+                    secondaryButton: .cancel(Text("import.duplicate.cancel")))
+            case let .error(message):
+                return Alert(title: Text("import.error.title"), message: Text(verbatim: message),
+                    dismissButton: .default(Text("common.ok")))
             }
-        } message: {
-            Text(errorMessage ?? "")
         }
         .onDisappear {
             cancelImportTask()
@@ -104,63 +85,38 @@ struct ImportBookEditPage: View {
     private var metadataRows: some View {
         LibraryGroupedList {
             Section {
-                NavigationLink {
-                    ImportMetadataFieldEditor(
-                        title: "import.field.title",
-                        text: $title
-                    )
-                } label: {
-                    ImportMetadataRow(
-                        title: "import.field.title",
-                        value: title
-                    )
-                }
-                .buttonStyle(.plain)
-                .libraryGroupedRow()
-
-                NavigationLink {
-                    ImportMetadataFieldEditor(
-                        title: "import.field.author",
-                        text: $author
-                    )
-                } label: {
-                    ImportMetadataRow(
-                        title: "import.field.author",
-                        value: author
-                    )
-                }
-                .buttonStyle(.plain)
-                .libraryGroupedRow()
-
-                NavigationLink {
-                    ImportMetadataFieldEditor(
-                        title: "import.field.intro",
-                        text: $intro
-                    )
-                } label: {
-                    ImportMetadataRow(
-                        title: "import.field.intro",
-                        value: intro
-                    )
-                }
-                .buttonStyle(.plain)
-                .libraryGroupedRow()
-
-                NavigationLink {
-                    BookTagPickerPage(
-                        repository: repository,
-                        selectedTagIDs: $selectedTagIDs
-                    )
-                } label: {
-                    ImportMetadataRow(
-                        title: "tags.field.title",
-                        value: selectedTagsSummary
-                    )
-                }
-                .buttonStyle(.plain)
-                .libraryGroupedRow()
+                metadataButton(.title, title: "import.field.title", value: title)
+                metadataButton(.author, title: "import.field.author", value: author)
+                metadataButton(.intro, title: "import.field.intro", value: intro)
+                metadataButton(.tags, title: "tags.field.title", value: selectedTagsSummary)
             }
         }
+        .background {
+            NavigationLink(tag: ImportField.title, selection: $activeField) {
+                ImportMetadataFieldEditor(title: "import.field.title", text: $title)
+            } label: { EmptyView() }
+            NavigationLink(tag: ImportField.author, selection: $activeField) {
+                ImportMetadataFieldEditor(title: "import.field.author", text: $author)
+            } label: { EmptyView() }
+            NavigationLink(tag: ImportField.intro, selection: $activeField) {
+                ImportMetadataFieldEditor(title: "import.field.intro", text: $intro)
+            } label: { EmptyView() }
+            NavigationLink(tag: ImportField.tags, selection: $activeField) {
+                BookTagPickerPage(repository: repository, selectedTagIDs: $selectedTagIDs)
+            } label: { EmptyView() }
+        }
+    }
+
+    private func metadataButton(_ field: ImportField, title: LocalizedStringKey, value: String) -> some View {
+        Button { activeField = field } label: {
+            HStack {
+                ImportMetadataRow(title: title, value: value)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+                    .foregroundColor(Color(uiColor: .tertiaryLabel))
+            }
+        }
+        .buttonStyle(.plain)
+        .libraryGroupedRow()
     }
 
     private var importingOverlay: some View {
@@ -202,7 +158,7 @@ struct ImportBookEditPage: View {
                 case let .duplicate(existingBook):
                     try Task.checkCancellation()
                     isImporting = false
-                    duplicateBook = existingBook
+                    activeAlert = .duplicate(existingBook)
                 case .imported:
                     try Task.checkCancellation()
                     isImporting = false
@@ -212,7 +168,7 @@ struct ImportBookEditPage: View {
                 isImporting = false
             } catch {
                 isImporting = false
-                errorMessage = error.localizedDescription
+                activeAlert = .error(error.localizedDescription)
             }
             importTask = nil
         }
@@ -233,6 +189,19 @@ struct ImportBookEditPage: View {
             format: NSLocalizedString("tags.selected.count", comment: ""),
             selectedTagIDs.count
         )
+    }
+}
+
+private enum ImportField: Hashable { case title, author, intro, tags }
+
+private enum ImportEditAlert: Identifiable {
+    case duplicate(Book)
+    case error(String)
+    var id: String {
+        switch self {
+        case let .duplicate(book): return "duplicate-" + book.id.uuidString
+        case let .error(message): return "error-" + message
+        }
     }
 }
 
@@ -275,7 +244,7 @@ private struct ImportMetadataFieldEditor: View {
             .foregroundColor(.primary)
             .padding(.horizontal, 8)
             .padding(.top, 20)
-            .background(LibraryPageStyle.surface)
+            .background(Color(uiColor: .systemBackground))
             .navigationBarTitleDisplayMode(.inline)
             .navigationTitle(title)
     }

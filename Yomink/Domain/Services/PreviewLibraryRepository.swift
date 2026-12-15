@@ -49,6 +49,9 @@ struct PreviewLibraryRepository: LibraryRepository {
             .filter { search.matches($0.title) }
     }
 
+    func fetchBooksMissingContentHash() async throws -> [Book] { [] }
+    func saveBookContentHash(id: UUID, contentHash: String) async throws {}
+
     func findBook(contentHash: String) async throws -> Book? {
         nil
     }

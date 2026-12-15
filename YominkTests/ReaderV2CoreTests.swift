@@ -1878,6 +1878,35 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertFalse(didReadFile, "呈现回调不能影响原来的文件读取链路")
     }
 
+    func testTextDecoderRecognizesUTF32BeforeUTF16AndLimitsDamagedUTF8() throws {
+        let decoder = TXTTextDecoder()
+        let little = Data([0xFF, 0xFE, 0, 0, 0xE0, 0x7A, 0, 0, 0, 0xF6, 1, 0])
+        let big = Data([0, 0, 0xFE, 0xFF, 0, 0, 0x7A, 0xE0, 0, 1, 0xF6, 0])
+        XCTAssertEqual(try decoder.decode(little), .init(text: "章😀", encodingName: "utf-32le"))
+        XCTAssertEqual(try decoder.decode(big), .init(text: "章😀", encodingName: "utf-32be"))
+        let body = String(repeating: "这是正常的正文。", count: 200)
+        let damaged = Data([0xEF, 0xBB, 0xBF]) + Data(body.utf8) + Data([0xFF])
+        let rescued = try decoder.decode(damaged)
+        XCTAssertEqual(rescued.encodingName, "utf-8")
+        XCTAssertEqual(rescued.text, body + "\u{FFFD}")
+        XCTAssertThrowsError(try decoder.decode(Data([0xEF, 0xBB, 0xBF, 0xFF, 0xFF])))
+        XCTAssertThrowsError(try decoder.decode(Data([0xFF, 0xFE, 0, 0, 0xE0])))
+        XCTAssertThrowsError(try decoder.decode(Data(repeating: 1, count: 500)))
+        XCTAssertThrowsError(try decoder.decode(Data("正文\0正文".utf8)))
+    }
+
+    func testTextDecoderRescuesSparseDamageInGB18030() throws {
+        // 固定 GB18030 编码字节，避免用被测平台编码器构造输入。
+        let phrase: [UInt8] = [0xD5, 0xE2, 0xCA, 0xC7, 0xD5, 0xFD, 0xB3, 0xA3, 0xB5, 0xC4, 0xD6, 0xD0,
+            0xCE, 0xC4, 0xD5, 0xFD, 0xCE, 0xC4, 0xA1, 0xA3]
+        let expected = String(repeating: "这是正常的中文正文。", count: 4_000)
+        let bytes = Data((0..<4_000).flatMap { _ in phrase }) + Data([0x81])
+        let result = try TXTTextDecoder().decode(bytes)
+        XCTAssertEqual(result.encodingName, "gb18030")
+        XCTAssertTrue(result.text.hasPrefix(expected))
+        XCTAssertLessThanOrEqual(result.text.unicodeScalars.filter { $0.value == 0xFFFD }.count, 1)
+    }
+
     func testTextDecoderHonorsUTF16BOMAndRejectsMalformedDeclaredUnicode() throws {
         let decoder = TXTTextDecoder()
         let expected = "第一章\n正文😀"
@@ -7710,6 +7739,13 @@ private struct ModuleReviewRepository: LibraryRepository {
     func fetchBooks(scope: LibraryScope, sortOrder: LibrarySettings.SortOrder) async throws -> [Book] {
         if let bookReads { await bookReads.record(sortOrder) }
         return try await base.fetchBooks(scope: scope, sortOrder: sortOrder)
+    }
+
+    func fetchBooksMissingContentHash() async throws -> [Book] {
+        try await base.fetchBooksMissingContentHash()
+    }
+    func saveBookContentHash(id: UUID, contentHash: String) async throws {
+        try await base.saveBookContentHash(id: id, contentHash: contentHash)
     }
 
     func findBook(contentHash: String) async throws -> Book? {

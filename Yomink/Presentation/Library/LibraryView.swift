@@ -216,12 +216,12 @@ struct LibraryView: View {
                     selectionActionBar
                 }
             }
+            .disabled(viewModel.isImporting)
 
             if viewModel.isImporting {
                 importingOverlay
             }
         }
-        .disabled(viewModel.isImporting)
         .background {
             DocumentPickerPresenter(
                 isPresented: $isImportPickerPresented,
@@ -975,10 +975,16 @@ struct LibraryView: View {
                 }
 
                 importProgressStatusRow
+                if viewModel.batchImportProgress != nil {
+                    Button(LocalizedStringKey(viewModel.isCancellingImport ? "import.batch.cancelling" : "common.cancel")) {
+                        viewModel.cancelBatchImport()
+                    }
+                    .disabled(viewModel.isCancellingImport)
+                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
-            .frame(width: 280, height: 112)
+            .frame(width: 280)
             .background(.regularMaterial)
             .cornerRadius(8)
         }

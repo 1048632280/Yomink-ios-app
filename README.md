@@ -6,14 +6,21 @@
 
 Yomink 是一款 iOS 纯本地 TXT 阅读器，支持离线导入、整理、阅读、搜索与导出。没有书源、广告、追踪或云同步服务。
 
-**正式版：[v2.1.6](https://github.com/1048632280/Yomink-ios-app/releases/tag/v2.1.6)** · **[下载 IPA](https://github.com/1048632280/Yomink-ios-app/releases/download/v2.1.6/Yomink-v2.1.6-unsigned.ipa)** · [构建与测试](https://github.com/1048632280/Yomink-ios-app/actions/workflows/build-unsigned-ipa.yml)
+**正式版：[v2.1.7](https://github.com/1048632280/Yomink-ios-app/releases/tag/v2.1.7)** · **[下载 IPA](https://github.com/1048632280/Yomink-ios-app/releases/download/v2.1.7/Yomink-v2.1.7-unsigned.ipa)** · [构建与测试](https://github.com/1048632280/Yomink-ios-app/actions/workflows/build-unsigned-ipa.yml)
 
 > [!NOTE]
 > Release 提供未签名 IPA，需要自行签名后安装，支持 iOS 15.5 及以上。项目借鉴了香色闺阁的部分阅读 UI 与交互习惯，主要面向个人学习与自用；相关产品名称与权益归原作者或权利方所有。
 
-## v2.1.7 开发中
+## v2.1.8 开发中
 
-当前正式版为 v2.1.6，本轮开发内容：
+- 合并导入重复书与错误提示，字段编辑采用按钮行与隐藏路由，统一深色编辑背景。
+- TXT 解码先识别 UTF-32 BOM，减少 UTF-8 BOM 回转分配，采样探测编码，并对少量坏字节提供有限替换。
+- 分章改为 UTF-8 换行扫描、短标题延迟构造及 Unicode 标量伪章扫描，保留短篇原章名，减少正文误切并识别中文大写数字。
+- 缺失正文哈希集中计算并回填，批量导入显示实际下载等待，提供取消入口，取消后保留已导入书籍并刷新书架。
+
+## v2.1.7 更新
+
+正式附件来自提交 `e08cf3d` 的 [Actions 构建 457](https://github.com/1048632280/Yomink-ios-app/actions/runs/49501675953)，IPA 构建成功后按发布指令发布，未以单元测试完成为前提。
 
 - 书架列表统一安全区与首屏布局，使用原生多选圆圈及编辑动画；列表和网格长按统一为 0.3 秒，避免重复长按覆盖已选书籍；选中底色贯通整行，底部操作栏直接占据布局空间，末行可完整滚入视野。
 - 列表左滑增加置顶/取消置顶，收藏列表左滑提供取消收藏和置顶，置顶状态持久保存；列表行尾、网格封面左上角显示标记，列表与网格平顺重排，置顶与取消置顶恢复直接执行和原生行移动，移除自定义快速收回过渡；删除仍需确认。

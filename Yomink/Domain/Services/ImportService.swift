@@ -31,6 +31,7 @@ final class ImportService {
     private let libraryRepository: any LibraryRepository
     private let decoder: TXTTextDecoder
     private let chapterIndexer: ChapterIndexer
+    private let contentHashIndex: ImportContentHashIndex
 
     init(
         fileStore: AppFileStore,
@@ -42,6 +43,7 @@ final class ImportService {
         self.libraryRepository = libraryRepository
         self.decoder = decoder
         self.chapterIndexer = chapterIndexer
+        self.contentHashIndex = ImportContentHashIndex(fileStore: fileStore, repository: libraryRepository)
     }
 
     @discardableResult
@@ -143,12 +145,12 @@ final class ImportService {
             return summary
         }
 
-        requestUbiquitousDownloads(for: sourceURLs)
+        try await contentHashIndex.prepare()
 
         for (index, sourceURL) in sourceURLs.enumerated() {
             try Task.checkCancellation()
-            if await needsUbiquitousDownload(sourceURL),
-               let progress = progress {
+            let needsDownload = await needsUbiquitousDownload(sourceURL)
+            if needsDownload, let progress = progress {
                 await progress(
                     ImportBatchProgress(
                         phase: .downloading,
@@ -159,18 +161,19 @@ final class ImportService {
                 )
             }
 
-            if let progress = progress {
-                await progress(
-                    ImportBatchProgress(
-                        phase: .importing,
-                        processedCount: index,
-                        totalCount: sourceURLs.count,
-                        currentFileName: Self.sourceFileName(from: sourceURL)
-                    )
-                )
-            }
-
             do {
+                if needsDownload { try await waitForUbiquitousDownload(sourceURL) }
+                try Task.checkCancellation()
+                if let progress = progress {
+                    await progress(
+                        ImportBatchProgress(
+                            phase: .importing,
+                            processedCount: index,
+                            totalCount: sourceURLs.count,
+                            currentFileName: Self.sourceFileName(from: sourceURL)
+                        )
+                    )
+                }
                 switch try await importBookCheckingDuplicate(
                     from: sourceURL,
                     targetGroupID: targetGroupID
@@ -203,6 +206,7 @@ final class ImportService {
             }
         }
 
+        try Task.checkCancellation()
         return summary
     }
 
@@ -212,7 +216,7 @@ final class ImportService {
     }
 
     private func supportedTextFiles(in directoryURL: URL) async throws -> [URL] {
-        try await Task.detached(priority: .userInitiated) {
+        try await Self.runInBackground {
             let fileManager = FileManager.default
             let directoryValues: URLResourceValues
             do {
@@ -264,29 +268,13 @@ final class ImportService {
             return sourceURLs.sorted { lhs, rhs in
                 lhs.path.localizedStandardCompare(rhs.path) == .orderedAscending
             }
-        }.value
+        }
     }
 
     private func findExistingBook(contentHash: String) async throws -> Book? {
-        if let existingBook = try await libraryRepository.findBook(contentHash: contentHash) {
-            return existingBook
-        }
-
-        let books = try await libraryRepository.fetchBooks(
-            scope: .all,
-            sortOrder: .importedAt
-        )
-        for book in books where book.contentHash == nil {
-            guard let url = try? fileStore.url(forRelativePath: book.sourcePath) else {
-                continue
-            }
-            guard let hash = try? await contentHashForReadableFile(at: url),
-                  hash == contentHash else {
-                continue
-            }
-            return book
-        }
-        return nil
+        try await contentHashIndex.prepare()
+        try Task.checkCancellation()
+        return try await libraryRepository.findBook(contentHash: contentHash)
     }
 
     private func persistPreparedImport(_ preparedImport: PreparedImport) async throws -> Book {
@@ -317,7 +305,8 @@ final class ImportService {
         let sourceAuthor = Self.normalizedOptionalText(metadata?.author)
         let sourceIntro = Self.normalizedOptionalText(metadata?.intro)
 
-        return try await Task.detached(priority: .userInitiated) {
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        return try await Self.runInBackground(onCancel: { coordinator.cancel() }) {
             let accessGranted = sourceURL.startAccessingSecurityScopedResource()
             defer {
                 if accessGranted { sourceURL.stopAccessingSecurityScopedResource() }
@@ -326,7 +315,7 @@ final class ImportService {
             try Self.requestUbiquitousDownloadIfNeeded(sourceURL)
             let data: Data
             do {
-                data = try Self.readDataCoordinated(from: sourceURL)
+                data = try Self.readDataCoordinated(from: sourceURL, coordinator: coordinator)
             } catch {
                 throw ImportError.cannotReadFile
             }
@@ -356,7 +345,7 @@ final class ImportService {
                 utf8Data: utf8Data,
                 contentHash: contentHash
             )
-        }.value
+        }
     }
 
     private func finalizeImport(
@@ -364,7 +353,7 @@ final class ImportService {
         tagIDs: Set<UUID>
     ) async throws -> PreparedImport {
         let chapterIndexer = chapterIndexer
-        return try await Task.detached(priority: .userInitiated) {
+        return try await Self.runInBackground {
             let fileManager = FileManager.default
 
             do {
@@ -373,7 +362,7 @@ final class ImportService {
                     withIntermediateDirectories: true
                 )
             } catch {
-                throw ImportError.cannotReadFile
+                throw ImportError.cannotWriteUTF8Content
             }
 
             do {
@@ -386,6 +375,7 @@ final class ImportService {
                 try Task.checkCancellation()
 
                 let chapters = chapterIndexer.indexChapters(for: candidate.decodedText.text)
+                try Task.checkCancellation()
                 var intro = candidate.sourceIntro
                 if intro == nil, let first = chapters.first {
                     intro = Self.generatedIntro(from: candidate.decodedText.text, chapter: first)
@@ -408,6 +398,7 @@ final class ImportService {
                     groupID: candidate.targetGroupID,
                     tagIDs: tagIDs
                 )
+                try Task.checkCancellation()
                 return PreparedImport(
                     draft: draft,
                     bookDirectoryURL: candidate.bookDirectoryURL
@@ -416,11 +407,12 @@ final class ImportService {
                 try? AppFileStore.removeBookFiles(at: candidate.bookDirectoryURL)
                 throw error
             }
-        }.value
+        }
     }
 
     private func validateImportSource(_ sourceURL: URL) async throws {
-        try await Task.detached(priority: .userInitiated) {
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        try await Self.runInBackground(onCancel: { coordinator.cancel() }) {
             let accessGranted = sourceURL.startAccessingSecurityScopedResource()
             defer {
                 if accessGranted {
@@ -435,16 +427,17 @@ final class ImportService {
             try Self.requestUbiquitousDownloadIfNeeded(sourceURL)
 
             // 文件提供器可能尚未把文件实体化，应在协调访问内验证，而不是先检查路径权限。
-            try Self.withCoordinatedRead(from: sourceURL) { coordinatedURL in
+            try Self.withCoordinatedRead(from: sourceURL, coordinator: coordinator) { coordinatedURL in
                 let handle = try FileHandle(forReadingFrom: coordinatedURL)
                 try handle.close()
             }
-        }.value
+        }
     }
 
     private func contentHash(for sourceURL: URL) async throws -> String {
         let decoder = decoder
-        return try await Task.detached(priority: .userInitiated) {
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        return try await Self.runInBackground(onCancel: { coordinator.cancel() }) {
             let accessGranted = sourceURL.startAccessingSecurityScopedResource()
             defer {
                 if accessGranted {
@@ -460,17 +453,17 @@ final class ImportService {
 
             let data: Data
             do {
-                data = try Self.readDataCoordinated(from: sourceURL)
+                data = try Self.readDataCoordinated(from: sourceURL, coordinator: coordinator)
             } catch {
                 throw ImportError.cannotReadFile
             }
             let decodedText = try decoder.decode(data)
             return Self.sha256Hex(for: Data(decodedText.text.utf8))
-        }.value
+        }
     }
 
     private func needsUbiquitousDownload(_ sourceURL: URL) async -> Bool {
-        (try? await Task.detached(priority: .utility) {
+        (try? await Self.runInBackground(priority: .utility) {
             let accessGranted = sourceURL.startAccessingSecurityScopedResource()
             defer {
                 if accessGranted {
@@ -478,7 +471,9 @@ final class ImportService {
                 }
             }
 
-            let values = try sourceURL.resourceValues(
+            var freshURL = sourceURL
+            freshURL.removeAllCachedResourceValues()
+            let values = try freshURL.resourceValues(
                 forKeys: [
                     .isUbiquitousItemKey,
                     .ubiquitousItemDownloadingStatusKey
@@ -489,22 +484,31 @@ final class ImportService {
             }
 
             return !Self.isUbiquitousItemAvailable(values.ubiquitousItemDownloadingStatus)
-        }.value) ?? false
+        }) ?? false
     }
 
-    private func requestUbiquitousDownloads(for sourceURLs: [URL]) {
-        _ = Task.detached(priority: .utility) {
-            for sourceURL in sourceURLs {
-                try Task.checkCancellation()
-                let accessGranted = sourceURL.startAccessingSecurityScopedResource()
-                defer {
-                    if accessGranted {
-                        sourceURL.stopAccessingSecurityScopedResource()
-                    }
-                }
-                try? Self.requestUbiquitousDownloadIfNeeded(sourceURL)
-            }
+    private func waitForUbiquitousDownload(_ sourceURL: URL) async throws {
+        try await Self.runInBackground { try Self.requestUbiquitousDownloadIfNeeded(sourceURL) }
+        while await needsUbiquitousDownload(sourceURL) {
+            try Task.checkCancellation()
+            try await Task.sleep(nanoseconds: 250_000_000)
         }
+        try Task.checkCancellation()
+    }
+
+    private static func runInBackground<Value: Sendable>(
+        priority: TaskPriority = .userInitiated,
+        onCancel: @escaping @Sendable () -> Void = {},
+        _ operation: @escaping @Sendable () throws -> Value
+    ) async throws -> Value {
+        let worker = Task.detached(priority: priority) {
+            try Task.checkCancellation()
+            return try operation()
+        }
+        return try await withTaskCancellationHandler(operation: {
+            do { return try await worker.value }
+            catch { try Task.checkCancellation(); throw error }
+        }, onCancel: { worker.cancel(); onCancel() })
     }
 
     private static func requestUbiquitousDownloadIfNeeded(_ sourceURL: URL) throws {
@@ -535,12 +539,12 @@ final class ImportService {
         status == .current || status == .downloaded
     }
 
-    private static func readDataCoordinated(from sourceURL: URL) throws -> Data {
-        try withCoordinatedRead(from: sourceURL) { try Data(contentsOf: $0, options: .mappedIfSafe) }
+    private static func readDataCoordinated(from sourceURL: URL, coordinator: NSFileCoordinator) throws -> Data {
+        try withCoordinatedRead(from: sourceURL, coordinator: coordinator) { try Data(contentsOf: $0, options: .mappedIfSafe) }
     }
 
-    private static func withCoordinatedRead<Value>(from sourceURL: URL, _ read: (URL) throws -> Value) throws -> Value {
-        let coordinator = NSFileCoordinator(filePresenter: nil)
+    private static func withCoordinatedRead<Value>(from sourceURL: URL, coordinator: NSFileCoordinator, _ read: (URL) throws -> Value) throws -> Value {
+        try Task.checkCancellation()
         var coordinatorError: NSError?
         var result: Result<Value, Error>?
         // 导入只读取已交付的文件，不要求提供方先保存，避免只读分享触发源目录的写权限错误。
@@ -552,8 +556,8 @@ final class ImportService {
         return try result.get()
     }
 
-    private func contentHashForReadableFile(at url: URL) async throws -> String {
-        return try await Task.detached(priority: .utility) {
+    fileprivate static func contentHashForReadableFile(at url: URL) async throws -> String {
+        return try await Self.runInBackground(priority: .utility) {
             let data: Data
             do {
                 data = try Data(contentsOf: url, options: .mappedIfSafe)
@@ -561,7 +565,7 @@ final class ImportService {
                 throw ImportError.cannotReadFile
             }
             return Self.sha256Hex(for: data)
-        }.value
+        }
     }
 
     private static func isSupportedTextFile(_ url: URL) -> Bool {
@@ -678,7 +682,7 @@ final class ImportService {
     }
 }
 
-private struct PreparedImport {
+private struct PreparedImport: Sendable {
     let draft: ImportedBookDraft
     let bookDirectoryURL: URL
 }
@@ -697,4 +701,51 @@ private struct ImportPreparationCandidate: Sendable {
     let decodedText: TXTTextDecoder.DecodedText
     let utf8Data: Data
     let contentHash: String
+}
+
+/// 缺失哈希只集中整理一次，并发导入共用同一任务，不再每本书遍历整个书架。
+private actor ImportContentHashIndex {
+    let fileStore: AppFileStore
+    let repository: any LibraryRepository
+    private var prepared = false
+    private var task: Task<Void, Error>?
+    private var generation = 0
+
+    init(fileStore: AppFileStore, repository: any LibraryRepository) {
+        self.fileStore = fileStore
+        self.repository = repository
+    }
+
+    func prepare() async throws {
+        try Task.checkCancellation()
+        if prepared { return }
+        let worker: Task<Void, Error>
+        if let task { worker = task }
+        else {
+            generation += 1
+            let fileStore = fileStore
+            let repository = repository
+            worker = Task {
+                let books = try await repository.fetchBooksMissingContentHash()
+                for book in books {
+                    try Task.checkCancellation()
+                    guard let url = try? fileStore.url(forRelativePath: book.sourcePath) else { continue }
+                    let hash: String
+                    do { hash = try await ImportService.contentHashForReadableFile(at: url) }
+                    catch is CancellationError { throw CancellationError() }
+                    catch { continue }
+                    try await repository.saveBookContentHash(id: book.id, contentHash: hash)
+                }
+            }
+            task = worker
+        }
+        let currentGeneration = generation
+        do {
+            try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
+            if generation == currentGeneration { prepared = true; task = nil }
+        } catch {
+            if generation == currentGeneration { task = nil }
+            throw error
+        }
+    }
 }

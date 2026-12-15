@@ -13,6 +13,7 @@ final class LibraryViewModel: ObservableObject {
     @Published var selectedBookIDs: Set<UUID> = []
     @Published var isSelectionMode = false
     @Published var isImporting = false
+    @Published private(set) var isCancellingImport = false
     @Published private(set) var isExporting = false
     @Published private(set) var isMutating = false
 
@@ -454,6 +455,12 @@ final class LibraryViewModel: ObservableObject {
         return true
     }
 
+    func cancelBatchImport() {
+        guard batchImportProgress != nil, !isCancellingImport else { return }
+        isCancellingImport = true
+        currentImportTask?.cancel()
+    }
+
     private func startBatchImport(
         in directoryURL: URL,
         importService: ImportService,
@@ -461,6 +468,7 @@ final class LibraryViewModel: ObservableObject {
         onCompleted: @escaping () -> Void
     ) {
         isImporting = true
+        isCancellingImport = false
         clearError()
         batchImportProgress = ImportBatchProgress(
             phase: .scanning,
@@ -475,22 +483,27 @@ final class LibraryViewModel: ObservableObject {
                     targetGroupID: targetGroupID
                 ) { progress in
                     await MainActor.run {
-                        self.batchImportProgress = progress
+                        if !self.isCancellingImport { self.batchImportProgress = progress }
                     }
                 }
                 batchImportProgress = nil
                 isImporting = false
+                isCancellingImport = false
                 currentImportTask = nil
                 showBatchImportResult(summary)
                 onCompleted()
             } catch is CancellationError {
                 batchImportProgress = nil
                 isImporting = false
+                isCancellingImport = false
                 currentImportTask = nil
+                onCompleted()
             } catch {
                 batchImportProgress = nil
                 isImporting = false
+                isCancellingImport = false
                 currentImportTask = nil
+                onCompleted()
                 showError(error, title: "import.error.title")
             }
         }

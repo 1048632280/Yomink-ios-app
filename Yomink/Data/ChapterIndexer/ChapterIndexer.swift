@@ -5,6 +5,7 @@ struct ChapterIndexer: Sendable {
         for text: String
     ) -> [ImportedChapterDraft] {
         let candidates = Self.chapterCandidates(in: text)
+        guard !Task.isCancelled else { return [] }
         guard candidates.isEmpty == false else {
             return Self.pseudoChapters(for: text)
         }
@@ -17,7 +18,10 @@ struct ChapterIndexer: Sendable {
             return Self.pseudoChapters(for: text)
         }
         if let onlyBodyCandidateIndex = bodyCandidateIndices.first,
-           bodyCandidateIndices.count == 1 {
+           bodyCandidateIndices.count == 1,
+           (candidates.indices.contains(onlyBodyCandidateIndex + 1)
+                ? candidates[onlyBodyCandidateIndex + 1].startOffset : totalByteLength)
+                - candidates[onlyBodyCandidateIndex].startOffset > Self.fallbackHardMaximumChapterByteLength {
             return Self.pseudoChaptersForSingleBodyCandidate(
                 candidates,
                 bodyCandidateIndex: onlyBodyCandidateIndex,
@@ -167,52 +171,51 @@ struct ChapterIndexer: Sendable {
     }
 
     private static func chapterCandidates(in text: String) -> [ChapterCandidate] {
+        let bytes = text.utf8
         var candidates: [ChapterCandidate] = []
-        var lineStartIndex = text.startIndex
+        var lineStart = bytes.startIndex
         var lineStartOffset = 0
-        var lineByteLength = 0
-        var index = text.startIndex
-
-        while index < text.endIndex {
-            let character = text[index]
-            guard let lineBreakByteLength = Self.lineBreakByteLength(in: character) else {
-                lineByteLength += String(character).utf8.count
-                index = text.index(after: index)
-                continue
+        var index = bytes.startIndex
+        var offset = 0
+        var nextCancellationCheck = 0
+        while index < bytes.endIndex {
+            if offset >= nextCancellationCheck {
+                if Task.isCancelled { return [] }
+                nextCancellationCheck = offset + 65_536
             }
-
-            Self.appendChapterCandidateIfNeeded(
-                text: text,
-                lineStartIndex: lineStartIndex,
-                lineEndIndex: index,
-                lineStartOffset: lineStartOffset,
-                to: &candidates
-            )
-
-            var newlineByteLength = lineBreakByteLength
-            var nextLineStartIndex = text.index(after: index)
-            if Self.isSingleCarriageReturn(character),
-               nextLineStartIndex < text.endIndex,
-               Self.isSingleLineFeed(text[nextLineStartIndex]) {
-                newlineByteLength += String(text[nextLineStartIndex]).utf8.count
-                nextLineStartIndex = text.index(after: nextLineStartIndex)
+            let byte = bytes[index]
+            var newlineLength = 0
+            if byte == 0x0A || byte == 0x0D {
+                newlineLength = 1
+                if byte == 0x0D {
+                    let next = bytes.index(after: index)
+                    if next < bytes.endIndex, bytes[next] == 0x0A { newlineLength = 2 }
+                }
+            } else if byte == 0xC2 {
+                let next = bytes.index(after: index)
+                if next < bytes.endIndex, bytes[next] == 0x85 { newlineLength = 2 }
+            } else if byte == 0xE2 {
+                let next = bytes.index(after: index)
+                if next < bytes.endIndex, bytes[next] == 0x80 {
+                    let last = bytes.index(after: next)
+                    if last < bytes.endIndex, bytes[last] == 0xA8 || bytes[last] == 0xA9 { newlineLength = 3 }
+                }
             }
-
-            lineStartOffset += lineByteLength + newlineByteLength
-            lineStartIndex = nextLineStartIndex
-            lineByteLength = 0
-            index = nextLineStartIndex
+            if newlineLength > 0 {
+                appendChapterCandidateIfNeeded(text: text, lineStartIndex: lineStart,
+                    lineEndIndex: index, lineStartOffset: lineStartOffset, to: &candidates)
+                index = bytes.index(index, offsetBy: newlineLength)
+                offset += newlineLength
+                lineStart = index
+                lineStartOffset = offset
+            } else {
+                index = bytes.index(after: index)
+                offset += 1
+            }
         }
-
-        Self.appendChapterCandidateIfNeeded(
-            text: text,
-            lineStartIndex: lineStartIndex,
-            lineEndIndex: text.endIndex,
-            lineStartOffset: lineStartOffset,
-            to: &candidates
-        )
-
-        return Self.filterNumberedListFalsePositives(candidates)
+        appendChapterCandidateIfNeeded(text: text, lineStartIndex: lineStart,
+            lineEndIndex: bytes.endIndex, lineStartOffset: lineStartOffset, to: &candidates)
+        return filterNumberedListFalsePositives(candidates)
     }
 
     private static func appendChapterCandidateIfNeeded(
@@ -222,11 +225,23 @@ struct ChapterIndexer: Sendable {
         lineStartOffset: Int,
         to candidates: inout [ChapterCandidate]
     ) {
-        let rawLine = String(text[lineStartIndex..<lineEndIndex])
+        let line = text[lineStartIndex..<lineEndIndex]
+        var start = line.startIndex
+        var end = line.endIndex
+        while start < end, line[start].isWhitespace { start = line.index(after: start) }
+        while start < end {
+            let previous = line.index(before: end)
+            guard line[previous].isWhitespace else { break }
+            end = previous
+        }
+        let trimmed = line[start..<end]
+        // 只查看最多 50 个字形簇；正文长段落不构造 String，也不遍历整段计数。
+        guard !trimmed.isEmpty, trimmed.prefix(maximumTitleCharacterCount).count < maximumTitleCharacterCount else { return }
+        let rawLine = String(trimmed)
         if let kind = Self.chapterTitleKind(rawLine) {
             candidates.append(
                 ChapterCandidate(
-                    title: rawLine.trimmingCharacters(in: .whitespacesAndNewlines),
+                    title: rawLine,
                     startOffset: lineStartOffset,
                     lineStartIndex: lineStartIndex,
                     kind: kind
@@ -235,14 +250,7 @@ struct ChapterIndexer: Sendable {
         }
     }
 
-    private static func chapterTitleKind(_ rawLine: String) -> ChapterCandidate.Kind? {
-        let trimmedLine = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmedLine.isEmpty == false,
-              trimmedLine.count < maximumTitleCharacterCount
-        else {
-            return nil
-        }
-
+    private static func chapterTitleKind(_ trimmedLine: String) -> ChapterCandidate.Kind? {
         let matchingLine = normalizedLineForMatching(trimmedLine)
         let range = NSRange(matchingLine.startIndex..<matchingLine.endIndex, in: matchingLine)
         guard let kind = titleExpressions.first(where: { titleExpression in
@@ -251,8 +259,7 @@ struct ChapterIndexer: Sendable {
             return nil
         }
 
-        if kind == .numbered,
-           endsWithSentencePunctuation(trimmedLine) {
+        if endsWithSentencePunctuation(trimmedLine, kind: kind) {
             return nil
         }
 
@@ -277,7 +284,7 @@ struct ChapterIndexer: Sendable {
         return candidates.filter { $0.kind != .numbered }
     }
 
-    private static func endsWithSentencePunctuation(_ line: String) -> Bool {
+    private static func endsWithSentencePunctuation(_ line: String, kind: ChapterCandidate.Kind) -> Bool {
         let scalars = line.unicodeScalars
         var endIndex = scalars.endIndex
 
@@ -294,7 +301,7 @@ struct ChapterIndexer: Sendable {
         }
 
         let lastMeaningfulScalar = scalars[scalars.index(before: endIndex)]
-        return sentenceEndingScalars.contains(lastMeaningfulScalar)
+        return (kind == .numbered ? sentenceEndingScalars : narrativeEndingScalars).contains(lastMeaningfulScalar)
     }
 
     private static func containsMeaningfulText(_ text: Substring) -> Bool {
@@ -316,33 +323,6 @@ struct ChapterIndexer: Sendable {
 
     private static func isLineBreakScalar(_ scalar: UnicodeScalar) -> Bool {
         lineBreakScalarValues.contains(scalar.value)
-    }
-
-    private static func lineBreakByteLength(in character: Character) -> Int? {
-        var byteLength = 0
-        var foundLineBreak = false
-
-        for scalar in String(character).unicodeScalars {
-            guard isLineBreakScalar(scalar) else {
-                return nil
-            }
-            foundLineBreak = true
-            byteLength += utf8ByteLength(of: scalar)
-        }
-
-        return foundLineBreak ? byteLength : nil
-    }
-
-    private static func isSingleCarriageReturn(_ character: Character) -> Bool {
-        let scalars = String(character).unicodeScalars
-        return scalars.count == 1
-            && scalars.first?.value == carriageReturnScalarValue
-    }
-
-    private static func isSingleLineFeed(_ character: Character) -> Bool {
-        let scalars = String(character).unicodeScalars
-        return scalars.count == 1
-            && scalars.first?.value == lineFeedScalarValue
     }
 
     private static func utf8ByteLength(of scalar: UnicodeScalar) -> Int {
@@ -380,6 +360,7 @@ struct ChapterIndexer: Sendable {
         var chapterStartOffset = rangeStartOffset
 
         while chapterStartOffset < rangeEndOffset {
+            if Task.isCancelled { return [] }
             let remainingByteLength = rangeEndOffset - chapterStartOffset
             let sortOrder = startingSortOrder + chapters.count
             let titleNumber = chapters.count
@@ -458,6 +439,7 @@ struct ChapterIndexer: Sendable {
             rangeEndOffset
         )
 
+        let scalars = text.unicodeScalars
         var boundaries: [FallbackBoundary] = []
         var hardFallbackIndex = startIndex
         var hardFallbackOffset = startOffset
@@ -465,9 +447,9 @@ struct ChapterIndexer: Sendable {
         var offset = startOffset
 
         while index < text.endIndex, offset < scanEndOffset {
-            let character = text[index]
-            let nextIndex = text.index(after: index)
-            let nextOffset = offset + String(character).utf8.count
+            let character = scalars[index]
+            let nextIndex = scalars.index(after: index)
+            let nextOffset = offset + utf8ByteLength(of: character)
             guard nextOffset <= scanEndOffset, nextOffset <= rangeEndOffset else {
                 break
             }
@@ -479,7 +461,6 @@ struct ChapterIndexer: Sendable {
 
             if let priority = fallbackBoundaryPriority(for: character) {
                 let boundary = Self.fallbackBoundary(
-                    after: character,
                     nextIndex: nextIndex,
                     nextOffset: nextOffset,
                     priority: priority,
@@ -487,13 +468,9 @@ struct ChapterIndexer: Sendable {
                     rangeEndOffset: rangeEndOffset,
                     in: text
                 )
-                boundaries.append(
-                    FallbackBoundary(
-                        index: boundary.index,
-                        offset: boundary.offset,
-                        priority: priority
-                    )
-                )
+                if String.Index(boundary.index, within: text) != nil {
+                    boundaries.append(FallbackBoundary(index: boundary.index, offset: boundary.offset, priority: priority))
+                }
             }
 
             index = nextIndex
@@ -526,6 +503,10 @@ struct ChapterIndexer: Sendable {
             return (boundary.index, boundary.offset)
         }
 
+        while hardFallbackIndex > startIndex, String.Index(hardFallbackIndex, within: text) == nil {
+            hardFallbackIndex = scalars.index(before: hardFallbackIndex)
+            hardFallbackOffset -= utf8ByteLength(of: scalars[hardFallbackIndex])
+        }
         if hardFallbackOffset > startOffset {
             return (hardFallbackIndex, hardFallbackOffset)
         }
@@ -534,7 +515,6 @@ struct ChapterIndexer: Sendable {
     }
 
     private static func fallbackBoundary(
-        after _: Character,
         nextIndex: String.Index,
         nextOffset: Int,
         priority: Int,
@@ -568,17 +548,18 @@ struct ChapterIndexer: Sendable {
         rangeEndOffset: Int,
         in text: String
     ) -> (index: String.Index, offset: Int) {
+        let scalars = text.unicodeScalars
         var index = startIndex
         var offset = startOffset
 
         while index < text.endIndex {
-            let character = text[index]
-            guard lineBreakByteLength(in: character) != nil else {
+            let character = scalars[index]
+            guard isLineBreakScalar(character) else {
                 break
             }
 
-            let nextIndex = text.index(after: index)
-            let nextOffset = offset + String(character).utf8.count
+            let nextIndex = scalars.index(after: index)
+            let nextOffset = offset + utf8ByteLength(of: character)
             guard nextOffset <= scanEndOffset, nextOffset <= rangeEndOffset else {
                 break
             }
@@ -597,17 +578,18 @@ struct ChapterIndexer: Sendable {
         rangeEndOffset: Int,
         in text: String
     ) -> (index: String.Index, offset: Int) {
+        let scalars = text.unicodeScalars
         var index = startIndex
         var offset = startOffset
 
         while index < text.endIndex {
-            let character = text[index]
-            guard Self.isTrailingQuoteOrBracket(character) else {
+            let character = scalars[index]
+            guard fallbackTrailingQuoteAndBracketScalarValues.contains(character.value) else {
                 break
             }
 
-            let nextIndex = text.index(after: index)
-            let nextOffset = offset + String(character).utf8.count
+            let nextIndex = scalars.index(after: index)
+            let nextOffset = offset + utf8ByteLength(of: character)
             guard nextOffset <= scanEndOffset, nextOffset <= rangeEndOffset else {
                 break
             }
@@ -651,34 +633,14 @@ struct ChapterIndexer: Sendable {
         return nil
     }
 
-    private static func fallbackBoundaryPriority(for character: Character) -> Int? {
-        if lineBreakByteLength(in: character) != nil {
-            return fallbackLineBreakPriority
-        }
-
-        let scalars = String(character).unicodeScalars
-        guard scalars.count == 1, let scalar = scalars.first else {
-            return nil
-        }
-
+    private static func fallbackBoundaryPriority(for scalar: UnicodeScalar) -> Int? {
+        if isLineBreakScalar(scalar) { return fallbackLineBreakPriority }
         switch scalar.value {
-        case _ where fallbackSentenceEndingScalarValues.contains(scalar.value):
-            return fallbackSentenceEndingPriority
-        case _ where fallbackSemicolonScalarValues.contains(scalar.value):
-            return fallbackSemicolonPriority
-        case _ where fallbackCommaScalarValues.contains(scalar.value):
-            return fallbackCommaPriority
-        default:
-            return nil
+        case _ where fallbackSentenceEndingScalarValues.contains(scalar.value): return fallbackSentenceEndingPriority
+        case _ where fallbackSemicolonScalarValues.contains(scalar.value): return fallbackSemicolonPriority
+        case _ where fallbackCommaScalarValues.contains(scalar.value): return fallbackCommaPriority
+        default: return nil
         }
-    }
-
-    private static func isTrailingQuoteOrBracket(_ character: Character) -> Bool {
-        let scalars = String(character).unicodeScalars
-        guard scalars.count == 1, let scalar = scalars.first else {
-            return false
-        }
-        return fallbackTrailingQuoteAndBracketScalarValues.contains(scalar.value)
     }
 
     private static func hasAcceptableTrailingLength(
@@ -746,7 +708,7 @@ struct ChapterIndexer: Sendable {
     private static func makeTitleExpressions() -> [TitleExpression] {
         let optionalOpening = #"[【\[\(（「『《]?\s*"#
         let optionalClosing = #"\s*[】\]\)）」』》]?\s*"#
-        let chineseNumber = #"[0-9０-９零〇一二两三四五六七八九十百千万]+(?:\s*[0-9０-９零〇一二两三四五六七八九十百千万]+)*"#
+        let chineseNumber = #"[0-9０-９零〇一二两三四五六七八九十百千万壹贰貳叁參肆伍陆陸柒捌玖拾佰仟廿卅]+(?:\s*[0-9０-９零〇一二两三四五六七八九十百千万壹贰貳叁參肆伍陆陸柒捌玖拾佰仟廿卅]+)*"#
         let chineseChapterUnit = #"[章回节折卷部篇集话幕]"#
         let englishChapterNumber = #"(?:[0-9０-９]+|[IVXLCDM]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)"#
         let specialTitle = #"(前言|引子|序|序言|序章|楔子|后记|尾声|终章|外传)"#
@@ -756,7 +718,7 @@ struct ChapterIndexer: Sendable {
                 kind: .regular
             ),
             TitleExpression(
-                expression: makeExpression(#"^\s*"# + optionalOpening + #"卷\s*("# + chineseNumber + #")\s*(.*?)"# + optionalClosing + #"$"#),
+                expression: makeExpression(#"^\s*"# + optionalOpening + #"卷\s*("# + chineseNumber + #")(?=$|\s|[:：—–\-】\]\)）」』》])\s*(.*?)"# + optionalClosing + #"$"#),
                 kind: .regular
             ),
             TitleExpression(
@@ -764,11 +726,11 @@ struct ChapterIndexer: Sendable {
                 kind: .regular
             ),
             TitleExpression(
-                expression: makeExpression(#"^\s*(?:[0-9０-９]+|[零〇一二两三四五六七八九十百千万]+)[\.．、]\s*.+$"#),
+                expression: makeExpression(#"^\s*(?:[0-9０-９]+|[零〇一二两三四五六七八九十百千万壹贰貳叁參肆伍陆陸柒捌玖拾佰仟廿卅]+)[\.．、]\s*.+$"#),
                 kind: .numbered
             ),
             TitleExpression(
-                expression: makeExpression(#"^\s*[\(（]?(?:[0-9０-９]+|[零〇一二两三四五六七八九十百千万]+)[\)）][\s\.．、]*.+$"#),
+                expression: makeExpression(#"^\s*[\(（]?(?:[0-9０-９]+|[零〇一二两三四五六七八九十百千万壹贰貳叁參肆伍陆陸柒捌玖拾佰仟廿卅]+)[\)）][\s\.．、]*.+$"#),
                 kind: .numbered
             ),
             TitleExpression(
@@ -776,7 +738,7 @@ struct ChapterIndexer: Sendable {
                 kind: .special
             ),
             TitleExpression(
-                expression: makeExpression(#"^\s*"# + optionalOpening + #"番外\s*.*"# + optionalClosing + #"$"#),
+                expression: makeExpression(#"^\s*"# + optionalOpening + #"番外(?=$|\s|[:：0-9０-９零〇一二三四五六七八九十壹贰貳叁參肆伍陆陸柒捌玖拾廿卅\(（【\[】\]\)）」』》])\s*.*"# + optionalClosing + #"$"#),
                 kind: .special
             )
         ]
@@ -842,6 +804,7 @@ struct ChapterIndexer: Sendable {
         0x2028,
         0x2029
     ]
+    private static let narrativeEndingScalars = Set("。，；,;".unicodeScalars)
     private static let sentenceEndingScalars = Set("。！？!?".unicodeScalars)
     private static let trailingQuoteAndBracketScalars = Set("\"'”’」』》）)]}".unicodeScalars)
 }

@@ -1334,6 +1334,52 @@ final class ImportServiceDuplicateTests: XCTestCase {
         XCTAssertTrue(bookDirectories.isEmpty)
     }
 
+    func testMissingContentHashIsSavedAndDuplicateLookupUsesTheIndex() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try AppFileStore.preview(rootURL: root)
+        let database = try AppDatabase.inMemory()
+        let repository = GRDBLibraryRepository(database: database)
+        let service = ImportService(fileStore: store, libraryRepository: repository)
+        let source = root.appendingPathComponent("original.txt")
+        try Data("第一章 原书\n保留的正文。".utf8).write(to: source)
+        let book = try await service.importBook(from: source)
+        try await database.writer.write { db in
+            try db.execute(sql: "UPDATE books SET contentHash = NULL WHERE id = ?", arguments: [book.id.uuidString])
+        }
+        let result = try await service.importBookCheckingDuplicate(from: source)
+        guard case let .duplicate(existing) = result else { return XCTFail("必须找到缺失哈希的原书") }
+        XCTAssertEqual(existing.id, book.id)
+        let remaining = try await repository.fetchBooksMissingContentHash()
+        XCTAssertTrue(remaining.isEmpty)
+        let saved = try await repository.findBook(contentHash: try XCTUnwrap(book.contentHash))
+        XCTAssertEqual(saved?.id, book.id)
+    }
+
+    func testBatchCancellationKeepsCompletedBooksAndOriginalSources() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try AppFileStore.preview(rootURL: root)
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: store, libraryRepository: repository)
+        let folder = root.appendingPathComponent("Input", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for index in 0..<3 { try Data("第一章\n不同的正文 \(index)".utf8).write(to: folder.appendingPathComponent("\(index).txt")) }
+        let task = Task {
+            try await service.importBooks(in: folder) { progress in
+                if progress.phase == .importing, progress.processedCount == 1 {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+            }
+        }
+        do { _ = try await task.value; XCTFail("取消后不得继续导入剩余文件") }
+        catch is CancellationError { }
+        let books = try await repository.fetchBooks(scope: .all, sortOrder: .importedAt)
+        XCTAssertEqual(books.count, 1)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 3)
+        XCTAssertTrue(try FileManager.default.fileExists(atPath: store.url(forRelativePath: try XCTUnwrap(books.first).sourcePath).path))
+    }
+
     func testLegacyUnreadableDuplicateCandidateIsSkipped() async throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("YominkTests-\(UUID().uuidString)", isDirectory: true)

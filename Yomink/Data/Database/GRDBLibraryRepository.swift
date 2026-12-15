@@ -19,6 +19,24 @@ struct GRDBLibraryRepository: LibraryRepository {
         }
     }
 
+    func fetchBooksMissingContentHash() async throws -> [Book] {
+        try await database.writer.read { db in
+            try Row.fetchAll(db, sql: BookQuery.booksSQL(where: "books.contentHash IS NULL"))
+                .compactMap(Book.init(row:))
+        }
+    }
+
+    func saveBookContentHash(id: UUID, contentHash: String) async throws {
+        try await database.writer.write { db in
+            // 旧库可能已有重复正文；保留其书籍关系，由现有哈希记录承接查重。
+            try db.execute(sql: """
+                UPDATE books SET contentHash = ?
+                WHERE id = ? AND contentHash IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM books WHERE contentHash = ? AND id <> ?)
+                """, arguments: [contentHash, id.uuidString, contentHash, id.uuidString])
+        }
+    }
+
     func fetchBooks(
         scope: LibraryScope = .all,
         sortOrder: LibrarySettings.SortOrder = .lastReadAt
