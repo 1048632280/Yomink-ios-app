@@ -765,6 +765,37 @@ final class BookExportServiceTests: XCTestCase {
 }
 
 final class ReadingHistoryLimitTests: XCTestCase {
+    func testOpeningBookReplacesAllItsOldHistoryAndInsertFailureRollsBack() async throws {
+        let database = try AppDatabase.inMemory()
+        let repository = GRDBLibraryRepository(database: database)
+        let first = try await insertBook(title: "第一本", contentHash: UUID().uuidString, repository: repository)
+        let second = try await insertBook(title: "第二本", contentHash: UUID().uuidString, repository: repository)
+        try await repository.markBookOpened(id: second.id, at: Date(timeIntervalSince1970: 5))
+        // 模拟升级前同一本书已积累的多条记录。
+        try await database.writer.write { db in
+            for _ in 0..<10 {
+                try db.execute(sql: "INSERT INTO reading_history (id, bookId, chapterId, offset, readAt) VALUES (?, ?, NULL, 0, ?)",
+                    arguments: [UUID().uuidString, first.id.uuidString, "2020-01-01T00:00:00Z"])
+            }
+        }
+        for index in 10...20 { try await repository.markBookOpened(id: first.id, at: Date(timeIntervalSince1970: TimeInterval(index))) }
+        let count = try await database.writer.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM reading_history") }
+        XCTAssertEqual(count, 2, "每书一行，其他书的历史不能被清理")
+        let before = try await repository.fetchReadingHistory(limit: 30)
+        XCTAssertEqual(before.map(\.book.id), [first.id, second.id])
+        XCTAssertEqual(before.first?.readAt, Date(timeIntervalSince1970: 20))
+        let openedBefore = try await repository.fetchBooks(scope: .all, sortOrder: .lastReadAt)
+        try await database.writer.write { db in
+            try db.execute(sql: "CREATE TRIGGER reject_history_insert BEFORE INSERT ON reading_history BEGIN SELECT RAISE(ABORT, '测试插入失败'); END")
+        }
+        do { try await repository.markBookOpened(id: first.id, at: Date(timeIntervalSince1970: 30)); XCTFail("应拒绝登记") }
+        catch { }
+        let after = try await repository.fetchReadingHistory(limit: 30)
+        XCTAssertEqual(after, before, "插入失败必须恢复被删除的旧足迹")
+        let openedAfter = try await repository.fetchBooks(scope: .all, sortOrder: .lastReadAt)
+        XCTAssertEqual(openedAfter, openedBefore, "lastReadAt 与足迹登记共同回滚")
+    }
+
     func testFetchReadingHistoryReturnsEmptyWhenLimitIsNotPositive() async throws {
         let database = try AppDatabase.inMemory()
         let repository = GRDBLibraryRepository(database: database)

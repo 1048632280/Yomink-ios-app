@@ -64,6 +64,9 @@
 "history.clear" = "清空";
 "history.empty.message" = "还没有阅读记录";
 "history.error.title" = "足迹加载失败";
+"history.operation.error.title" = "足迹操作失败";
+"history.clear.confirm.title" = "清空全部足迹？";
+"history.clear.confirm.message" = "这会删除所有足迹记录，不会删除书籍或阅读进度。";
 
 "randomPicker.title" = "随机抽取";
 "randomPicker.scope.title" = "抽取范围";

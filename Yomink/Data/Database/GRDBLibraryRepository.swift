@@ -834,6 +834,8 @@ struct GRDBLibraryRepository: LibraryRepository {
                 ]
             )
 
+            // 足迹只保留每本书最近一次打开；与登记同事务，插入失败会恢复旧记录。
+            try db.execute(sql: "DELETE FROM reading_history WHERE bookId = ?", arguments: [id.uuidString])
             try db.execute(
                 sql: """
                 INSERT INTO reading_history (id, bookId, chapterId, offset, readAt)

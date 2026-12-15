@@ -672,3 +672,12 @@
 - 提示使用自定义分组 Section 底部的系统 footer：“长按分组拖动调整顺序，松手自动保存。”左滑继续使用普通红色删除动作，确认前不删行；拖放活动期间暂停左滑动作。
 - 改写原编辑手柄回归为本地拖放回归，覆盖起点和落点限制、页脚位置、取消/非法落点不写库、向下/向上移动自动落盘、原位不重复写入、行对象保留与拖后删除仍定位原 ID。清理所有 render 旧参数和入口断言；README 同步当前行为。
 - Windows 完成 Swift 语法、UTF-8、本地化、废弃引用与差异检查；无 Xcode，未运行 XCTest 或 iOS 真机。保持 2.1.5，提交推送后不追踪 Actions，不创建正式 Release。
+
+### 2026-12-15 v2.1.5 正式发布与 2.1.6 足迹修复
+
+- 按用户要求，在 IPA 与 Debug 255 项测试通过后直接发布、不等待 Release 测试；v2.1.5 标签指向 5a9b9f6542d81269677c06c841a11b312241e5d9。附件来自 Actions 49459036682 构建 446，核验 IPA 内 2.1.5/446、build-info 提交一致，文件仅重命名为 Yomink-v2.1.5-unsigned.ipa，SHA256 10f4cac9d7c133abeef1904063855e61d831290ccc1dbd65658a5092a33d17df。正式 Release 和 README 已更新，发布后不再追踪测试。
+- 下一版本统一设为 2.1.6，四处 MARKETING_VERSION 同步。足迹保留通栏平铺，改用 LibraryPlainList 与普通红色 swipeActions，稳定按 book.id 识别；移除 ReadingHistoryTableView/ReadingHistoryCell、UIKit 手工删除与 Binding 数组写入双路径，列表在末行删除后继续存在，只叠加空态。
+- 清空确认与操作错误共用单一枚举 alert；清空按钮在读取/写入期间禁用，模型按书去重删除请求、清空防重入，所有写入沿同一队列执行，只有最后一次写入后重查。数据库失败不乐观删掉原行、不恢复旧数组；操作失败标题与加载失败区分。
+- 加载增加 ProgressView、错误说明和重试，CancellationError 与协作取消均不提示或回写离场结果，代次排除过期加载。已有数据刷新失败保留数据并在顶部提供重试。
+- markBookOpened 同一 GRDB 写事务按 bookId 删除旧足迹再 INSERT，保留现有 BEFORE INSERT 触发器语义与 lastReadAt 原子性；读取仍去重尚未重新打开的已有书籍记录，不额外引入数据库迁移或后台清理。
+- 回归覆盖初载失败重试、仓储抛取消/不协作取消、待写入时防重复删除/清空、删除失败后清空不恢复旧行、每书重复登记清理与其他书不受影响、插入触发器失败时足迹和 lastReadAt 一起回滚。Windows 进行 Swift 语法、UTF-8、本地化、版本和差异检查及独立 SQLite 场景验证；未运行 Xcode/XCTest 或真机，推送后不追踪 Actions。

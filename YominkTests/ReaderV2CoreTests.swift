@@ -222,7 +222,6 @@ final class ReaderV2CoreTests: XCTestCase {
         await model.reload()
         XCTAssertEqual(model.items.count, 2)
         let item = try XCTUnwrap(model.items.first)
-        model.items.removeFirst()
         model.delete(item)
         try await waitForReviewGate(gate)
         model.clear()
@@ -232,6 +231,76 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertNotNil(model.errorMessage)
         let history = try await repository.fetchReadingHistory(limit: 30)
         XCTAssertTrue(history.isEmpty)
+    }
+
+    @MainActor
+    func testHistoryFirstLoadFailureRetriesAndCancellationDoesNotBecomeError() async throws {
+        let reads = StartupSettingsReads(failsFirst: true)
+        let model = ReadingHistoryModel(repository: ModuleReviewRepository(base: PreviewLibraryRepository(), historyReads: reads))
+        await model.reload()
+        XCTAssertFalse(model.hasLoadedData)
+        XCTAssertFalse(model.isLoading)
+        XCTAssertNotNil(model.loadError)
+        XCTAssertNil(model.errorMessage)
+        await model.reload()
+        XCTAssertTrue(model.hasLoadedData)
+        XCTAssertNil(model.loadError)
+        let cancelled = ReadingHistoryModel(repository: ModuleReviewRepository(base: PreviewLibraryRepository(), cancelsHistoryRead: true))
+        await cancelled.reload()
+        XCTAssertFalse(cancelled.hasLoadedData)
+        XCTAssertFalse(cancelled.isLoading)
+        XCTAssertNil(cancelled.loadError)
+        XCTAssertNil(cancelled.errorMessage)
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let suspended = ReadingHistoryModel(repository: ModuleReviewRepository(base: PreviewLibraryRepository(), historyReadGate: gate))
+        let load = Task { await suspended.reload() }
+        try await waitForReviewGate(gate)
+        XCTAssertTrue(suspended.isLoading)
+        load.cancel()
+        await gate.release()
+        await load.value
+        XCTAssertFalse(suspended.hasLoadedData, "仓储未抛取消也不能发布离场结果")
+        XCTAssertFalse(suspended.isLoading)
+        XCTAssertNil(suspended.loadError)
+    }
+
+    @MainActor
+    func testHistoryRejectsDuplicateDeleteAndClearWhileWritesArePending() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: base)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        try await base.markBookOpened(id: book.id, at: Date())
+        let deleteGate = ModuleReviewGate()
+        let clearGate = ModuleReviewGate()
+        addTeardownBlock { await deleteGate.release(); await clearGate.release() }
+        let deletes = StartupSettingsReads()
+        let clears = StartupSettingsReads()
+        let model = ReadingHistoryModel(repository: ModuleReviewRepository(base: base, historyDeleteGate: deleteGate,
+            historyClearGate: clearGate, historyClearCalls: clears, historyDeleteCalls: deletes))
+        await model.reload()
+        let item = try XCTUnwrap(model.items.first)
+        model.delete(item)
+        model.delete(item)
+        try await waitForReviewGate(deleteGate)
+        XCTAssertTrue(model.isMutating)
+        XCTAssertEqual(model.items.count, 1, "写入完成前不手动删除第二份界面数组")
+        model.clear()
+        model.clear()
+        await deleteGate.release()
+        try await waitForReviewGate(clearGate)
+        XCTAssertTrue(model.isClearing)
+        model.delete(item)
+        await clearGate.release()
+        await model.waitForPendingMutations()
+        let deleteCount = await deletes.count
+        let clearCount = await clears.count
+        XCTAssertEqual(deleteCount, 1)
+        XCTAssertEqual(clearCount, 1)
+        XCTAssertFalse(model.isMutating)
+        XCTAssertTrue(model.items.isEmpty)
+        XCTAssertTrue(model.hasLoadedData)
     }
 
     @MainActor
@@ -7146,6 +7215,12 @@ private struct ModuleReviewRepository: LibraryRepository {
     var readerSettingsReads: StartupSettingsReads? = nil
     var progressSaveGate: ModuleReviewGate? = nil
     var historyDeleteGate: ModuleReviewGate? = nil
+    var historyReads: StartupSettingsReads? = nil
+    var historyReadGate: ModuleReviewGate? = nil
+    var cancelsHistoryRead = false
+    var historyClearGate: ModuleReviewGate? = nil
+    var historyClearCalls: StartupSettingsReads? = nil
+    var historyDeleteCalls: StartupSettingsReads? = nil
     var failsHistoryDelete = false
     var readerSettingsSaveGate: ModuleReviewGate? = nil
 
@@ -7298,16 +7373,22 @@ private struct ModuleReviewRepository: LibraryRepository {
     }
 
     func fetchReadingHistory(limit: Int) async throws -> [ReadingHistoryItem] {
+        if let historyReadGate { await historyReadGate.wait() }
+        if let historyReads { try await historyReads.read() }
+        if cancelsHistoryRead { throw CancellationError() }
         return try await base.fetchReadingHistory(limit: limit)
     }
 
     func deleteReadingHistory(bookID: UUID) async throws {
+        if let historyDeleteCalls { try await historyDeleteCalls.read() }
         if let historyDeleteGate { await historyDeleteGate.wait() }
         if failsHistoryDelete { throw NSError(domain: "测试足迹删除失败", code: 1) }
         try await base.deleteReadingHistory(bookID: bookID)
     }
 
     func clearReadingHistory() async throws {
+        if let historyClearCalls { try await historyClearCalls.read() }
+        if let historyClearGate { await historyClearGate.wait() }
         try await base.clearReadingHistory()
     }
 

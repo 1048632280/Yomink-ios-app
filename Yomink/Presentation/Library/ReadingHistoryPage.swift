@@ -1,10 +1,18 @@
 import Foundation
 import SwiftUI
-import UIKit
 
 struct ReadingHistoryPage: View {
     let onOpenBook: (Book) -> Void
     @StateObject private var model: ReadingHistoryModel
+    @State private var confirmsClear = false
+
+    private enum HistoryAlert: Identifiable {
+        case clear
+        case operation(String)
+        var id: String {
+            switch self { case .clear: return "clear"; case .operation(let message): return "error-" + message }
+        }
+    }
 
     init(repository: any LibraryRepository, onOpenBook: @escaping (Book) -> Void) {
         self.onOpenBook = onOpenBook
@@ -13,94 +21,143 @@ struct ReadingHistoryPage: View {
 
     var body: some View {
         ZStack {
-            LibraryPageStyle.background
-                .ignoresSafeArea()
-
+            LibraryPageStyle.background.ignoresSafeArea()
             if !model.hasLoadedData {
-                EmptyView()
-            } else if model.items.isEmpty {
-                Text("history.empty.message")
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if let message = model.loadError {
+                    VStack(spacing: 12) {
+                        Text("history.error.title").font(.headline)
+                        Text(message).foregroundColor(.secondary)
+                        if model.isLoading { ProgressView() }
+                        else { Button("common.retry") { Task { await model.reload() } } }
+                    }.padding().frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             } else {
-                ReadingHistoryTableView(
-                    items: $model.items,
-                    onOpenBook: onOpenBook,
-                    onDelete: model.delete
-                )
-                .background(LibraryPageStyle.background)
+                LibraryPlainList {
+                    if let message = model.loadError {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(message).foregroundColor(.secondary)
+                            if model.isLoading { ProgressView() }
+                            else { Button("common.retry") { Task { await model.reload() } } }
+                        }.libraryListRow()
+                    }
+                    ForEach(model.items, id: \.book.id) { item in
+                        Button { onOpenBook(item.book) } label: {
+                            HStack(spacing: 12) {
+                                Text(verbatim: item.book.title).foregroundColor(.primary).lineLimit(1)
+                                Spacer(minLength: 0)
+                                Text(verbatim: Self.dateFormatter.localizedString(for: item.readAt, relativeTo: Date()))
+                                    .font(.subheadline).foregroundColor(.secondary).lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .padding(.horizontal, 16).padding(.vertical, 13)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .libraryListRow()
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            // 普通红色动作只交付模型操作，列表统一负责实际删行与末行过渡。
+                            Button { model.delete(item) } label: {
+                                Label("library.delete", systemImage: "trash")
+                            }
+                            .tint(.red)
+                            .disabled(model.isClearing || model.deletingBookIDs.contains(item.book.id))
+                        }
+                    }
+                }
+                if model.items.isEmpty && model.loadError == nil {
+                    Text("history.empty.message").font(.subheadline).foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity).allowsHitTesting(false)
+                }
             }
         }
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("add.reading.history")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button("history.clear") {
-                    model.clear()
-                }
-                .disabled(model.items.isEmpty)
+                Button("history.clear") { confirmsClear = true }
+                    .disabled(model.items.isEmpty || model.isMutating || model.isLoading)
             }
         }
-        .task {
-            await model.reload()
-        }
-        .alert(
-            "history.error.title",
-            isPresented: Binding(
-                get: { model.errorMessage != nil },
-                set: { isPresented in
-                    if !isPresented {
-                        model.errorMessage = nil
-                    }
-                }
-            )
-        ) {
-            Button("common.ok", role: .cancel) {
-                model.errorMessage = nil
+        .task { await model.reload() }
+        .alert(item: Binding<HistoryAlert?>(get: {
+            if let message = model.errorMessage { return .operation(message) }
+            return confirmsClear ? .clear : nil
+        }, set: { if $0 == nil { confirmsClear = false; model.errorMessage = nil } })) { alert in
+            switch alert {
+            case .clear:
+                return Alert(title: Text("history.clear.confirm.title"), message: Text("history.clear.confirm.message"),
+                    primaryButton: .destructive(Text("history.clear")) { model.clear() }, secondaryButton: .cancel())
+            case .operation(let message):
+                return Alert(title: Text("history.operation.error.title"), message: Text(message), dismissButton: .default(Text("common.ok")))
             }
-        } message: {
-            Text(model.errorMessage ?? "")
         }
     }
 
+    private static let dateFormatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return formatter
+    }()
 }
 
-/// 数据操作按提交顺序执行，只让最新一轮结果更新界面，不恢复过期的本地行快照。
+/// 写操作串行，最后一项完成后刷新；界面只有一份模型快照，不再手动删 UIKit 行。
 @MainActor
 final class ReadingHistoryModel: ObservableObject {
-    @Published var items: [ReadingHistoryItem] = []
+    @Published private(set) var items: [ReadingHistoryItem] = []
     @Published var errorMessage: String?
     @Published private(set) var hasLoadedData = false
+    @Published private(set) var isLoading = false
+    @Published private(set) var loadError: String?
+    @Published private(set) var deletingBookIDs: Set<UUID> = []
+    @Published private(set) var isClearing = false
+    var isMutating: Bool { isClearing || !deletingBookIDs.isEmpty }
     private let repository: any LibraryRepository
     private var revision = 0
+    private var loadGeneration = 0
+    private var pendingMutations = 0
     private var mutationTask: Task<Void, Never>?
 
     init(repository: any LibraryRepository) { self.repository = repository }
 
     func reload() async {
+        guard pendingMutations == 0 else { return }
+        loadGeneration += 1
+        let generation = loadGeneration
         let expectedRevision = revision
+        isLoading = true
+        defer { if generation == loadGeneration { isLoading = false } }
         do {
             let loaded = try await repository.fetchReadingHistory(limit: 30)
-            guard revision == expectedRevision else { return }
-            items = loaded
+            try Task.checkCancellation()
+            guard revision == expectedRevision, generation == loadGeneration else { return }
+            withAnimation { items = loaded }
             hasLoadedData = true
+            loadError = nil
+        } catch is CancellationError {
         } catch {
-            guard revision == expectedRevision else { return }
-            errorMessage = error.localizedDescription
+            guard !Task.isCancelled, revision == expectedRevision, generation == loadGeneration else { return }
+            loadError = error.localizedDescription
         }
     }
 
-    func clear() { mutate(deleting: nil) }
+    func clear() {
+        guard hasLoadedData, !isClearing, !items.isEmpty else { return }
+        isClearing = true
+        mutate(deleting: nil)
+    }
 
     func delete(_ item: ReadingHistoryItem) {
+        guard !isClearing, !deletingBookIDs.contains(item.book.id), items.contains(where: { $0.book.id == item.book.id }) else { return }
+        deletingBookIDs.insert(item.book.id)
         mutate(deleting: item.book.id)
     }
 
     private func mutate(deleting bookID: UUID?) {
         revision += 1
-        let expectedRevision = revision
         let previous = mutationTask
+        pendingMutations += 1
         mutationTask = Task {
             await previous?.value
             do {
@@ -109,192 +166,13 @@ final class ReadingHistoryModel: ObservableObject {
             } catch {
                 errorMessage = error.localizedDescription
             }
-            // 后续操作已经提交时，由最后一次操作刷新，避免闪回已删除或已清空的行。
-            guard revision == expectedRevision else { return }
-            await reload()
+            pendingMutations -= 1
+            // 后续操作已经提交时不刷新旧结果，失败也不恢复过期的本地数组。
+            if pendingMutations == 0 { await reload() }
+            if let bookID { deletingBookIDs.remove(bookID) }
+            else { isClearing = false }
         }
     }
 
     func waitForPendingMutations() async { await mutationTask?.value }
-}
-
-
-private struct ReadingHistoryTableView: UIViewRepresentable {
-    @Binding var items: [ReadingHistoryItem]
-    let onOpenBook: (Book) -> Void
-    let onDelete: (ReadingHistoryItem) -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(
-            items: $items,
-            onOpenBook: onOpenBook,
-            onDelete: onDelete
-        )
-    }
-
-    func makeUIView(context: Context) -> UITableView {
-        let tableView = UITableView(frame: .zero, style: .plain)
-        tableView.backgroundColor = .systemGray6
-        tableView.separatorStyle = .none
-        tableView.rowHeight = UITableView.automaticDimension
-        tableView.estimatedRowHeight = LibraryPageStyle.rowHeight
-        tableView.dataSource = context.coordinator
-        tableView.delegate = context.coordinator
-        tableView.register(
-            ReadingHistoryCell.self,
-            forCellReuseIdentifier: ReadingHistoryCell.reuseIdentifier
-        )
-        return tableView
-    }
-
-    func updateUIView(_ tableView: UITableView, context: Context) {
-        let changed = context.coordinator.displayedItems != items
-        context.coordinator.displayedItems = items
-        context.coordinator.items = $items
-        context.coordinator.onOpenBook = onOpenBook
-        context.coordinator.onDelete = onDelete
-        if changed { tableView.reloadData() }
-    }
-
-    final class Coordinator: NSObject, UITableViewDataSource, UITableViewDelegate {
-        var items: Binding<[ReadingHistoryItem]>
-        var displayedItems: [ReadingHistoryItem]
-        var onOpenBook: (Book) -> Void
-        var onDelete: (ReadingHistoryItem) -> Void
-
-        init(
-            items: Binding<[ReadingHistoryItem]>,
-            onOpenBook: @escaping (Book) -> Void,
-            onDelete: @escaping (ReadingHistoryItem) -> Void
-        ) {
-            self.items = items
-            self.displayedItems = items.wrappedValue
-            self.onOpenBook = onOpenBook
-            self.onDelete = onDelete
-        }
-
-        func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-            items.wrappedValue.count
-        }
-
-        func tableView(
-            _ tableView: UITableView,
-            cellForRowAt indexPath: IndexPath
-        ) -> UITableViewCell {
-            let cell = tableView.dequeueReusableCell(
-                withIdentifier: ReadingHistoryCell.reuseIdentifier,
-                for: indexPath
-            ) as? ReadingHistoryCell ?? ReadingHistoryCell(
-                style: .default,
-                reuseIdentifier: ReadingHistoryCell.reuseIdentifier
-            )
-            cell.configure(item: items.wrappedValue[indexPath.row])
-            return cell
-        }
-
-        func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-            tableView.deselectRow(at: indexPath, animated: true)
-            guard items.wrappedValue.indices.contains(indexPath.row) else {
-                return
-            }
-            onOpenBook(items.wrappedValue[indexPath.row].book)
-        }
-
-        func tableView(
-            _ tableView: UITableView,
-            trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath
-        ) -> UISwipeActionsConfiguration? {
-            let action = UIContextualAction(
-                style: .destructive,
-                title: NSLocalizedString("library.delete", comment: "")
-            ) { [weak self] _, _, completion in
-                guard let self,
-                      self.items.wrappedValue.indices.contains(indexPath.row)
-                else {
-                    completion(false)
-                    return
-                }
-                let item = self.items.wrappedValue[indexPath.row]
-                self.items.wrappedValue.remove(at: indexPath.row)
-                self.displayedItems = self.items.wrappedValue
-                tableView.deleteRows(at: [indexPath], with: .automatic)
-                self.onDelete(item)
-                completion(true)
-            }
-            return UISwipeActionsConfiguration(actions: [action])
-        }
-    }
-}
-
-private final class ReadingHistoryCell: UITableViewCell {
-    static let reuseIdentifier = "readingHistory"
-
-    private let titleLabel = UILabel()
-    private let dateLabel = UILabel()
-
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-        super.init(style: style, reuseIdentifier: reuseIdentifier)
-        configureViews()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    func configure(item: ReadingHistoryItem) {
-        titleLabel.text = item.book.title
-        dateLabel.text = Self.dateFormatter.localizedString(for: item.readAt, relativeTo: Date())
-    }
-
-    private func configureViews() {
-        selectionStyle = .default
-        backgroundColor = .secondarySystemGroupedBackground
-        contentView.backgroundColor = .secondarySystemGroupedBackground
-
-        titleLabel.font = .preferredFont(forTextStyle: .body)
-        titleLabel.adjustsFontForContentSizeCategory = true
-        titleLabel.textColor = .label
-        titleLabel.numberOfLines = 1
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        dateLabel.font = .preferredFont(forTextStyle: .subheadline)
-        dateLabel.adjustsFontForContentSizeCategory = true
-        dateLabel.textColor = .secondaryLabel
-        dateLabel.numberOfLines = 1
-        dateLabel.textAlignment = .right
-        dateLabel.setContentHuggingPriority(.required, for: .horizontal)
-        dateLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        dateLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let separator = UIView()
-        separator.backgroundColor = .systemGray4
-        separator.translatesAutoresizingMaskIntoConstraints = false
-
-        contentView.addSubview(titleLabel)
-        contentView.addSubview(dateLabel)
-        contentView.addSubview(separator)
-
-        NSLayoutConstraint.activate([
-            titleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-            titleLabel.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 13),
-            titleLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -13),
-            contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: LibraryPageStyle.rowHeight),
-
-            dateLabel.leadingAnchor.constraint(greaterThanOrEqualTo: titleLabel.trailingAnchor, constant: 12),
-            dateLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-            dateLabel.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-
-            separator.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            separator.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            separator.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-            separator.heightAnchor.constraint(equalToConstant: 0.5)
-        ])
-    }
-
-    private static let dateFormatter: RelativeDateTimeFormatter = {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .short
-        return formatter
-    }()
 }
