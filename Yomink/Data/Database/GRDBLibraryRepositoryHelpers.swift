@@ -2,11 +2,6 @@ import Foundation
 import GRDB
 
 extension GRDBLibraryRepository {
-    static func normalizedGroupName(_ name: String) -> String {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? NSLocalizedString("sidebar.untitledGroup", comment: "") : trimmed
-    }
-
     static func normalizedTagName(_ name: String) -> String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? NSLocalizedString("tags.untitled", comment: "") : trimmed

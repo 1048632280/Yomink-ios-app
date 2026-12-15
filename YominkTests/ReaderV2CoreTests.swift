@@ -526,6 +526,86 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testGroupsInitialLoadFailureCanRetryWithoutPublishingPartialCounts() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        _ = try await repository.createGroup(name: "A")
+        _ = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let delayed = ModuleReviewRepository(base: repository, groupReadAttempts: StartupSettingsReads(failsFirst: true))
+        let model = LibraryGroupsModel(repository: delayed, onGroupsChanged: { _ in })
+        await model.load()
+        XCTAssertFalse(model.hasLoadedData)
+        XCTAssertNotNil(model.loadError)
+        XCTAssertTrue(model.groups.isEmpty)
+        await model.load()
+        XCTAssertTrue(model.hasLoadedData)
+        XCTAssertNil(model.loadError)
+        XCTAssertEqual(model.groups.map(\.name), ["A"])
+        XCTAssertEqual(model.ungroupedCount, 1)
+    }
+
+    @MainActor
+    func testGroupWritesSerializeSortingCreationRenameAndDeletion() async throws {
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let a = try await repository.createGroup(name: "A")
+        let b = try await repository.createGroup(name: "B")
+        _ = try await repository.createGroup(name: "C")
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let events = GroupWriteEvents()
+        let delayed = ModuleReviewRepository(base: repository, groupOrderGate: gate, groupWriteEvents: events)
+        var changes: [UUID?] = []
+        let model = LibraryGroupsModel(repository: delayed, onGroupsChanged: { changes.append($0) })
+        await model.load()
+        model.move(from: IndexSet(integer: 0), to: 3)
+        try await waitForReviewGate(gate)
+        model.move(from: IndexSet(integer: 1), to: 0)
+        model.saveName("D", groupID: nil)
+        model.saveName("重复提交应被忽略", groupID: nil)
+        XCTAssertTrue(model.isSaving)
+        let blockedEvents = await events.values
+        XCTAssertEqual(blockedEvents, ["reorder"], "新建必须等前面的排序写入结束")
+        await gate.release()
+        await model.waitForPendingWrites()
+        XCTAssertEqual(model.groups.map(\.name), ["C", "B", "A", "D"])
+        let firstEvents = await events.values
+        XCTAssertEqual(firstEvents, ["reorder", "reorder", "create"])
+        model.move(from: IndexSet(integer: 0), to: 4)
+        model.saveName("改名A", groupID: a.id)
+        await model.waitForPendingWrites()
+        XCTAssertEqual(model.groups.map(\.name), ["B", "改名A", "D", "C"])
+        model.move(from: IndexSet(integer: 0), to: 4)
+        model.delete(b)
+        await model.waitForPendingWrites()
+        XCTAssertEqual(model.groups.map(\.name), ["改名A", "D", "C"])
+        XCTAssertEqual(changes.compactMap { $0 }, [b.id])
+        XCTAssertFalse(model.isSaving)
+        let persisted = try await repository.fetchGroups()
+        XCTAssertEqual(persisted.map(\.id), model.groups.map(\.id))
+    }
+
+    @MainActor
+    func testOlderGroupOrderFailureDoesNotOverwriteLaterQueuedOrder() async throws {
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        for name in ["A", "B", "C"] { _ = try await repository.createGroup(name: name) }
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: repository, groupOrderGate: gate, groupOrderAttempts: StartupSettingsReads(failsFirst: true))
+        let model = LibraryGroupsModel(repository: delayed, onGroupsChanged: { _ in })
+        await model.load()
+        model.move(from: IndexSet(integer: 0), to: 3)
+        try await waitForReviewGate(gate)
+        model.move(from: IndexSet(integer: 1), to: 0)
+        await gate.release()
+        await model.waitForPendingWrites()
+        XCTAssertEqual(model.groups.map(\.name), ["C", "B", "A"])
+        XCTAssertNotNil(model.errorMessage)
+        let persisted = try await repository.fetchGroups()
+        XCTAssertEqual(persisted.map(\.id), model.groups.map(\.id))
+    }
+
+    @MainActor
     func testSettingsStorageRescansWhenPageAppearsAgain() async throws {
         let fixture = try makeFileBackedBookFixture()
         let reads = LibraryBookReads()
@@ -6684,6 +6764,10 @@ private actor ModuleReviewGate {
 
 private struct ModuleReviewRepository: LibraryRepository {
     let base: any LibraryRepository
+    var groupReadAttempts: StartupSettingsReads? = nil
+    var groupOrderGate: ModuleReviewGate? = nil
+    var groupOrderAttempts: StartupSettingsReads? = nil
+    var groupWriteEvents: GroupWriteEvents? = nil
     var bookmarkReadGate: ModuleReviewGate? = nil
     var bookmarkReadAttempts: TagLoadAttempts? = nil
     var failedBookmarkDeletionID: UUID? = nil
@@ -6759,22 +6843,29 @@ private struct ModuleReviewRepository: LibraryRepository {
     }
 
     func fetchGroups() async throws -> [BookGroup] {
+        if let groupReadAttempts { try await groupReadAttempts.read() }
         return try await base.fetchGroups()
     }
 
     func createGroup(name: String) async throws -> BookGroup {
+        if let groupWriteEvents { await groupWriteEvents.record("create") }
         return try await base.createGroup(name: name)
     }
 
     func renameGroup(id: UUID, name: String) async throws {
+        if let groupWriteEvents { await groupWriteEvents.record("rename") }
         try await base.renameGroup(id: id, name: name)
     }
 
     func deleteGroup(id: UUID) async throws {
+        if let groupWriteEvents { await groupWriteEvents.record("delete") }
         try await base.deleteGroup(id: id)
     }
 
     func reorderGroups(ids: [UUID]) async throws {
+        if let groupWriteEvents { await groupWriteEvents.record("reorder") }
+        if let groupOrderGate { await groupOrderGate.wait() }
+        if let groupOrderAttempts { try await groupOrderAttempts.read() }
         try await base.reorderGroups(ids: ids)
     }
 
@@ -7194,4 +7285,9 @@ private struct SettingsStorageLifetimeTestPage: View {
             Text("设置之外")
         }
     }
+}
+
+private actor GroupWriteEvents {
+    private(set) var values: [String] = []
+    func record(_ value: String) { values.append(value) }
 }

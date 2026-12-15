@@ -108,10 +108,10 @@ struct PreviewLibraryRepository: LibraryRepository {
     }
 
     func createGroup(name: String) async throws -> BookGroup {
-        BookGroup(id: UUID(), name: name, sortOrder: 0)
+        BookGroup(id: UUID(), name: try BookGroup.validatedName(name), sortOrder: 0)
     }
 
-    func renameGroup(id: UUID, name: String) async throws {}
+    func renameGroup(id: UUID, name: String) async throws { _ = try BookGroup.validatedName(name) }
 
     func deleteGroup(id: UUID) async throws {}
 

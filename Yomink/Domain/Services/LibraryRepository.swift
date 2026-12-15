@@ -3,6 +3,9 @@ import Foundation
 enum LibraryRepositoryError: LocalizedError, Sendable {
     case emptyTagName
     case duplicateTagName
+    case emptyGroupName
+    case duplicateGroupName
+    case reservedGroupName
     case emptyFilterSource
     case filterRuleNotFound
     case duplicateBookContent(Book)
@@ -14,6 +17,12 @@ enum LibraryRepositoryError: LocalizedError, Sendable {
             return NSLocalizedString("tags.error.emptyName", comment: "")
         case .duplicateTagName:
             return NSLocalizedString("tags.alreadyExists", comment: "")
+        case .emptyGroupName:
+            return NSLocalizedString("groups.error.emptyName", comment: "")
+        case .duplicateGroupName:
+            return NSLocalizedString("groups.error.duplicateName", comment: "")
+        case .reservedGroupName:
+            return NSLocalizedString("groups.error.reservedName", comment: "")
         case .emptyFilterSource:
             return NSLocalizedString("reader.filter.error.emptySource", comment: "")
         case .filterRuleNotFound:

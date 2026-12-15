@@ -254,11 +254,15 @@ struct GRDBLibraryRepository: LibraryRepository {
     }
 
     func createGroup(name: String) async throws -> BookGroup {
-        let trimmedName = Self.normalizedGroupName(name)
+        let trimmedName = try BookGroup.validatedName(name)
         let id = UUID()
         let createdAt = Date()
 
         return try await database.writer.write { db in
+            // 校验与写入在同一事务内，多个入口并发新建也不能产生同名分组。
+            if try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM book_groups WHERE name = ? COLLATE NOCASE)", arguments: [trimmedName]) == true {
+                throw LibraryRepositoryError.duplicateGroupName
+            }
             let nextSortOrder = (try Int.fetchOne(
                 db,
                 sql: "SELECT COALESCE(MAX(sortOrder), -1) + 1 FROM book_groups"
@@ -279,8 +283,11 @@ struct GRDBLibraryRepository: LibraryRepository {
     }
 
     func renameGroup(id: UUID, name: String) async throws {
-        let trimmedName = Self.normalizedGroupName(name)
+        let trimmedName = try BookGroup.validatedName(name)
         try await database.writer.write { db in
+            if try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM book_groups WHERE name = ? COLLATE NOCASE AND id != ?)", arguments: [trimmedName, id.uuidString]) == true {
+                throw LibraryRepositoryError.duplicateGroupName
+            }
             try db.execute(
                 sql: """
                 UPDATE book_groups

@@ -380,3 +380,8 @@
 "reader.bookDetail.discardChanges" = "放弃修改";
 
 "tags.all.title" = "全部标签";
+
+"groups.count.format" = "%d 本";
+"groups.error.emptyName" = "请输入分组名称。";
+"groups.error.duplicateName" = "已存在同名分组。";
+"groups.error.reservedName" = "“未分组”是系统保留名称，请使用其他名称。";

@@ -3,6 +3,57 @@ import XCTest
 @testable import Yomink
 
 final class AppDatabaseConstraintsTests: XCTestCase {
+    func testGroupNamesRejectDuplicatesReservedAndEmptyWithoutChangingRelations() async throws {
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let first = try await repository.createGroup(name: "  Fantasy  ")
+        let second = try await repository.createGroup(name: "第二组")
+        let book = try await insertBook(title: "保留关联的书", contentHash: UUID().uuidString, repository: repository)
+        try await repository.moveBooks(ids: [book.id], to: first.id)
+        for name in ["fantasy", " FANTASY "] {
+            do { _ = try await repository.createGroup(name: name); XCTFail("不得新建大小写重复名称") }
+            catch LibraryRepositoryError.duplicateGroupName { }
+            do { try await repository.renameGroup(id: second.id, name: name); XCTFail("不得重命名为已有分组") }
+            catch LibraryRepositoryError.duplicateGroupName { }
+        }
+        for name in ["", "　 \n", NSLocalizedString("sidebar.ungrouped", comment: "")] {
+            let expected = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? LibraryRepositoryError.emptyGroupName : LibraryRepositoryError.reservedGroupName
+            do { _ = try await repository.createGroup(name: name); XCTFail("应拒绝空名和保留名称") }
+            catch { XCTAssertEqual(error.localizedDescription, expected.localizedDescription) }
+            do { try await repository.renameGroup(id: first.id, name: name); XCTFail("重命名也应校验名称") }
+            catch { XCTAssertEqual(error.localizedDescription, expected.localizedDescription) }
+        }
+        try await repository.renameGroup(id: first.id, name: "FANTASY")
+        let groups = try await repository.fetchGroups()
+        XCTAssertEqual(groups.map(\.id), [first.id, second.id])
+        XCTAssertEqual(groups.map(\.name), ["FANTASY", "第二组"])
+        XCTAssertEqual(groups.map(\.sortOrder), [first.sortOrder, second.sortOrder])
+        let groupedBooks = try await repository.fetchBooks(scope: .group(first.id), sortOrder: .lastReadAt)
+        XCTAssertEqual(groupedBooks.map(\.id), [book.id])
+    }
+
+    func testConcurrentGroupCreationChecksNameWithinWriteTransaction() async throws {
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let first = Task { try await repository.createGroup(name: "SciFi") }
+        let second = Task { try await repository.createGroup(name: "scifi") }
+        let firstResult = await first.result
+        let secondResult = await second.result
+        var successes = 0
+        var conflicts = 0
+        for result in [firstResult, secondResult] {
+            switch result {
+            case .success: successes += 1
+            case .failure(let error):
+                if case .duplicateGroupName? = error as? LibraryRepositoryError { conflicts += 1 }
+                else { XCTFail("意外错误：\(error)") }
+            }
+        }
+        XCTAssertEqual(successes, 1)
+        XCTAssertEqual(conflicts, 1)
+        let groups = try await repository.fetchGroups()
+        XCTAssertEqual(groups.count, 1)
+    }
+
     func testReaderWidgetDefaultsAndSavedChoicesRemainIndependent() async throws {
         let defaults = ReaderSettings.WidgetVisibility.default
         XCTAssertTrue(defaults.chapterTitle)
