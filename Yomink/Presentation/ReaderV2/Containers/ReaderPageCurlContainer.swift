@@ -67,6 +67,7 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
         synchronizeAppearance(of: pageController)
         setCurrentPageModel(pageModel)
         prunePreparedBackPages(keeping: [ObjectIdentifier(pageController)])
+        let transition = beginPageTransition()
         if animated {
             let backPage = mirroredBackPage(
                 from: pageController,
@@ -78,9 +79,10 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
                 direction: direction.pageViewControllerDirection,
                 animated: animated
             ) { [weak self] _ in
-                self?.reservedBackPageIDs.removeAll()
-                self?.refreshPrioritizedReturnGesture()
-                self?.scheduleBackPagePreparation(for: pageController, after: 0.18)
+                guard let self, self.finishPageTransition(generation: transition) else { return }
+                self.reservedBackPageIDs.removeAll()
+                self.refreshPrioritizedReturnGesture()
+                self.scheduleBackPagePreparation(for: pageController, after: 0.18)
             }
         } else {
             pageViewController.setViewControllers(
@@ -88,6 +90,7 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
                 direction: direction.pageViewControllerDirection,
                 animated: animated
             )
+            finishPageTransition(generation: transition)
             refreshPrioritizedReturnGesture()
             scheduleBackPagePreparation(for: pageController, after: 0.05)
         }
@@ -128,14 +131,24 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
         }
 
         if let contentPage = viewController as? ReaderPageViewController {
-            return backPage(for: contentPage)
+            guard let model = contentPage.pageModel,
+                  adjacentPageModel?(model, delta) != nil else { return nil }
+            if delta > 0 { return backPage(for: contentPage) }
+            guard let previous = pageController(adjacentTo: contentPage, delta: -1) else { return nil }
+            previous.view.frame = pageViewController.view.bounds
+            previous.view.layoutIfNeeded()
+            let back = backPage(for: previous)
+            back.followingPageController = contentPage
+            return back
         }
 
         guard let backPage = viewController as? ReaderPageCurlBackViewController,
-              let contentPage = backPage.sourcePageController ?? currentPageController() else {
-            return nil
-        }
-        return pageController(adjacentTo: contentPage, delta: delta)
+              let front = backPage.sourcePageController else { return nil }
+        if delta < 0 { return front }
+        if let following = backPage.followingPageController { return following }
+        let following = pageController(adjacentTo: front, delta: 1)
+        backPage.followingPageController = following
+        return following
     }
 
     private func backPage(for contentPage: ReaderPageViewController) -> ReaderPageCurlBackViewController {
@@ -168,6 +181,7 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
             protectedContentID: contentID
         )
         backPage.sourcePageController = contentPage
+        backPage.followingPageController = nil
         backPage.apply(backgroundColor: currentTheme.backgroundColor)
         contentPage.view.layoutIfNeeded()
         backPage.mirror(
@@ -317,7 +331,9 @@ private final class ReaderPageCurlPlaceholderViewController: UIViewController {
 final class ReaderPageCurlBackViewController: UIViewController {
     private let imageView = UIImageView()
     private var pageBackgroundColor = ReaderTheme.standard.backgroundColor
-    weak var sourcePageController: ReaderPageViewController?
+    // 背面两侧的正文需存活到手势结束，回翻和取消时复用同一实例。
+    var sourcePageController: ReaderPageViewController?
+    var followingPageController: ReaderPageViewController?
     private(set) var mirroredImage: UIImage?
 
     override func viewDidLoad() {

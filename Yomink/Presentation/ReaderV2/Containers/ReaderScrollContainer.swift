@@ -30,6 +30,9 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
     private var theme = ReaderTheme.standard
     private var widgetVisibility = ReaderSettings.WidgetVisibility.default
     private var isProgrammaticScroll = false
+    private var pendingPageStep: (delta: Int, animated: Bool)?
+    private var lastManualOffsetY: CGFloat = 0
+    private var pageStepGeneration = 0
     private var lastTableInsets = UIEdgeInsets.zero
     private weak var prioritizedReturnGesture: UIGestureRecognizer?
 
@@ -69,6 +72,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         widgetVisibility: ReaderSettings.WidgetVisibility = .default,
         preservesVisualPosition: Bool = false
     ) {
+        cancelPendingPageStep()
         let anchor = preservesVisualPosition ? visualAnchor() : nil
         let wasProgrammatic = isProgrammaticScroll
         isProgrammaticScroll = true
@@ -117,6 +121,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         }
         updateCurrentWidgetContent()
         completion?()
+        resumePendingPageStep()
     }
 
     func prependSections(
@@ -142,6 +147,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         }
         updateCurrentWidgetContent()
         completion?()
+        resumePendingPageStep()
     }
 
     var visibleChapterIndexes: Set<Int> {
@@ -217,6 +223,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         direction _: ReaderPageTurnDirection,
         animated: Bool
     ) {
+        cancelPendingPageStep()
         loadViewIfNeeded()
         view.layoutIfNeeded()
         currentPageModel = pageModel
@@ -261,6 +268,48 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         tableView.setContentOffset(finalOffset, animated: animates)
         if !animates {
             isProgrammaticScroll = false
+        }
+    }
+
+    func cancelPendingPageStep() {
+        pageStepGeneration += 1
+        pendingPageStep = nil
+    }
+
+    // 点击翻屏按可读视口移动并保留一行重叠，不能用内部切片高度代替屏幕高度。
+    func scrollByPage(delta: Int, animated: Bool) {
+        cancelPendingPageStep()
+        let overlap = max(1, layout.fontSize + max(0, layout.lineSpacing))
+        let distance = max(1, readableViewportHeight() - overlap)
+        let target = clampedContentOffset(CGPoint(x: tableView.contentOffset.x,
+            y: tableView.contentOffset.y + (delta > 0 ? distance : -distance)))
+        if abs(target.y - tableView.contentOffset.y) <= 0.5 {
+            let canLoad = delta > 0
+                ? (sections.last.map { $0.chapterIndex + 1 < ($0.pageModels.last?.chapterCount ?? 0) } ?? false)
+                : (sections.first.map { $0.chapterIndex > 0 } ?? false)
+            guard canLoad else { return }
+            pendingPageStep = (delta, animated)
+            if delta > 0 { onLoadNextChapter?() } else { onLoadPreviousChapter?() }
+            return
+        }
+        isProgrammaticScroll = animated
+        tableView.setContentOffset(target, animated: animated)
+        if !animated {
+            notifyVisiblePageFromAutoRead()
+            onManualScrollFinished?()
+        }
+        if delta > 0 { maybeLoadMoreForAutoRead() }
+        else if target.y <= -tableView.adjustedContentInset.top + tableView.bounds.height { onLoadPreviousChapter?() }
+    }
+
+    private func resumePendingPageStep() {
+        guard let step = pendingPageStep else { return }
+        let generation = pageStepGeneration
+        // append/prepend 的同步保护结束后再发页码与保存通知。
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.pageStepGeneration == generation,
+                  !self.tableView.isTracking, !self.tableView.isDragging else { return }
+            self.scrollByPage(delta: step.delta, animated: step.animated)
         }
     }
 
@@ -369,7 +418,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         return lower..<max(upper, lower + 1)
     }
 
-    private func topVisibleIndexPath() -> IndexPath? {
+    private func topVisibleIndexPath(skipsChapterSpacing: Bool = true) -> IndexPath? {
         let topY = tableView.contentOffset.y + tableView.adjustedContentInset.top + 1
         let target = tableView.indexPathForRow(at: CGPoint(x: tableView.bounds.midX, y: topY))
             ?? (tableView.indexPathsForVisibleRows ?? []).filter {
@@ -377,7 +426,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
             }.min {
                 $0.section == $1.section ? $0.row < $1.row : $0.section < $1.section
             }
-        guard let target, sections.indices.contains(target.section),
+        guard skipsChapterSpacing, let target, sections.indices.contains(target.section),
               target.row == sections[target.section].pageModels.count - 1,
               sections[target.section].positionMap != nil,
               sections.indices.contains(target.section + 1),
@@ -394,7 +443,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
 
     func notifyVisiblePageFromAutoRead() {
         // 页码通知只查行模型；字节级正文锚点留到保存/退出时计算。
-        guard let indexPath = topVisibleIndexPath(),
+        guard let indexPath = topVisibleIndexPath(skipsChapterSpacing: false),
               sections.indices.contains(indexPath.section),
               sections[indexPath.section].pageModels.indices.contains(indexPath.row) else {
             return
@@ -835,15 +884,20 @@ extension ReaderScrollContainer: UITableViewDataSource, UITableViewDelegate {
               scrollView.isDragging || scrollView.isTracking || scrollView.isDecelerating else {
             return
         }
-        let topThreshold = -scrollView.adjustedContentInset.top - 24
-        if (scrollView.isDragging || scrollView.isTracking),
-           scrollView.contentOffset.y <= topThreshold {
+        let isMovingUp = scrollView.contentOffset.y < lastManualOffsetY
+        lastManualOffsetY = scrollView.contentOffset.y
+        notifyVisiblePageFromAutoRead()
+        let topThreshold = -scrollView.adjustedContentInset.top + readableViewportHeight()
+        if isMovingUp, scrollView.contentOffset.y <= topThreshold {
             onLoadPreviousChapter?()
         }
         maybeLoadMoreForAutoRead()
     }
 
-    func scrollViewWillBeginDragging(_: UIScrollView) {
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        isProgrammaticScroll = false
+        cancelPendingPageStep()
+        lastManualOffsetY = scrollView.contentOffset.y
         onScrollBegan?()
     }
 
@@ -854,6 +908,7 @@ extension ReaderScrollContainer: UITableViewDataSource, UITableViewDelegate {
             allowsProgressChange: true
         )
         onManualScrollFinished?()
+        loadPreviousChapterNearTop()
     }
 
     func scrollViewDidEndDecelerating(_: UIScrollView) {
@@ -862,10 +917,18 @@ extension ReaderScrollContainer: UITableViewDataSource, UITableViewDelegate {
             allowsProgressChange: true
         )
         onManualScrollFinished?()
+        loadPreviousChapterNearTop()
+    }
+
+    private func loadPreviousChapterNearTop() {
+        if tableView.contentOffset.y <= -tableView.adjustedContentInset.top + readableViewportHeight() {
+            onLoadPreviousChapter?()
+        }
     }
 
     func scrollViewDidEndScrollingAnimation(_: UIScrollView) {
         isProgrammaticScroll = false
         notifyVisiblePageIfNeeded()
+        onManualScrollFinished?()
     }
 }

@@ -168,6 +168,7 @@ final class ReaderPageViewController: UIViewController {
     }
 
     private func applyConfiguration() {
+        guard isViewLoaded else { return }
         view.backgroundColor = theme.backgroundColor
         view.isOpaque = true
         backgroundView.apply(theme: theme)
@@ -284,6 +285,8 @@ final class ReaderBottomWidgetView: UIView {
         )
         [timeLabel, batteryLabel, progressLabel].forEach(configureLabel)
         progressLabel.textAlignment = .right
+        progressLabel.adjustsFontSizeToFitWidth = true
+        progressLabel.minimumScaleFactor = 0.7
         addSubview(timeLabel)
         addSubview(batteryView)
         addSubview(batteryLabel)
@@ -310,14 +313,15 @@ final class ReaderBottomWidgetView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        layoutLeftWidgets()
-        let progressWidth = min(bounds.width, CGFloat(120))
+        let leftWidth = layoutLeftWidgets()
+        let availableWidth = max(0, bounds.width - leftWidth - (leftWidth > 0 ? Self.leftWidgetSpacing : 0))
+        let progressWidth = min(availableWidth, ceil(progressLabel.intrinsicContentSize.width))
         progressLabel.frame = CGRect(
             x: max(0, bounds.width - progressWidth),
             y: 0,
             width: progressWidth,
             height: ReaderPageWidgetLayout.height
-        ).integral
+        )
     }
 
     func updateTheme(headerColor: UIColor) {
@@ -393,20 +397,20 @@ final class ReaderBottomWidgetView: UIView {
         label.isUserInteractionEnabled = false
     }
 
-    private func layoutLeftWidgets() {
+    private func layoutLeftWidgets() -> CGFloat {
         var nextX: CGFloat = 0
         var hasPlacedWidget = false
 
         func place(_ view: UIView, width: CGFloat, height: CGFloat) {
             if hasPlacedWidget {
-                nextX += Self.leftWidgetSpacing
+                nextX = min(bounds.width, nextX + Self.leftWidgetSpacing)
             }
             view.frame = CGRect(
                 x: nextX,
                 y: (bounds.height - height) / 2,
-                width: width,
+                width: min(width, max(0, bounds.width - nextX)),
                 height: height
-            ).integral
+            )
             nextX = view.frame.maxX
             hasPlacedWidget = true
         }
@@ -434,6 +438,7 @@ final class ReaderBottomWidgetView: UIView {
                 height: ReaderPageWidgetLayout.height
             )
         }
+        return min(nextX, bounds.width)
     }
 
     private func updateBattery() {

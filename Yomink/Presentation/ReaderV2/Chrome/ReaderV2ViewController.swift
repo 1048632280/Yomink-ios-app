@@ -262,6 +262,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         }
         clearTextSelection()
         isViewVisible = false
+        (activeContainer as? ReaderScrollContainer)?.cancelPendingPageStep()
         cancelPendingAutoRead()
         pauseAutoReadingForBackground()
         saveProgressImmediately()
@@ -1448,7 +1449,12 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             return
         }
         let previousChapterIndex = first - 1
+        let visibleFirst = (activeContainer as? ReaderScrollContainer)?.visibleChapterIndexes.min()
+            ?? currentPageModel?.chapterIndex ?? first
+        guard previousChapterIndex >= visibleFirst - 2 else { return }
         if paginationCache[previousChapterIndex] != nil {
+            if let scroll = activeContainer as? ReaderScrollContainer,
+               scroll.tableView.contentOffset.y < -scroll.tableView.adjustedContentInset.top - 0.5 { return }
             let inserted = insertLoadedScrollChapter(
                 previousChapterIndex,
                 atBeginning: true
@@ -1521,6 +1527,9 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         } onLoaded: { [weak self] result in
             guard let self, self.openGeneration == generation else { return }
             self.paginationCache[chapterIndex] = result
+            // 顶部回弹时只缓存上一章，待回弹结束再插入，避免改变弹性滚动中的内容长度。
+            if insertsAtBeginning, let scroll = self.activeContainer as? ReaderScrollContainer,
+               scroll.tableView.contentOffset.y < -scroll.tableView.adjustedContentInset.top - 0.5 { return }
             let inserted = self.insertLoadedScrollChapter(chapterIndex, atBeginning: insertsAtBeginning)
             if let scrollContainer = self.activeContainer as? ReaderScrollContainer,
                inserted, let section = self.scrollSection(forChapterAt: chapterIndex) {
@@ -1536,6 +1545,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         } onError: { [weak self] error in
             guard let self, self.openGeneration == generation else { return }
             self.scrollChapterFailures[chapterIndex] = error
+            (self.activeContainer as? ReaderScrollContainer)?.cancelPendingPageStep()
             readerV2Logger.error("ReaderV2 scroll chapter load failed: \(error.localizedDescription, privacy: .public)")
             if self.waitingAutoReadChapterIndex == chapterIndex {
                 self.waitingAutoReadChapterIndex = nil
@@ -1549,7 +1559,6 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     }
 
     private func preloadAround(chapterIndex: Int) {
-        let generation = openGeneration
         guard let pageSize = currentPaginationSize() else { return }
         let returnsHeights = activeTurnPageType == .verticalContinuous
         for index in [chapterIndex - 1, chapterIndex + 1] {
@@ -1560,8 +1569,12 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
                     forChapterAt: index, pageSize: pageSize, returnsHeights: returnsHeights
                 )
             } onLoaded: { [weak self] result in
-                guard let self, self.openGeneration == generation else { return }
+                // 排版失效由 cancelAll 和预加载任务身份隔离；同版式的点翻页不应丢弃在途结果。
+                guard let self else { return }
                 self.paginationCache[index] = result
+                if let current = self.currentPageModel, abs(current.chapterIndex - index) == 1 {
+                    (self.activeContainer as? ReaderPageContainer)?.invalidateAdjacentPages()
+                }
                 self.schedulePaginationPrune()
             } onError: { error in
                 readerV2Logger.error("ReaderV2 preload failed: \(error.localizedDescription, privacy: .public)")
@@ -2947,14 +2960,21 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         animated: Bool
     ) {
         cancelPendingAutoRead()
+        guard isViewVisible, !isReflowingAutoRead, !isRestoringAutoReadMode else { return }
+        if let scroll = activeContainer as? ReaderScrollContainer {
+            scroll.scrollByPage(delta: delta, animated: animated)
+            return
+        }
+        beginOpenOperation()
+        let generation = openGeneration
         let direction: ReaderPageTurnDirection = delta > 0 ? .forward : .reverse
         openTask?.cancel()
         openTask = Task { [weak self] in
+            guard let self else { return }
             do {
-                guard let self,
-                      let target = try await self.loadAdjacentPageModel(delta: delta) else {
-                    return
-                }
+                let target = try await self.loadAdjacentPageModel(delta: delta)
+                try Task.checkCancellation()
+                guard self.openGeneration == generation, self.isViewVisible, let target else { return }
                 try self.display(
                     pageModel: target,
                     direction: direction,
@@ -2965,7 +2985,8 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
                 self.closeReaderMenuOverlays(animated: true)
             } catch is CancellationError {
             } catch {
-                self?.showError(error)
+                guard !Task.isCancelled, self.openGeneration == generation, self.isViewVisible else { return }
+                self.showError(error)
             }
         }
     }

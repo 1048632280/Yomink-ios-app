@@ -7360,6 +7360,117 @@ final class ReaderV2CoreTests: XCTestCase {
 
         XCTAssertNotNil(backPage?.mirroredImage)
         XCTAssertEqual(previous?.pageModel, Optional(firstModel))
+        XCTAssertTrue(backPage?.sourcePageController === previous, "回翻纸背必须来自上一页")
+        if let backPage, let previous {
+            XCTAssertTrue(container.readerViewControllerBefore(backPage) === previous, "重复查询不能创建另一份正文")
+            XCTAssertTrue(container.readerViewControllerAfter(backPage) === secondController, "取消回翻应回到原来的当前页")
+            XCTAssertEqual(previous.view.bounds.size, container.pageViewController.view.bounds.size)
+        }
+    }
+
+    @MainActor
+    func testCurlBookBoundariesNeverVendOrLeaveReaderOnABackPage() {
+        let container = ReaderPageCurlContainer()
+        container.loadViewIfNeeded()
+        container.view.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
+        container.view.layoutIfNeeded()
+        let first = readerV2PageController(pageModel: readerV2PageModel(pageIndex: 0, pageCount: 2))
+        let last = readerV2PageController(pageModel: readerV2PageModel(pageIndex: 1, pageCount: 2))
+        container.adjacentPageModel = { model, delta in
+            let index = model.pageIndex + delta
+            guard (0..<2).contains(index) else { return nil }
+            return self.readerV2PageModel(pageIndex: index, pageCount: 2)
+        }
+        container.display(pageModel: first.pageModel!, pageController: first, direction: .forward, animated: false)
+        XCTAssertNil(container.readerViewControllerBefore(first))
+        XCTAssertTrue(container.currentPageController() === first)
+        container.display(pageModel: last.pageModel!, pageController: last, direction: .forward, animated: false)
+        XCTAssertNil(container.readerViewControllerAfter(last))
+        XCTAssertTrue(container.currentPageController() === last)
+        let taps = container.pageViewController.gestureRecognizers.compactMap { $0 as? UITapGestureRecognizer }
+        XCTAssertFalse(taps.isEmpty, "仿真容器应覆盖 UIKit 内置点击手势")
+        XCTAssertTrue(taps.allSatisfy { !$0.isEnabled })
+    }
+
+    @MainActor
+    func testAdjacentCacheInvalidationWaitsForCompletedOrCancelledTransition() {
+        for completed in [false, true] {
+            let container = ReaderPageContainer()
+            container.loadViewIfNeeded()
+            let first = readerV2PageController(pageModel: readerV2PageModel(pageIndex: 0, pageCount: 2))
+            let next = readerV2PageController(pageModel: readerV2PageModel(pageIndex: 1, pageCount: 2))
+            var ready = false
+            container.adjacentPageModel = { _, _ in ready ? next.pageModel : nil }
+            container.makePageController = { _ in next }
+            container.display(pageModel: first.pageModel!, pageController: first, direction: .forward, animated: false)
+            XCTAssertNil(container.readerViewControllerAfter(first))
+            container.readerWillTransition(to: [next])
+            let probe = ReaderPageDataSourceProbe()
+            container.pageViewController.dataSource = probe
+            ready = true
+            container.invalidateAdjacentPages()
+            XCTAssertTrue(container.isTransitioning)
+            XCTAssertTrue(container.pageViewController.dataSource === probe, "转场中不能重设数据源")
+            container.readerDidFinishPageTurn(in: container.pageViewController, transitionCompleted: completed)
+            XCTAssertFalse(container.isTransitioning)
+            XCTAssertTrue(container.pageViewController.dataSource === container)
+            XCTAssertTrue(container.readerViewControllerAfter(first) === next)
+        }
+    }
+
+    @MainActor
+    func testOldPageAnimationCompletionCannotEndNewTransition() {
+        let container = ReaderPageContainer()
+        let old = container.beginPageTransition()
+        let current = container.beginPageTransition()
+        XCTAssertFalse(container.finishPageTransition(generation: old))
+        XCTAssertTrue(container.isTransitioning)
+        XCTAssertTrue(container.finishPageTransition(generation: current))
+        XCTAssertFalse(container.isTransitioning)
+    }
+
+    @MainActor
+    func testPageConfigurationDefersViewLoadingAndAppliesWhenLoaded() {
+        let controller = ReaderPageViewController()
+        let text = NSAttributedString(string: "正文", attributes: [.font: UIFont.systemFont(ofSize: 18)])
+        controller.configure(page: ReaderDivisionPage(attributedText: text,
+            displayRange: NSRange(location: 0, length: text.length), usedHeight: 100),
+            pageModel: readerV2PageModel(pageIndex: 0, pageCount: 1), layout: .phone,
+            theme: .dark, chapterTitle: "章节", bookTitle: "书名")
+        XCTAssertFalse(controller.isViewLoaded, "配置模型不能提前加载并重复应用页面")
+        controller.loadViewIfNeeded()
+        XCTAssertEqual(controller.textView.attributedText.string, "正文")
+        XCTAssertTrue(controller.view.backgroundColor?.isEqual(ReaderTheme.dark.backgroundColor) ?? false)
+        XCTAssertEqual(controller.chapterTitleLabel.text, "书名")
+    }
+
+    @MainActor
+    func testFooterFitsTextAtBothCornersWithoutFixedProgressWidthOrOverlap() {
+        let footer = ReaderBottomWidgetView()
+        footer.batterySnapshotProvider = { ReaderBatterySnapshot(level: 1, state: .unplugged) }
+        for width in [CGFloat(320), 180, 90, 40] {
+            footer.frame = CGRect(x: 0, y: 0, width: width, height: 14)
+            for showsLeft in [false, true] {
+                footer.updateSettings(showTime: showsLeft, showBatteryView: showsLeft,
+                    showBatteryLabel: showsLeft, showChapterTitle: true,
+                    showPageProgress: true, showFullProgress: true)
+                for count in [1, 1_000_000] {
+                    footer.updateContent(chapterTitle: "章节", pageIndex: count - 1, pageCount: count, fullProgress: 0.9999)
+                    footer.layoutIfNeeded()
+                    let right = footer.progressLabel.frame
+                    XCTAssertEqual(right.maxX, width, accuracy: 0.1)
+                    XCTAssertGreaterThanOrEqual(right.minX, 0)
+                    XCTAssertLessThanOrEqual(right.width, width)
+                    let widgets: [UIView] = [footer.batteryLabel, footer.batteryView, footer.timeLabel]
+                    let left = widgets.filter { !$0.isHidden }
+                    if let first = left.first { XCTAssertEqual(first.frame.minX, 0) }
+                    for item in left { XCTAssertLessThanOrEqual(item.frame.maxX, right.minX, "左右组件不能重叠") }
+                    if width == 320, !showsLeft {
+                        XCTAssertEqual(right.width, ceil(footer.progressLabel.intrinsicContentSize.width), accuracy: 0.1)
+                    }
+                }
+            }
+        }
     }
 
     @MainActor
@@ -7404,6 +7515,125 @@ final class ReaderV2CoreTests: XCTestCase {
         container.view.layoutIfNeeded()
         XCTAssertGreaterThan(container.tableView.contentInset.top, layout.topMargin)
         XCTAssertGreaterThan(container.tableView.contentInset.bottom, layout.bottomMargin)
+    }
+
+    @MainActor
+    func testScrollTapMovesReadableScreenWithOverlapInsteadOfSkippingASlice() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .scroll)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let scroll = try XCTUnwrap(reader.children.compactMap { $0 as? ReaderScrollContainer }.first)
+        let table = scroll.tableView
+        let before = table.contentOffset.y
+        let viewport = table.bounds.height - table.adjustedContentInset.top - table.adjustedContentInset.bottom
+        let layout = ReaderThemeManager.layout(from: .default)
+        let tap = ReaderAreaTapTestGesture()
+        tap.testPoint = CGPoint(x: reader.view.bounds.width * 0.9, y: reader.view.bounds.height * 0.5)
+        reader.perform(NSSelectorFromString("pageTapGestureRecognized:"), with: tap)
+        let distance = table.contentOffset.y - before
+        XCTAssertEqual(distance, viewport - layout.fontSize - max(0, layout.lineSpacing), accuracy: 1)
+        XCTAssertGreaterThan(distance, 0)
+        XCTAssertLessThan(distance, viewport, "点击翻屏必须留一行重叠，不能按整屏切片跳过正文")
+        tap.testPoint.x = reader.view.bounds.width * 0.1
+        reader.perform(NSSelectorFromString("pageTapGestureRecognized:"), with: tap)
+        XCTAssertEqual(table.contentOffset.y, before, accuracy: 1)
+    }
+
+    @MainActor
+    func testSupersededTapCannotOverrideChapterNavigationOrShowAnError() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .paged)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let tap = ReaderAreaTapTestGesture()
+        tap.testPoint = CGPoint(x: reader.view.bounds.width * 0.9, y: reader.view.bounds.height * 0.5)
+        for _ in 0..<4 { reader.perform(NSSelectorFromString("pageTapGestureRecognized:"), with: tap) }
+        let menu = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? ReaderV2MenuView }.first)
+        menu.onNextChapter?()
+        try await waitForImportUI {
+            reader.children.compactMap { $0 as? ReaderPageContainer }.first?.currentPageModel?.chapterIndex == 1
+        }
+        await Task.yield()
+        XCTAssertEqual(reader.children.compactMap { $0 as? ReaderPageContainer }.first?.currentPageModel?.chapterIndex, 1)
+        XCTAssertNil(reader.presentedViewController)
+    }
+
+    @MainActor
+    func testManualScrollRefreshesWidgetsAndPreloadsPreviousChapterAfterInterruptingAnimation() throws {
+        let container = ReaderScrollContainer()
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = container
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        func section(_ chapter: Int, page: Int) -> ReaderScrollSection {
+            let model = ReaderPageModel(chapterCount: 4, chapterIndex: chapter, pageCount: 2,
+                pageIndex: page, chapterProgress: 0, usesPageIndex: true)
+            return ReaderScrollSection(chapterIndex: chapter, title: "章节\(chapter)", timestamp: Date(),
+                items: [NSAttributedString(string: "正文", attributes: [.font: UIFont.systemFont(ofSize: 18)])],
+                heights: [1000], pageModels: [model], fullProgresses: [0])
+        }
+        let sections = [section(1, page: 0), section(2, page: 1)]
+        container.reload(sections: sections, layout: .phone, theme: .dark)
+        container.view.layoutIfNeeded()
+        let initial = sections[0].pageModels[0]
+        container.display(pageModel: initial, pageController: readerV2PageController(pageModel: initial), direction: .forward, animated: false)
+        container.scrollByPage(delta: 1, animated: true)
+        let table = container.tableView
+        container.scrollViewWillBeginDragging(table)
+        let tracking = AutoReadTrackingTestScrollView(frame: table.bounds)
+        tracking.simulatedTracking = true
+        var finished = 0
+        var previousLoads = 0
+        container.onManualScrollFinished = { finished += 1 }
+        container.onLoadPreviousChapter = { previousLoads += 1 }
+        table.setContentOffset(CGPoint(x: 0, y: 1100), animated: false)
+        table.layoutIfNeeded()
+        tracking.contentOffset = table.contentOffset
+        container.scrollViewDidScroll(tracking)
+        XCTAssertEqual(container.currentPageModel?.chapterIndex, 2)
+        XCTAssertEqual(container.chapterTitleLabel.text, "章节2")
+        XCTAssertEqual(container.bottomWidgetView.progressLabel.text, "2/2")
+        XCTAssertEqual(finished, 0, "组件必须在拖动过程中更新，不等停稳")
+        table.setContentOffset(CGPoint(x: 0, y: 100), animated: false)
+        table.layoutIfNeeded()
+        tracking.contentOffset = table.contentOffset
+        container.scrollViewDidScroll(tracking)
+        XCTAssertEqual(container.chapterTitleLabel.text, "章节1")
+        XCTAssertGreaterThan(previousLoads, 0, "接近顶部即可预取，不必先拉进回弹区")
+        XCTAssertGreaterThan(table.contentOffset.y, -table.adjustedContentInset.top)
+        container.scrollViewDidEndDragging(table, willDecelerate: false)
+        XCTAssertEqual(finished, 1)
+    }
+
+    @MainActor
+    func testBoundaryTapWaitsForAppendedChapterAndUserDragCancelsQueuedStep() async throws {
+        for cancels in [false, true] {
+            let container = ReaderScrollContainer()
+            let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            window.rootViewController = container
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil }
+            func section(_ index: Int) -> ReaderScrollSection {
+                let model = ReaderPageModel(chapterCount: 3, chapterIndex: index, pageCount: 1,
+                    pageIndex: 0, chapterProgress: 0, usesPageIndex: false)
+                return ReaderScrollSection(chapterIndex: index, title: "章节", timestamp: Date(),
+                    items: [NSAttributedString(string: "正文")], heights: [1200], pageModels: [model], fullProgresses: [0])
+            }
+            container.reload(sections: [section(0)], layout: .phone, theme: .dark)
+            container.view.layoutIfNeeded()
+            let table = container.tableView
+            let bottom = table.contentSize.height + table.adjustedContentInset.bottom - table.bounds.height
+            table.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
+            var requests = 0
+            container.onLoadNextChapter = { requests += 1 }
+            container.scrollByPage(delta: 1, animated: false)
+            XCTAssertEqual(requests, 1)
+            container.appendSections([section(1)])
+            let anchor = table.contentOffset.y
+            if cancels { container.scrollViewWillBeginDragging(table) }
+            let nextTurn = expectation(description: "边界翻屏回调已执行")
+            DispatchQueue.main.async { nextTurn.fulfill() }
+            await fulfillment(of: [nextTurn], timeout: 2)
+            if cancels { XCTAssertEqual(table.contentOffset.y, anchor, accuracy: 0.1) }
+            else { XCTAssertGreaterThan(table.contentOffset.y, anchor) }
+        }
     }
 
     @MainActor
@@ -9126,6 +9356,22 @@ final class ReaderV2CoreTests: XCTestCase {
         ]
         return (book, chapters, fileStore, firstText, secondText)
     }
+}
+
+@MainActor
+private final class ReaderAreaTapTestGesture: UITapGestureRecognizer {
+    var testPoint = CGPoint.zero
+    override var state: UIGestureRecognizer.State {
+        get { .ended }
+        set { }
+    }
+    override func location(in view: UIView?) -> CGPoint { testPoint }
+}
+
+@MainActor
+private final class ReaderPageDataSourceProbe: NSObject, UIPageViewControllerDataSource {
+    func pageViewController(_ pageViewController: UIPageViewController, viewControllerBefore viewController: UIViewController) -> UIViewController? { nil }
+    func pageViewController(_ pageViewController: UIPageViewController, viewControllerAfter viewController: UIViewController) -> UIViewController? { nil }
 }
 
 private actor ModuleReviewGate {

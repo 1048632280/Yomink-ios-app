@@ -7,6 +7,9 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
     private weak var prioritizedReturnGesture: UIGestureRecognizer?
     // UIKit 可持有未加入 children 的邻页；弱引用跟踪这些页面，不延长其缓存生命周期。
     private let preparedPages = NSHashTable<ReaderPageViewController>.weakObjects()
+    private(set) var isTransitioning = false
+    private var needsAdjacentPageInvalidation = false
+    private var pageTransitionGeneration = 0
     private var pageTheme: ReaderTheme?
     private var widgetVisibility: ReaderSettings.WidgetVisibility?
     var makePageController: (@MainActor (ReaderPageModel) -> ReaderPageViewController?)?
@@ -52,6 +55,7 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
             pageViewController.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
         pageViewController.didMove(toParent: self)
+        disableSystemTapGestures()
     }
 
     func display(
@@ -62,11 +66,40 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
     ) {
         synchronizeAppearance(of: pageController)
         setCurrentPageModel(pageModel)
+        let transition = beginPageTransition()
         pageViewController.setViewControllers(
             [pageController],
             direction: direction.pageViewControllerDirection,
             animated: animated
-        )
+        ) { [weak self] _ in
+            self?.finishPageTransition(generation: transition)
+            self?.refreshPrioritizedReturnGesture()
+        }
+        refreshPrioritizedReturnGesture()
+    }
+
+    @discardableResult
+    func beginPageTransition() -> Int {
+        pageTransitionGeneration += 1
+        isTransitioning = true
+        return pageTransitionGeneration
+    }
+
+    @discardableResult
+    func finishPageTransition(generation: Int? = nil) -> Bool {
+        guard generation == nil || generation == pageTransitionGeneration else { return false }
+        isTransitioning = false
+        if needsAdjacentPageInvalidation { invalidateAdjacentPages() }
+        return true
+    }
+
+    // 预载完成后允许 UIKit 重查曾返回 nil 的邻页；转场中延后，避免打断手势。
+    func invalidateAdjacentPages() {
+        needsAdjacentPageInvalidation = true
+        guard !isTransitioning else { return }
+        needsAdjacentPageInvalidation = false
+        pageViewController.dataSource = nil
+        pageViewController.dataSource = self
         refreshPrioritizedReturnGesture()
     }
 
@@ -151,6 +184,7 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
         in pageViewController: UIPageViewController,
         transitionCompleted completed: Bool
     ) {
+        defer { finishPageTransition() }
         pageViewController.viewControllers?.compactMap { $0 as? ReaderPageViewController }
             .forEach { synchronizeAppearance(of: $0) }
         guard completed,
@@ -163,6 +197,7 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
     }
 
     func readerWillTransition(to pendingViewControllers: [UIViewController]) {
+        beginPageTransition()
         pendingViewControllers.compactMap { $0 as? ReaderPageViewController }
             .forEach { synchronizeAppearance(of: $0) }
     }
@@ -176,7 +211,14 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
         requirePageTurnGestures(toFailBefore: returnGesture)
     }
 
+    private func disableSystemTapGestures() {
+        // 点击统一交给阅读器触区路由，UIKit 仅保留拖动翻页。
+        pageViewController.gestureRecognizers.compactMap { $0 as? UITapGestureRecognizer }
+            .forEach { $0.isEnabled = false }
+    }
+
     func refreshPrioritizedReturnGesture() {
+        disableSystemTapGestures()
         if let prioritizedReturnGesture {
             requirePageTurnGestures(toFailBefore: prioritizedReturnGesture)
         }
