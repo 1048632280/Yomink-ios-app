@@ -5,15 +5,16 @@ enum StorageUsageScanner {
     static func snapshot(fileStore: AppFileStore, books: [Book], groups: [BookGroup]) async throws -> StorageUsageSnapshot {
         let worker = Task.detached(priority: .utility) {
             let manager = FileManager.default
+            let root = fileStore.applicationSupportURL.resolvingSymlinksInPath().standardizedFileURL
             var contentIDs: [String: [UUID]] = [:]
             for book in books {
                 try Task.checkCancellation()
                 if let url = try? fileStore.url(forRelativePath: book.sourcePath) {
-                    contentIDs[url.standardizedFileURL.path, default: []].append(book.id)
+                    contentIDs[canonicalPath(url), default: []].append(book.id)
                 }
             }
-            let booksPrefix = fileStore.booksURL.standardizedFileURL.path + "/"
-            let databasePath = fileStore.databaseURL.standardizedFileURL.path
+            let booksPrefix = canonicalPath(fileStore.booksURL) + "/"
+            let databasePath = canonicalPath(fileStore.databaseURL)
             let databasePaths: Set<String> = [databasePath, databasePath + "-wal", databasePath + "-shm"]
             var bookSizes: [UUID: Int64] = [:]
             var txt: Int64 = 0
@@ -21,7 +22,8 @@ enum StorageUsageScanner {
             var indexCache: Int64 = 0
             var other: Int64 = 0
             // 每个实际文件只读取一次大小，同一遍扫描完成正文、数据库、索引和其他分类。
-            try enumerateFiles(at: fileStore.applicationSupportURL, manager: manager) { url, bytes in
+            // 从已解析的根目录枚举；子项不跟随软链，无需逐文件再次解析。
+            try enumerateFiles(at: root, manager: manager) { url, bytes in
                 let path = url.standardizedFileURL.path
                 if let ids = contentIDs[path] {
                     txt += bytes
@@ -31,8 +33,14 @@ enum StorageUsageScanner {
                 else { other += bytes }
             }
             var temporary: Int64 = 0
-            let exports = try manager.contentsOfDirectory(at: manager.temporaryDirectory,
-                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            let temporaryRoot = manager.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL
+            let exports: [URL]
+            if manager.fileExists(atPath: temporaryRoot.path) {
+                exports = try manager.contentsOfDirectory(at: temporaryRoot,
+                    includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            } else {
+                exports = []
+            }
             for url in exports where url.lastPathComponent.hasPrefix("YominkExports-") {
                 try Task.checkCancellation()
                 guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
@@ -59,6 +67,10 @@ enum StorageUsageScanner {
             try Task.checkCancellation()
             return result
         }, onCancel: { worker.cancel() })
+    }
+
+    private static func canonicalPath(_ url: URL) -> String {
+        url.resolvingSymlinksInPath().standardizedFileURL.path
     }
 
     private static func enumerateFiles(at root: URL, manager: FileManager,

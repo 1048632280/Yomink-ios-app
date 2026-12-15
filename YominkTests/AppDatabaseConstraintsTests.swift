@@ -690,6 +690,36 @@ final class BookExportServiceTests: XCTestCase {
         }
     }
 
+    func testStorageScannerUsesSameCategoriesThroughSymbolicRootAlias() async throws {
+        let manager = FileManager.default
+        let container = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? manager.removeItem(at: container) }
+        let realRoot = container.appendingPathComponent("actual", isDirectory: true)
+        let realStore = try AppFileStore.preview(rootURL: realRoot)
+        let aliasRoot = container.appendingPathComponent("alias", isDirectory: true)
+        try manager.createSymbolicLink(at: aliasRoot, withDestinationURL: realRoot)
+        let aliasStore = try AppFileStore.preview(rootURL: aliasRoot)
+        let book = try makeBook(title: "软链路径", content: String(repeating: "正文", count: 4_000), fileStore: aliasStore)
+        let cache = realStore.bookDirectoryURL(for: book.id).appendingPathComponent("index.cache")
+        let other = realStore.applicationSupportURL.appendingPathComponent("metadata.bin")
+        try Data(repeating: 1, count: 5_000).write(to: cache)
+        try Data(repeating: 2, count: 6_000).write(to: other)
+        for suffix in ["", "-wal", "-shm"] {
+            try Data(repeating: 3, count: 7_000).write(to: URL(fileURLWithPath: realStore.databaseURL.path + suffix))
+        }
+        let alias = try await StorageUsageScanner.snapshot(fileStore: aliasStore, books: [book], groups: [])
+        let direct = try await StorageUsageScanner.snapshot(fileStore: realStore, books: [book], groups: [])
+        let aliasCategories = Dictionary(uniqueKeysWithValues: alias.categories.map { ($0.kind.rawValue, $0.bytes) })
+        let directCategories = Dictionary(uniqueKeysWithValues: direct.categories.map { ($0.kind.rawValue, $0.bytes) })
+        for kind in ["txt", "database", "indexCache", "other"] {
+            XCTAssertGreaterThan(try XCTUnwrap(aliasCategories[kind]), 0, "软链根目录不能导致分类归零")
+            XCTAssertEqual(aliasCategories[kind], directCategories[kind], "通过软链访问必须得到同一分类")
+        }
+        XCTAssertGreaterThan(try XCTUnwrap(alias.books.first).bytes, 0)
+        XCTAssertEqual(alias.books.first?.bytes, direct.books.first?.bytes)
+        XCTAssertEqual(alias.books.first?.bytes, aliasCategories["txt"])
+    }
+
     func testStorageScannerClassifiesEachFileAndCancelsWithoutAResult() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let store = try AppFileStore.preview(rootURL: root)
