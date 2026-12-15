@@ -15,6 +15,7 @@ struct BookRecord: Codable, FetchableRecord, PersistableRecord, Identifiable {
     let importedAt: String
     let lastReadAt: String?
     let favoriteAt: String?
+    let pinnedAt: String?
     let groupId: String?
     let contentHash: String?
     let importSourceDisplayPath: String?

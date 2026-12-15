@@ -119,6 +119,8 @@ struct PreviewLibraryRepository: LibraryRepository {
 
     func moveBooks(ids: Set<UUID>, to groupID: UUID?) async throws {}
 
+    func setBookPinned(id: UUID, isPinned: Bool) async throws {}
+
     func setBookFavorite(id: UUID, isFavorite: Bool) async throws -> Book {
         var book = try await fetchBooks(scope: .all, sortOrder: .lastReadAt)
             .first { $0.id == id } ?? Book(

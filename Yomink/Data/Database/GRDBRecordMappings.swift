@@ -47,6 +47,7 @@ extension Book {
             importedAt: importedAt,
             lastReadAt: lastReadAt,
             favoriteAt: favoriteAt,
+            pinnedAt: (row["pinnedAt"] as String?).flatMap(DatabaseDateFormatter.date(from:)),
             groupID: groupID,
             progressPercentage: min(max(progressPercentage, 0), 1),
             contentHash: row["contentHash"],

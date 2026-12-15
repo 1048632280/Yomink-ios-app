@@ -20,6 +20,7 @@ struct Book: Identifiable, Equatable, Sendable {
     var importedAt: Date
     var lastReadAt: Date?
     var favoriteAt: Date?
+    var pinnedAt: Date?
     var groupID: UUID?
     var progressPercentage: Double {
         didSet {
@@ -44,6 +45,7 @@ struct Book: Identifiable, Equatable, Sendable {
         importedAt: Date,
         lastReadAt: Date?,
         favoriteAt: Date? = nil,
+        pinnedAt: Date? = nil,
         groupID: UUID?,
         progressPercentage: Double,
         contentHash: String?,
@@ -60,6 +62,7 @@ struct Book: Identifiable, Equatable, Sendable {
         self.importedAt = importedAt
         self.lastReadAt = lastReadAt
         self.favoriteAt = favoriteAt
+        self.pinnedAt = pinnedAt
         self.groupID = groupID
         self.progressPercentage = Self.normalizedProgress(progressPercentage)
         self.contentHash = contentHash

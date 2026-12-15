@@ -365,6 +365,15 @@ struct GRDBLibraryRepository: LibraryRepository {
         }
     }
 
+    func setBookPinned(id: UUID, isPinned: Bool) async throws {
+        let pinnedAt = isPinned ? DatabaseDateFormatter.string(from: Date()) : nil
+        try await database.writer.write { db in
+            try db.execute(sql: "UPDATE books SET pinnedAt = ? WHERE id = ?",
+                           arguments: [pinnedAt, id.uuidString])
+            guard db.changesCount > 0 else { throw Self.bookNotFoundError() }
+        }
+    }
+
     func setBookFavorite(id: UUID, isFavorite: Bool) async throws -> Book {
         let favoriteAt = isFavorite ? DatabaseDateFormatter.string(from: Date()) : nil
 

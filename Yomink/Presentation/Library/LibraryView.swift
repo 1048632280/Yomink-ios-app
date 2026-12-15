@@ -14,14 +14,16 @@ struct LibraryView: View {
     @State private var activeRoute: LibraryRoute?
     @State private var localTextImportRoute: LocalTextImportRoute?
     @State private var isLocalTextImportActive = false
-    @State private var exportPayload: ExportPayload?
+    @State private var activeSheet: LibrarySheet?
+    @State private var pendingExport: ExportPayload?
+    @State private var exportGeneration = UUID()
+    @State private var drawerGeneration = 0
     @State private var pendingBookDeletion: PendingBookDeletion?
     @State private var isReaderStatusBarHidden = false
     @State private var isTouchAreasStatusBarHidden = false
     @State private var pendingReaderBook: Book?
     @State private var pendingReaderOpenID = UUID()
     @State private var readerNavigationGuardUntil: Date?
-    @State private var favoriteDetailBook: Book?
     @State private var navigationBarHeight: CGFloat = 44
     @State private var measuredDrawerWidth: CGFloat = 0
 
@@ -36,7 +38,7 @@ struct LibraryView: View {
             onRootCovered: resetDrawerAfterPresentation,
             onNavigationBarHeightChange: { navigationBarHeight = $0 }
         ) { frameOffset in
-            // 先读取系统安全区，再让背景与书架延伸到屏幕边缘，避免菜单拿到零安全区。
+            // 书架正文使用系统安全区，只有抽屉背景延伸到屏幕边缘。
             GeometryReader { proxy in
                 let drawerWidth = drawerWidth(for: proxy.size)
                 let safeAreaInsets = proxy.safeAreaInsets
@@ -48,14 +50,10 @@ struct LibraryView: View {
                     )
 
                     mainSurface(width: drawerWidth)
-                        .padding(.top, safeAreaInsets.top)
-                        .padding(.bottom, safeAreaInsets.bottom)
                         .offset(x: frameOffset)
                         .animation(nil, value: frameOffset)
                 }
                 .background(LibraryPageStyle.background)
-                .clipped()
-                .ignoresSafeArea(.all)
                 .onAppear { measuredDrawerWidth = drawerWidth }
                 .onChange(of: drawerWidth) { measuredDrawerWidth = $0 }
             }
@@ -70,12 +68,12 @@ struct LibraryView: View {
 
                 ToolbarItem(placement: .navigationBarLeading) {
                     libraryLeadingToolbarContent
-                        .disabled(!isLibraryInteractive || viewModel.isImporting)
+                        .disabled(!isLibraryInteractive || viewModel.isBusy || isDrawerOpen)
                 }
 
                 ToolbarItem(placement: .navigationBarTrailing) {
                     libraryTrailingToolbarContent
-                        .disabled(!isLibraryInteractive || viewModel.isImporting)
+                        .disabled(!isLibraryInteractive || viewModel.isBusy || isDrawerOpen)
                 }
             }
         } destinations: {
@@ -90,9 +88,10 @@ struct LibraryView: View {
             }
             // 如正停留在其他页面，先由现有路由退出，再从书架推入同一套导入表单。
             let needsReturn = activeRoute != nil || activeReaderBook != nil || isDrawerOpen
-                || exportPayload != nil || favoriteDetailBook != nil || isImportPickerPresented || isBatchImportPickerPresented
-            exportPayload = nil
-            favoriteDetailBook = nil
+                || activeSheet != nil || isImportPickerPresented || isBatchImportPickerPresented
+            exportGeneration = UUID()
+            activeSheet = nil
+            pendingExport = nil
             isImportPickerPresented = false
             isBatchImportPickerPresented = false
             activeRoute = nil
@@ -125,6 +124,7 @@ struct LibraryView: View {
         }
         .onChange(of: viewModel.settings.appearance) { environment.setAppearance($0) }
         .onReceive(NotificationCenter.default.publisher(for: .localTextBookImported)) { _ in
+            viewModel.exitSelection()
             if selectedScope == .ungrouped {
                 reloadBooksIfReady()
             } else {
@@ -208,7 +208,7 @@ struct LibraryView: View {
                 .ignoresSafeArea()
 
             contentView
-                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
             if viewModel.isImporting {
                 importingOverlay
@@ -255,19 +255,15 @@ struct LibraryView: View {
             }
             .frame(width: 0, height: 0)
         }
-        .sheet(item: $exportPayload) { payload in
-            ActivityPresenter(
-                activityItems: payload.urls.map { $0 as Any },
-                onComplete: {
-                    BookExportService.cleanupExportDirectory(payload.directoryURL)
-                }
-            )
-        }
-        .sheet(item: $favoriteDetailBook) { book in
-            FavoriteBookDetailSheet(
-                book: book,
-                groups: viewModel.groups
-            )
+        .sheet(item: $activeSheet, onDismiss: cleanupExport) { sheet in
+            switch sheet {
+            case let .export(payload):
+                ActivityPresenter(activityItems: payload.urls.map { $0 as Any }, onComplete: {
+                    cleanupExport(payload)
+                })
+            case let .favoriteDetail(book):
+                FavoriteBookDetailSheet(book: book, groups: viewModel.groups)
+            }
         }
         .onChange(of: isImportPickerPresented) { isPresented in
             guard case let .ready(services) = environment.bootstrapState else {
@@ -338,16 +334,10 @@ struct LibraryView: View {
     @ViewBuilder
     private var libraryLeadingToolbarContent: some View {
         if viewModel.isSelecting {
-            Button {
-                viewModel.exitSelection()
-            } label: {
-                Label {
-                    Text("library.selection.exit")
-                } icon: {
-                    Image(systemName: "xmark")
-                }
-            }
-            .accessibilityLabel(Text("library.selection.exit"))
+            Text(viewModel.selectionCountText)
+                .font(.subheadline.weight(.semibold))
+                .monospacedDigit()
+                .foregroundColor(.secondary)
         } else {
             Button {
                 openDrawer(.left)
@@ -361,9 +351,8 @@ struct LibraryView: View {
     @ViewBuilder
     private var libraryTrailingToolbarContent: some View {
         if viewModel.isSelecting {
-            Text(viewModel.selectionCountText)
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(.secondary)
+            Button { viewModel.exitSelection() } label: { Image(systemName: "xmark") }
+                .accessibilityLabel(Text("library.selection.exit"))
         } else {
             HStack(spacing: 16) {
                 Button {
@@ -501,6 +490,7 @@ struct LibraryView: View {
                     onGroupsChanged: { deletedGroupID in
                         if let deletedGroupID,
                            selectedScope == .group(deletedGroupID) {
+                            viewModel.exitSelection()
                             selectedScope = .ungrouped
                         }
                         reloadBooksIfReady()
@@ -748,69 +738,33 @@ struct LibraryView: View {
     }
 
     private var bookListView: some View {
-        List(viewModel.books) { book in
-            if isFavoritesScope {
-                BookShelfItemButton(
-                    isSelected: false,
-                    content: {
-                        BookRowView(
-                            book: book,
-                            isSelecting: false,
-                            isSelected: false
-                        )
-                    },
-                    action: {
-                        handleBookTap(book)
-                    }
-                )
-                .contextMenu {
-                    favoriteBookContextMenu(for: book)
-                }
-                .buttonStyle(.plain)
-                .listRowBackground(LibraryPageStyle.background)
-                .listRowInsets(
-                    EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
-                )
-            } else {
-                BookShelfItemButton(
+        BookShelfList(
+            books: viewModel.books,
+            isSelecting: viewModel.isSelecting && !isFavoritesScope,
+            selectedIDs: viewModel.selectedBookIDs,
+            isBusy: viewModel.isBusy,
+            allowsSelection: !isFavoritesScope,
+            rowContent: { book in
+                let row = BookRowView(
+                    book: book,
+                    isSelecting: viewModel.isSelecting && !isFavoritesScope,
                     isSelected: viewModel.selectedBookIDs.contains(book.id),
-                    content: {
-                        BookRowView(
-                            book: book,
-                            isSelecting: viewModel.isSelecting,
-                            isSelected: viewModel.selectedBookIDs.contains(book.id),
-                            hasSelection: !viewModel.selectedBookIDs.isEmpty
-                        )
-                    },
-                    action: {
-                        handleBookTap(book)
-                    },
-                    longPressAction: {
-                        viewModel.beginSelection(with: book.id)
-                    }
+                    hasSelection: !viewModel.selectedBookIDs.isEmpty
                 )
-                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                    Button(role: .destructive) {
-                        requestDeleteBooks([book.id])
-                    } label: {
-                        Label {
-                            Text("library.delete")
-                        } icon: {
-                            Image(systemName: "trash")
-                        }
-                    }
+                .fixedSize(horizontal: false, vertical: true)
+                if isFavoritesScope {
+                    return AnyView(row.contextMenu { favoriteBookContextMenu(for: book) })
                 }
-                .buttonStyle(.plain)
-                .listRowBackground(LibraryPageStyle.background)
-                .listRowInsets(
-                    EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
-                )
+                return AnyView(row)
+            },
+            onOpen: handleBookTap,
+            onToggleSelection: { viewModel.toggleSelection(for: $0) },
+            onBeginSelection: { viewModel.beginSelection(with: $0) },
+            onDelete: { requestDeleteBooks([$0]) },
+            onPin: { book in
+                if let repository = currentRepository { viewModel.toggleBookPin(book, repository: repository) }
             }
-        }
-        .listStyle(.plain)
-        .background(LibraryPageStyle.background)
-        .padding(.horizontal, -24)
-        .padding(.vertical, -24)
+        )
     }
 
     private var bookGridView: some View {
@@ -852,7 +806,7 @@ struct LibraryView: View {
                             action: {
                                 handleBookTap(book)
                             },
-                            longPressAction: {
+                            longPressAction: viewModel.isSelecting || viewModel.isBusy ? nil : {
                                 viewModel.beginSelection(with: book.id)
                             }
                         )
@@ -860,12 +814,14 @@ struct LibraryView: View {
                     }
                 }
             }
-            .padding(.bottom, viewModel.isSelecting && !isFavoritesScope ? 80 : 0)
             .padding(.horizontal, 20)
             .padding(.vertical, 24)
         }
-        .padding(-24)
         .background(LibraryPageStyle.background)
+    }
+
+    private var hasMoveTarget: Bool {
+        viewModel.canMoveSelection(to: nil) || viewModel.groups.contains { viewModel.canMoveSelection(to: $0.id) }
     }
 
     private var selectionActionBar: some View {
@@ -882,13 +838,11 @@ struct LibraryView: View {
             .disabled(viewModel.selectedBookIDs.isEmpty || viewModel.isExporting)
 
             Menu {
-                Button {
-                    moveSelectedBooks(to: nil)
-                } label: {
-                    Text("sidebar.ungrouped")
+                if selectedScope != .ungrouped && viewModel.canMoveSelection(to: nil) {
+                    Button { moveSelectedBooks(to: nil) } label: { Text("sidebar.ungrouped") }
                 }
 
-                ForEach(viewModel.groups) { group in
+                ForEach(viewModel.groups.filter { selectedScope != .group($0.id) && viewModel.canMoveSelection(to: $0.id) }) { group in
                     Button {
                         moveSelectedBooks(to: group.id)
                     } label: {
@@ -902,7 +856,7 @@ struct LibraryView: View {
             .foregroundColor(
                 viewModel.selectedBookIDs.isEmpty ? Color(.tertiaryLabel) : .accentColor
             )
-            .disabled(viewModel.selectedBookIDs.isEmpty)
+            .disabled(viewModel.selectedBookIDs.isEmpty || !hasMoveTarget)
 
             Button {
                 viewModel.invertSelection()
@@ -926,6 +880,7 @@ struct LibraryView: View {
             )
             .disabled(viewModel.selectedBookIDs.isEmpty || viewModel.isExporting)
         }
+        .disabled(viewModel.isBusy)
         .font(.body)
         .buttonStyle(.plain)
         .tint(.accentColor)
@@ -939,16 +894,21 @@ struct LibraryView: View {
         .ignoresSafeArea(.container, edges: .bottom)
     }
 
+    private var isEmptyGroup: Bool {
+        if case .group = selectedScope { return true }
+        return false
+    }
+
     private var emptyShelfView: some View {
         VStack(spacing: 12) {
             Image(systemName: "book")
                 .font(.system(size: 48, weight: .regular))
                 .foregroundColor(.secondary)
 
-            Text("library.empty.title")
+            Text(LocalizedStringKey(isEmptyGroup ? "library.group.empty.title" : "library.empty.title"))
                 .font(.headline)
 
-            Text("library.empty.message")
+            Text(LocalizedStringKey(isEmptyGroup ? "library.group.empty.message" : "library.empty.message"))
                 .font(.subheadline)
                 .multilineTextAlignment(.center)
                 .foregroundColor(.secondary)
@@ -976,6 +936,7 @@ struct LibraryView: View {
             }
             .buttonStyle(.bordered)
         }
+        .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -1088,10 +1049,12 @@ struct LibraryView: View {
               !viewModel.hasFavoriteBooks else {
             return
         }
+        viewModel.exitSelection()
         selectedScope = .ungrouped
     }
 
     private func handleBookTap(_ book: Book) {
+        guard !viewModel.isBusy else { return }
         if viewModel.isSelecting && !isFavoritesScope {
             viewModel.toggleSelection(for: book.id)
         } else {
@@ -1113,7 +1076,7 @@ struct LibraryView: View {
     @ViewBuilder
     private func favoriteBookContextMenu(for book: Book) -> some View {
         Button {
-            favoriteDetailBook = book
+            activeSheet = .favoriteDetail(book)
         } label: {
             Label {
                 Text("library.bookDetail.view")
@@ -1148,7 +1111,7 @@ struct LibraryView: View {
     private func requestDeleteBooks(_ ids: Set<UUID>) {
         let visibleIDs = Set(viewModel.books.map(\.id))
         let deletableIDs = ids.intersection(visibleIDs)
-        guard !deletableIDs.isEmpty else {
+        guard !viewModel.isBusy, !deletableIDs.isEmpty else {
             return
         }
         pendingBookDeletion = PendingBookDeletion(ids: deletableIDs)
@@ -1168,16 +1131,29 @@ struct LibraryView: View {
         )
     }
 
+    private func cleanupExport() {
+        if let payload = pendingExport { cleanupExport(payload) }
+    }
+
+    private func cleanupExport(_ payload: ExportPayload) {
+        payload.cleanup()
+        if pendingExport?.id == payload.id { pendingExport = nil }
+    }
+
     private func exportSelectedBooks() {
-        guard let fileStore = currentFileStore, !viewModel.isExporting else { return }
+        guard let fileStore = currentFileStore, !viewModel.isBusy else { return }
+        let generation = UUID()
+        exportGeneration = generation
         Task {
             do {
                 let export = try await viewModel.exportURLs(fileStore: fileStore)
-                guard !export.urls.isEmpty else {
+                guard exportGeneration == generation, environment.localTextImport == nil, !export.urls.isEmpty else {
                     BookExportService.cleanupExportDirectory(export.directoryURL)
                     return
                 }
-                exportPayload = ExportPayload(urls: export.urls, directoryURL: export.directoryURL)
+                let payload = ExportPayload(urls: export.urls, directoryURL: export.directoryURL)
+                pendingExport = payload
+                activeSheet = .export(payload)
                 viewModel.exitSelection()
             } catch is CancellationError {
             } catch {
@@ -1187,6 +1163,7 @@ struct LibraryView: View {
     }
 
     private func openDrawer(_ drawer: LibraryDrawerSide) {
+        drawerGeneration += 1
         activeDrawer = drawer
         withAnimation(Self.drawerAnimation) {
             isDrawerOpen = true
@@ -1194,6 +1171,8 @@ struct LibraryView: View {
     }
 
     private func closeDrawer() {
+        drawerGeneration += 1
+        let generation = drawerGeneration
         guard isDrawerOpen else {
             activeDrawer = nil
             return
@@ -1203,7 +1182,7 @@ struct LibraryView: View {
             isDrawerOpen = false
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.drawerAnimationDuration) {
-            guard !isDrawerOpen else {
+            guard drawerGeneration == generation, !isDrawerOpen else {
                 return
             }
             activeDrawer = nil
@@ -1212,10 +1191,11 @@ struct LibraryView: View {
 
     private var isDrawerInputEnabled: Bool {
         activeRoute == nil && activeReaderBook == nil && environment.localTextImport == nil
-            && !isImportPickerPresented && !isBatchImportPickerPresented
+            && !isImportPickerPresented && !isBatchImportPickerPresented && activeSheet == nil
     }
 
     private func resetDrawerAfterPresentation() {
+        drawerGeneration += 1
         // 新页面完成推入或选择器完成呈现后，才在被遮住的底层复位，返回时直接显示书架。
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true

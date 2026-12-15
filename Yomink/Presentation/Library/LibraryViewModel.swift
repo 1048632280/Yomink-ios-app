@@ -14,6 +14,9 @@ final class LibraryViewModel: ObservableObject {
     @Published var isSelectionMode = false
     @Published var isImporting = false
     @Published private(set) var isExporting = false
+    @Published private(set) var isMutating = false
+
+    var isBusy: Bool { isMutating || isExporting || isImporting }
     @Published var importErrorTitle: LocalizedStringKey = "library.error.title"
     @Published var importErrorMessage: String?
     @Published var importPreview: ImportBookPreview?
@@ -250,11 +253,13 @@ final class LibraryViewModel: ObservableObject {
     }
 
     func beginSelection(with bookID: UUID) {
+        guard !isBusy, !isSelectionMode else { return }
         isSelectionMode = true
         selectedBookIDs = [bookID]
     }
 
     func toggleSelection(for bookID: UUID) {
+        guard !isBusy else { return }
         if selectedBookIDs.contains(bookID) {
             selectedBookIDs.remove(bookID)
         } else {
@@ -263,6 +268,7 @@ final class LibraryViewModel: ObservableObject {
     }
 
     func invertSelection() {
+        guard !isBusy else { return }
         isSelectionMode = true
         let visibleIDs = Set(books.map(\.id))
         selectedBookIDs = visibleIDs.subtracting(selectedBookIDs)
@@ -322,16 +328,22 @@ final class LibraryViewModel: ObservableObject {
         }
     }
 
+    func canMoveSelection(to groupID: UUID?) -> Bool {
+        books.contains { selectedBookIDs.contains($0.id) && $0.groupID != groupID }
+    }
+
     func moveSelectedBooks(
         to groupID: UUID?,
         repository: any LibraryRepository
     ) {
-        let ids = selectedBookIDs
-        guard !ids.isEmpty else {
+        let ids = Set(books.filter { selectedBookIDs.contains($0.id) && $0.groupID != groupID }.map(\.id))
+        guard !isBusy, !ids.isEmpty else {
             return
         }
 
+        isMutating = true
         Task {
+            defer { isMutating = false }
             do {
                 try await repository.moveBooks(ids: ids, to: groupID)
                 await reloadCurrentBooks(repository: repository)
@@ -342,12 +354,29 @@ final class LibraryViewModel: ObservableObject {
         }
     }
 
+    func toggleBookPin(_ book: Book, repository: any LibraryRepository) {
+        guard !isBusy else { return }
+        isMutating = true
+        Task {
+            defer { isMutating = false }
+            do {
+                try await repository.setBookPinned(id: book.id, isPinned: book.pinnedAt == nil)
+                await reloadCurrentBooks(repository: repository)
+            } catch {
+                showError(error, title: "library.pin.error.title")
+            }
+        }
+    }
+
     func setBookFavorite(
         id: UUID,
         isFavorite: Bool,
         repository: any LibraryRepository
     ) {
+        guard !isBusy else { return }
+        isMutating = true
         Task {
+            defer { isMutating = false }
             do {
                 _ = try await repository.setBookFavorite(id: id, isFavorite: isFavorite)
                 await reloadCurrentBooks(repository: repository)
@@ -363,11 +392,13 @@ final class LibraryViewModel: ObservableObject {
         fileStore: AppFileStore
     ) {
         let ids = ids.intersection(books.map(\.id))
-        guard !ids.isEmpty else {
+        guard !isBusy, !ids.isEmpty else {
             return
         }
 
+        isMutating = true
         Task {
+            defer { isMutating = false }
             do {
                 try await BookDeletionService.deleteBooks(
                     ids: Set(ids), fileStore: fileStore, repository: repository
@@ -381,7 +412,7 @@ final class LibraryViewModel: ObservableObject {
     }
 
     func exportURLs(fileStore: AppFileStore) async throws -> BookExportService.ExportedFiles {
-        guard !isExporting else { throw CancellationError() }
+        guard !isBusy else { throw CancellationError() }
         isExporting = true
         defer { isExporting = false }
         let selectedBooks = books.filter { selectedBookIDs.contains($0.id) }

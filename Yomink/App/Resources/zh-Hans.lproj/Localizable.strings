@@ -393,3 +393,9 @@
 "groups.error.emptyName" = "请输入分组名称。";
 "groups.error.duplicateName" = "已存在同名分组。";
 "groups.error.reservedName" = "“未分组”是系统保留名称，请使用其他名称。";
+
+"library.pin" = "置顶";
+"library.unpin" = "取消置顶";
+"library.pin.error.title" = "置顶操作失败";
+"library.group.empty.title" = "当前分组暂无书籍";
+"library.group.empty.message" = "可以将书架中的书籍移动到此分组，或直接导入。";

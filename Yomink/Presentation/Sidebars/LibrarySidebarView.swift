@@ -38,19 +38,20 @@ struct LibrarySidebarView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        let counts = bookCounts
+        return VStack(spacing: 0) {
             displayControls
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     groupHeader
 
-                    if favoriteBookCount > 0 {
+                    if counts.favorites > 0 {
                         Button {
                             onSelectScope(.favorites)
                         } label: {
                             SidebarItemRow(
-                                verbatimTitle: favoriteTitle,
+                                verbatimTitle: title(NSLocalizedString("sidebar.favorites", comment: ""), count: counts.favorites),
                                 isSelected: selectedScope == .favorites
                             )
                         }
@@ -61,7 +62,7 @@ struct LibrarySidebarView: View {
                         onSelectScope(.ungrouped)
                     } label: {
                         SidebarItemRow(
-                            localizedTitle: "sidebar.ungrouped",
+                            verbatimTitle: title(NSLocalizedString("sidebar.ungrouped", comment: ""), count: counts.ungrouped),
                             isSelected: selectedScope == .ungrouped
                         )
                     }
@@ -72,7 +73,7 @@ struct LibrarySidebarView: View {
                             onSelectScope(.group(group.id))
                         } label: {
                             SidebarItemRow(
-                                verbatimTitle: groupTitle(group),
+                                verbatimTitle: title(group.name, count: counts.groups[group.id, default: 0]),
                                 isSelected: selectedScope == .group(group.id)
                             )
                         }
@@ -154,24 +155,20 @@ struct LibrarySidebarView: View {
         return librarySettings.sortOrder.sidebarTitle
     }
 
-    private func groupTitle(_ group: BookGroup) -> String {
-        String(
-            format: NSLocalizedString("sidebar.groupWithCount", comment: ""),
-            group.name,
-            books.filter { $0.groupID == group.id }.count
-        )
+    private var bookCounts: (groups: [UUID: Int], ungrouped: Int, favorites: Int) {
+        var groups: [UUID: Int] = [:]
+        var ungrouped = 0
+        var favorites = 0
+        for book in books {
+            if let id = book.groupID { groups[id, default: 0] += 1 }
+            else { ungrouped += 1 }
+            if book.isFavorite { favorites += 1 }
+        }
+        return (groups, ungrouped, favorites)
     }
 
-    private var favoriteBookCount: Int {
-        books.filter(\.isFavorite).count
-    }
-
-    private var favoriteTitle: String {
-        String(
-            format: NSLocalizedString("sidebar.groupWithCount", comment: ""),
-            NSLocalizedString("sidebar.favorites", comment: ""),
-            favoriteBookCount
-        )
+    private func title(_ name: String, count: Int) -> String {
+        String(format: NSLocalizedString("sidebar.groupWithCount", comment: ""), name, count)
     }
 
     private func toggleViewMode() {

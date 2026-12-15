@@ -4,6 +4,38 @@ import XCTest
 @testable import Yomink
 
 final class AppDatabaseConstraintsTests: XCTestCase {
+    func testBookPinsPersistLeadBothSortOrdersAndRespectScope() async throws {
+        let database = try AppDatabase.inMemory()
+        let repository = GRDBLibraryRepository(database: database)
+        let first = try await insertBook(title: "较早的书", contentHash: UUID().uuidString, repository: repository)
+        let second = try await insertBook(title: "较新的书", contentHash: UUID().uuidString, repository: repository)
+        let group = try await repository.createGroup(name: "独立分组")
+        let outside = try await insertBook(title: "另一组的书", contentHash: UUID().uuidString, repository: repository)
+        try await repository.moveBooks(ids: [outside.id], to: group.id)
+        try await database.writer.write { db in
+            try db.execute(sql: "UPDATE books SET importedAt = ?, lastReadAt = ? WHERE id = ?",
+                arguments: ["2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z", first.id.uuidString])
+            try db.execute(sql: "UPDATE books SET importedAt = ?, lastReadAt = ? WHERE id = ?",
+                arguments: ["2026-02-01T00:00:00.000Z", "2026-02-01T00:00:00.000Z", second.id.uuidString])
+        }
+        try await repository.setBookPinned(id: first.id, isPinned: true)
+        try await repository.setBookPinned(id: outside.id, isPinned: true)
+        let fresh = GRDBLibraryRepository(database: database)
+        for order in [LibrarySettings.SortOrder.importedAt, .lastReadAt] {
+            let pinned = try await fresh.fetchBooks(scope: .ungrouped, sortOrder: order)
+            XCTAssertEqual(pinned.map(\.id), [first.id, second.id])
+            XCTAssertNotNil(pinned.first?.pinnedAt)
+            XCTAssertNil(pinned.first?.favoriteAt)
+            XCTAssertEqual(pinned.first?.lastReadAt, Date(timeIntervalSince1970: 1767225600))
+        }
+        try await repository.setBookPinned(id: first.id, isPinned: false)
+        let unpinned = try await fresh.fetchBooks(scope: .ungrouped, sortOrder: .lastReadAt)
+        XCTAssertEqual(unpinned.map(\.id), [second.id, first.id])
+        XCTAssertTrue(unpinned.allSatisfy { $0.pinnedAt == nil })
+        let grouped = try await fresh.fetchBooks(scope: .group(group.id), sortOrder: .importedAt)
+        XCTAssertEqual(grouped.map(\.id), [outside.id])
+    }
+
     func testGroupNamesRejectDuplicatesReservedAndEmptyWithoutChangingRelations() async throws {
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let first = try await repository.createGroup(name: "  Fantasy  ")

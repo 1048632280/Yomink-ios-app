@@ -10,10 +10,39 @@ enum LibraryRoute: Hashable {
     case importBook
 }
 
-struct ExportPayload: Identifiable, Equatable {
+enum LibrarySheet: Identifiable {
+    case export(ExportPayload)
+    case favoriteDetail(Book)
+
+    var id: String {
+        switch self {
+        case let .export(payload): return "export-" + payload.id.uuidString
+        case let .favoriteDetail(book): return "favorite-" + book.id.uuidString
+        }
+    }
+}
+
+/// 导出文件跟随分享会话存活，尚未呈现就被取消时也会释放临时目录。
+final class ExportPayload: Identifiable {
     let id = UUID()
     let urls: [URL]
     let directoryURL: URL
+    private var needsCleanup = true
+
+    init(urls: [URL], directoryURL: URL) {
+        self.urls = urls
+        self.directoryURL = directoryURL
+    }
+
+    func cleanup() {
+        guard needsCleanup else { return }
+        needsCleanup = false
+        BookExportService.cleanupExportDirectory(directoryURL)
+    }
+
+    deinit {
+        if needsCleanup { BookExportService.cleanupExportDirectory(directoryURL) }
+    }
 }
 
 struct PendingBookDeletion: Identifiable {

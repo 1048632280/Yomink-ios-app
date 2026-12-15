@@ -555,6 +555,11 @@ final class AppDatabase: @unchecked Sendable {
             """)
         }
 
+        migrator.registerMigration("v9_add_book_pins") { db in
+            try db.execute(sql: "ALTER TABLE books ADD COLUMN pinnedAt TEXT")
+            try db.execute(sql: "CREATE INDEX books_pinnedAt_index ON books(pinnedAt)")
+        }
+
         return migrator
     }
 

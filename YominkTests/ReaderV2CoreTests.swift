@@ -8,6 +8,93 @@ import UniformTypeIdentifiers
 
 final class ReaderV2CoreTests: XCTestCase {
     @MainActor
+    func testSelectionLongPressPreservesExistingChoicesAndMutationLocksSelection() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let group = try await repository.createGroup(name: "目标分组")
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: repository, moveGate: gate)
+        let model = LibraryViewModel()
+        await model.loadBooks(repository: delayed, scope: .ungrouped)
+        model.beginSelection(with: book.id)
+        model.beginSelection(with: UUID())
+        XCTAssertEqual(model.selectedBookIDs, [book.id])
+        model.moveSelectedBooks(to: group.id, repository: delayed)
+        XCTAssertTrue(model.isMutating)
+        try await waitForReviewGate(gate)
+        model.invertSelection()
+        model.toggleSelection(for: book.id)
+        model.setBookFavorite(id: book.id, isFavorite: true, repository: delayed)
+        XCTAssertEqual(model.selectedBookIDs, [book.id])
+        await gate.release()
+        for _ in 0..<200 {
+            if !model.isMutating { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertFalse(model.isMutating)
+        let saved = try await repository.fetchBooks(scope: .group(group.id), sortOrder: .lastReadAt)
+        XCTAssertEqual(saved.map(\.id), [book.id])
+        XCTAssertFalse(try XCTUnwrap(saved.first).isFavorite)
+    }
+
+    func testExportPayloadCleansUnpresentedSessionAndRepeatedCompletion() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var payload: ExportPayload? = ExportPayload(urls: [], directoryURL: root)
+        weak var session = payload
+        payload = nil
+        XCTAssertNil(session)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let completed = ExportPayload(urls: [], directoryURL: root)
+        completed.cleanup()
+        // 重复回调不能误清理后续同路径目录。
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        completed.cleanup()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.path))
+    }
+
+    @MainActor
+    func testShelfListUsesNativeSelectionAndDisablesSwipeWhileEditing() throws {
+        let book = makeBookFixture().book
+        let controller = BookShelfListController()
+        func content(selecting: Bool, selected: Set<UUID>) -> BookShelfList {
+            BookShelfList(books: [book], isSelecting: selecting, selectedIDs: selected,
+                isBusy: false, allowsSelection: true,
+                rowContent: { AnyView(BookRowView(book: $0, isSelecting: selecting,
+                    isSelected: selected.contains($0.id)).fixedSize(horizontal: false, vertical: true)) },
+                onOpen: { _ in }, onToggleSelection: { _ in }, onBeginSelection: { _ in },
+                onDelete: { _ in }, onPin: { _ in })
+        }
+        controller.render(content(selecting: false, selected: []))
+        let window = makeTestWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        controller.view.layoutIfNeeded()
+        let table = try XCTUnwrap(controller.tableView)
+        let path = IndexPath(row: 0, section: 0)
+        XCTAssertEqual(table.contentInsetAdjustmentBehavior, .never)
+        XCTAssertTrue(table.allowsMultipleSelectionDuringEditing)
+        let actions = try XCTUnwrap(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: path))
+        XCTAssertFalse(actions.performsFirstActionWithFullSwipe)
+        XCTAssertTrue(actions.actions.allSatisfy { $0.style == .normal })
+        XCTAssertEqual(actions.actions.map(\.title), [NSLocalizedString("library.delete", comment: ""), NSLocalizedString("library.pin", comment: "")])
+        controller.render(content(selecting: true, selected: [book.id]))
+        XCTAssertTrue(table.isEditing)
+        XCTAssertEqual(table.indexPathsForSelectedRows, [path])
+        XCTAssertNil(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: path))
+        controller.render(content(selecting: false, selected: []))
+        XCTAssertTrue(controller.tableView === table)
+        XCTAssertFalse(table.isEditing)
+        XCTAssertNil(table.indexPathsForSelectedRows)
+    }
+
+    @MainActor
     func testProgressWriterFinishesOpenRegistrationAfterOwnerAndWaiterExit() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
@@ -1748,6 +1835,16 @@ final class ReaderV2CoreTests: XCTestCase {
         let scrollViews = views(root.view).compactMap { $0 as? UIScrollView }
         XCTAssertFalse(scrollViews.isEmpty)
         XCTAssertTrue(scrollViews.allSatisfy { $0.refreshControl == nil }, "本地书架不能挂接下拉刷新控件")
+        let shelf = try XCTUnwrap(scrollViews.compactMap { $0 as? UITableView }.first)
+        try await waitForImportUI { shelf.numberOfSections > 0 && shelf.numberOfRows(inSection: 0) > 0 }
+        root.view.layoutIfNeeded()
+        shelf.layoutIfNeeded()
+        let firstRow = shelf.convert(shelf.rectForRow(at: IndexPath(row: 0, section: 0)), to: window)
+        let shelfNavigation = try XCTUnwrap(self.importNavigation(in: root))
+        let barBottom = shelfNavigation.navigationBar.convert(shelfNavigation.navigationBar.bounds, to: window).maxY
+        XCTAssertGreaterThanOrEqual(firstRow.minY, barBottom - 1)
+        XCTAssertLessThanOrEqual(firstRow.minY - barBottom, 24, "冷启动首行必须贴近导航栏下方，不能落在书架中部")
+        XCTAssertLessThan(firstRow.height, window.bounds.height / 2)
         environment.receivedDocument()
         environment.localTextImport = LocalTextImportRoute(preview: try await service.previewImport(from: source), onImported: {}, onOpenExistingBook: { _ in }, onRemoved: {})
         try await waitForImportUI {
@@ -7591,6 +7688,10 @@ private struct ModuleReviewRepository: LibraryRepository {
     func moveBooks(ids: Set<UUID>, to groupID: UUID?) async throws {
         if let moveGate { await moveGate.wait() }
         try await base.moveBooks(ids: ids, to: groupID)
+    }
+
+    func setBookPinned(id: UUID, isPinned: Bool) async throws {
+        try await base.setBookPinned(id: id, isPinned: isPinned)
     }
 
     func setBookFavorite(id: UUID, isFavorite: Bool) async throws -> Book {
