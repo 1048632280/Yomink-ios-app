@@ -70,16 +70,18 @@ struct GRDBLibraryRepository: LibraryRepository {
     ) async throws -> [Book] {
         guard !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
         let search = BookTitleSearch(keyword: keyword)
-        return try await database.writer.read { db in
-            // 数据库保留原有排序，读队列只匹配书名元数据，拼音结果与中文结果不会重复。
+        let books = try await database.writer.read { db in
             let rows = try Row.fetchAll(db, sql: BookQuery.booksSQL(sortOrder: sortOrder))
-            return try rows.compactMap { row -> Book? in
+            return rows.compactMap(Book.init(row:))
+        }
+        // 释放数据库连接后在后台匹配，首次 ICU 拼音转换不占用读事务或主线程。
+        let worker = Task.detached(priority: .userInitiated) {
+            try books.filter { book in
                 try Task.checkCancellation()
-                let title: String = row["title"]
-                guard search.matches(title) else { return nil }
-                return Book(row: row)
+                return search.matches(book.title)
             }
         }
+        return try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
     }
 
     func fetchSearchHistory() async throws -> [SearchHistoryItem] {
@@ -89,7 +91,7 @@ struct GRDBLibraryRepository: LibraryRepository {
                 sql: """
                 SELECT id, keyword, createdAt
                 FROM search_history
-                ORDER BY createdAt DESC
+                ORDER BY createdAt DESC, rowid DESC
                 LIMIT 20
                 """
             )
@@ -110,7 +112,8 @@ struct GRDBLibraryRepository: LibraryRepository {
                 INSERT INTO search_history (id, keyword, createdAt)
                 VALUES (?, ?, ?)
                 ON CONFLICT(keyword) DO UPDATE SET
-                    createdAt = excluded.createdAt
+                    createdAt = excluded.createdAt,
+                    rowid = (SELECT COALESCE(MAX(rowid), 0) + 1 FROM search_history)
                 """,
                 arguments: [
                     UUID().uuidString,
@@ -118,6 +121,12 @@ struct GRDBLibraryRepository: LibraryRepository {
                     now
                 ]
             )
+            try db.execute(sql: """
+                DELETE FROM search_history
+                WHERE id NOT IN (
+                    SELECT id FROM search_history ORDER BY createdAt DESC, rowid DESC LIMIT 20
+                )
+                """)
         }
     }
 

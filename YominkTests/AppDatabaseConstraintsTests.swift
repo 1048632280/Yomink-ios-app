@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import XCTest
 @testable import Yomink
 
@@ -847,6 +848,42 @@ final class BookSearchEscapingTests: XCTestCase {
 
         XCTAssertEqual(percentResults.map(\.title), ["100% Real"])
         XCTAssertEqual(underscoreResults.map(\.title), ["Under_score"])
+    }
+
+    func testPinyinKeyboardVSupportsUmlautWithoutChangingOrdinaryU() async throws {
+        for (title, queries) in [
+            ("绿野仙踪", ["lv", "lvye", "luye", "lǜyě", "lyxz"]),
+            ("女帝", ["nvdi", "nudi", "nǚ", "nd"]),
+            ("旅行日记", ["lvxing", "luxing", "lxrj"])
+        ] {
+            for query in queries { XCTAssertTrue(BookTitleSearch(keyword: query).matches(title), "\(title): \(query)") }
+        }
+        XCTAssertFalse(BookTitleSearch(keyword: "lv").matches("陆地"))
+        XCTAssertTrue(BookTitleSearch(keyword: "lu").matches("陆地"))
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await insertBook(title: "女帝与绿野仙踪", contentHash: UUID().uuidString, repository: repository)
+        for query in ["nvdi", "lvye", "nudi", "luye"] {
+            let found = try await repository.searchBooks(keyword: query, sortOrder: .lastReadAt)
+            XCTAssertEqual(found.map(\.id), [book.id])
+        }
+    }
+
+    func testSearchHistoryPrunesStoredRowsAndRefreshesExistingKeyword() async throws {
+        let database = try AppDatabase.inMemory()
+        let repository = GRDBLibraryRepository(database: database)
+        for index in 0..<25 { try await repository.saveSearchKeyword("关键词\(index)") }
+        let count = try await database.writer.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM search_history") }
+        XCTAssertEqual(count, 20)
+        let history = try await repository.fetchSearchHistory()
+        XCTAssertEqual(history.map(\.keyword), (5..<25).reversed().map { "关键词\($0)" })
+        let kept = try XCTUnwrap(history.first { $0.keyword == "关键词5" })
+        try await repository.saveSearchKeyword("  关键词5  ")
+        let refreshed = try await repository.fetchSearchHistory()
+        XCTAssertEqual(refreshed.first?.keyword, "关键词5")
+        XCTAssertEqual(refreshed.first?.id, kept.id)
+        XCTAssertEqual(refreshed.count, 20)
+        let afterRefreshCount = try await database.writer.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM search_history") }
+        XCTAssertEqual(afterRefreshCount, 20)
     }
 
     func testBookTitleSearchSupportsFullPinyinInitialsAndLiteralQueries() {

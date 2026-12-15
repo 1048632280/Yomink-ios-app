@@ -56,9 +56,15 @@ struct BookTitleSearch: Sendable {
         for variant in variants {
             // 整段转换让系统结合上下文判音；词级纠正保留为拉丁音节，不逐字转换中文。
             guard let latin = variant.applyingTransform(.mandarinToLatin, reverse: false) else { continue }
-            let syllables = fold(latin).split { !isASCIIAlphanumeric($0) }
-            keys.insert(syllables.joined())
-            keys.insert(String(syllables.compactMap(\.first)))
+            // 在去声调前保留 ü 的键盘 v 写法，原有 lu/nu 写法继续可用。
+            let keyboardLatin = String(latin.map { character in
+                "üǖǘǚǜÜǕǗǙǛ".contains(character) ? Character("v") : character
+            })
+            for spelling in Set([latin, keyboardLatin]) {
+                let syllables = fold(spelling).split { !isASCIIAlphanumeric($0) }
+                keys.insert(syllables.joined())
+                keys.insert(String(syllables.compactMap(\.first)))
+            }
         }
         keys.remove("")
         let result = Array(keys)

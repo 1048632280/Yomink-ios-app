@@ -2,361 +2,341 @@ import Foundation
 import SwiftUI
 import UIKit
 
-struct GlobalBookSearchView: View {
+@MainActor
+final class GlobalBookSearchModel: ObservableObject {
+    @Published private(set) var keyword = ""
+    @Published private(set) var results: [Book] = []
+    @Published private(set) var historyItems: [SearchHistoryItem] = []
+    @Published private(set) var isSearching = false
+    @Published private(set) var settledKeyword: String?
+    @Published var errorMessage: String?
     private let repository: (any LibraryRepository)?
     private let sortOrder: LibrarySettings.SortOrder
-    private let onOpenBook: (Book) -> Void
+    private var searchTask: Task<Void, Never>?
+    private var searchGeneration = 0
+    private var historyTask: Task<Void, Never>?
+    private var historyGeneration = 0
 
-    @State private var keyword = ""
-    @State private var results: [Book] = []
-    @State private var historyItems: [SearchHistoryItem] = []
-    @State private var errorMessage: String?
-    @State private var searchFocusToken = 0
-    @State private var searchTask: Task<Void, Never>?
-    @State private var shouldSkipNextLiveSearch = false
-
-    init(
-        repository: (any LibraryRepository)?,
-        sortOrder: LibrarySettings.SortOrder,
-        onOpenBook: @escaping (Book) -> Void
-    ) {
+    init(repository: (any LibraryRepository)?, sortOrder: LibrarySettings.SortOrder) {
         self.repository = repository
         self.sortOrder = sortOrder
-        self.onOpenBook = onOpenBook
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 15, weight: .regular))
-                    .foregroundColor(.secondary)
+    var trimmedKeyword: String { keyword.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var hasCurrentResults: Bool { !isSearching && settledKeyword == trimmedKeyword && !results.isEmpty }
 
-                FocusableSearchTextField(
-                    text: $keyword,
-                    placeholder: NSLocalizedString("search.field.placeholder", comment: ""),
-                    focusToken: searchFocusToken
-                ) {
-                    performSearch(shouldSaveHistory: true)
-                }
-                .frame(height: SearchBarStyle.height)
-
-                if !keyword.isEmpty {
-                    Button {
-                        keyword = ""
-                        results = []
-                        errorMessage = nil
-                        searchTask?.cancel()
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 16, weight: .regular))
-                            .foregroundColor(.secondary)
-                    }
-                    .accessibilityLabel(Text("search.clearInput"))
-                }
-            }
-            .padding(.horizontal, 10)
-            .frame(height: SearchBarStyle.height)
-            .background(Color(.systemBackground))
-            .clipShape(RoundedRectangle(cornerRadius: SearchBarStyle.cornerRadius, style: .continuous))
-
-            if shouldShowHistory {
-                historySection
-            }
-
-            resultList
-        }
-        .padding()
-        .navigationTitle("search.title")
-        .navigationBarTitleDisplayMode(.inline)
-        .task {
-            await reloadHistory()
-        }
-        .onChange(of: keyword) { _ in
-            guard !shouldSkipNextLiveSearch else {
-                shouldSkipNextLiveSearch = false
-                return
-            }
-            scheduleLiveSearch()
-        }
-        .onAppear {
-            focusSearchField()
-        }
-        .onDisappear {
-            searchTask?.cancel()
-            searchTask = nil
-        }
-        .alert(
-            "search.error.title",
-            isPresented: Binding(
-                get: { errorMessage != nil },
-                set: { isPresented in
-                    if !isPresented {
-                        errorMessage = nil
-                    }
-                }
-            )
-        ) {
-            Button("common.ok", role: .cancel) {
-                errorMessage = nil
-            }
-        } message: {
-            Text(errorMessage ?? "")
-        }
+    func changeKeyword(_ value: String) {
+        guard value != keyword else { return }
+        keyword = value
+        search(debounce: true)
     }
 
-    private var trimmedKeyword: String {
-        keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+    func submit() {
+        search(debounce: false)
+        saveHistory(trimmedKeyword)
     }
 
-    private var shouldShowHistory: Bool {
-        trimmedKeyword.isEmpty && !historyItems.isEmpty
+    func selectHistory(_ value: String) {
+        keyword = value
+        submit()
     }
 
-    private var historySection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("search.history.title")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundColor(.secondary)
-
-                Spacer()
-
-                Button("search.history.clear") {
-                    clearHistory()
-                }
-                .font(.footnote)
-            }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(historyItems) { item in
-                        Button {
-                            shouldSkipNextLiveSearch = item.keyword != keyword
-                            keyword = item.keyword
-                            performSearch(keyword: item.keyword, shouldSaveHistory: true)
-                        } label: {
-                            Text(verbatim: item.keyword)
-                                .font(.subheadline.weight(.medium))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(Color.accentColor.opacity(0.12))
-                                .cornerRadius(8)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-        }
+    func recordResultOpening() {
+        // 只记产生当前结果的关键词，不能把新输入与旧结果混在一起。
+        guard hasCurrentResults, let settledKeyword else { return }
+        saveHistory(settledKeyword)
     }
 
-    @ViewBuilder
-    private var resultList: some View {
-        if trimmedKeyword.isEmpty {
-            Spacer(minLength: 0)
-        } else if results.isEmpty {
-            VStack(spacing: 10) {
-                Spacer(minLength: 0)
-                Image(systemName: "books.vertical")
-                    .font(.system(size: 42))
-                    .foregroundColor(.secondary)
-                Text("search.empty.message")
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-                Spacer(minLength: 0)
-            }
-            .frame(maxWidth: .infinity)
-        } else {
-            List(results) { book in
-                Button {
-                    onOpenBook(book)
-                } label: {
-                    BookRowView(
-                        book: book,
-                        isSelecting: false,
-                        isSelected: false
-                    )
-                }
-                .buttonStyle(.plain)
-                .listRowBackground(LibraryPageStyle.surface)
-                .listRowInsets(
-                    EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
-                )
-            }
-            .listStyle(.plain)
-            .background(LibraryPageStyle.surface)
-            .padding(.horizontal, -16)
-        }
-    }
-
-    private func scheduleLiveSearch() {
+    private func search(debounce: Bool) {
         searchTask?.cancel()
+        searchGeneration += 1
+        let generation = searchGeneration
+        let query = trimmedKeyword
+        results = []
+        settledKeyword = nil
         errorMessage = nil
-
-        let keyword = trimmedKeyword
-        guard !keyword.isEmpty else {
-            results = []
-            searchTask = nil
-            return
-        }
-
-        searchTask = Task {
-            await runSearch(keyword: keyword, shouldSaveHistory: false)
-        }
-    }
-
-    private func performSearch(shouldSaveHistory: Bool) {
-        performSearch(keyword: trimmedKeyword, shouldSaveHistory: shouldSaveHistory)
-    }
-
-    private func performSearch(keyword: String, shouldSaveHistory: Bool) {
-        searchTask?.cancel()
-        let keyword = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !keyword.isEmpty else {
-            results = []
-            errorMessage = nil
-            searchTask = nil
-            return
-        }
-
-        searchTask = Task {
-            await runSearch(keyword: keyword, shouldSaveHistory: shouldSaveHistory)
-        }
-    }
-
-    @MainActor
-    private func runSearch(keyword: String, shouldSaveHistory: Bool) async {
-        guard let repository,
-              !keyword.isEmpty
-        else {
-            results = []
-            return
-        }
-
-        do {
-            if shouldSaveHistory {
-                try await repository.saveSearchKeyword(keyword)
-            }
-            let searchResults = try await repository.searchBooks(
-                keyword: keyword,
-                sortOrder: sortOrder
-            )
-
-            guard !Task.isCancelled,
-                  keyword == trimmedKeyword
-            else {
-                return
-            }
-
-            results = searchResults
-
-            if shouldSaveHistory {
-                await reloadHistory()
-            }
-        } catch is CancellationError {
-        } catch {
-            guard !Task.isCancelled else {
-                return
-            }
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    @MainActor
-    private func reloadHistory() async {
-        guard let repository else {
-            historyItems = []
-            return
-        }
-
-        do {
-            historyItems = try await repository.fetchSearchHistory()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func clearHistory() {
-        guard let repository else {
-            historyItems = []
-            return
-        }
-
-        Task {
+        isSearching = !query.isEmpty
+        guard !query.isEmpty else { return }
+        searchTask = Task { [weak self] in
             do {
-                try await repository.clearSearchHistory()
-                historyItems = []
+                if debounce { try await Task.sleep(nanoseconds: 120_000_000) }
+                try Task.checkCancellation()
+                guard let self else { return }
+                let found = try await repository?.searchBooks(keyword: query, sortOrder: sortOrder) ?? []
+                try Task.checkCancellation()
+                guard searchGeneration == generation else { return }
+                results = found
+                settledKeyword = query
+                isSearching = false
+            } catch is CancellationError {
             } catch {
+                guard let self, searchGeneration == generation, !Task.isCancelled else { return }
+                isSearching = false
                 errorMessage = error.localizedDescription
             }
         }
     }
 
+    func stopSearching() {
+        searchGeneration += 1
+        searchTask?.cancel()
+        searchTask = nil
+        isSearching = false
+    }
+
+    func resumeSearching() {
+        if !trimmedKeyword.isEmpty, settledKeyword != trimmedKeyword { search(debounce: false) }
+    }
+
+    func reloadHistory() async {
+        let generation = historyGeneration
+        do {
+            let items = try await repository?.fetchSearchHistory() ?? []
+            guard !Task.isCancelled, generation == historyGeneration else { return }
+            historyItems = items
+        } catch is CancellationError {
+        } catch {
+            guard !Task.isCancelled, generation == historyGeneration else { return }
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func saveHistory(_ query: String) {
+        guard !query.isEmpty, let repository else { return }
+        historyGeneration += 1
+        let generation = historyGeneration
+        let previous = historyTask
+        // 历史写入独立排队，失败不拦截查书，离开搜索页也不取消已交付的记录。
+        historyTask = Task {
+            await previous?.value
+            do {
+                try await repository.saveSearchKeyword(query)
+                let items = try await repository.fetchSearchHistory()
+                guard generation == historyGeneration else { return }
+                historyItems = items
+            } catch { }
+        }
+    }
+
+    func clearHistory() {
+        historyGeneration += 1
+        let generation = historyGeneration
+        let previous = historyTask
+        historyTask = Task {
+            await previous?.value
+            do {
+                try await repository?.clearSearchHistory()
+                guard generation == historyGeneration else { return }
+                historyItems = []
+            } catch {
+                guard generation == historyGeneration else { return }
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func waitForPendingHistory() async { await historyTask?.value }
+}
+
+struct GlobalBookSearchView: View {
+    @StateObject private var model: GlobalBookSearchModel
+    private let onOpenBook: (Book) -> Void
+    @State private var searchFocusToken = 0
+    @State private var focusTask: Task<Void, Never>?
+    @State private var isVisible = false
+    @ScaledMetric(relativeTo: .body) private var searchBarHeight = SearchBarStyle.height
+
+    init(repository: (any LibraryRepository)?, sortOrder: LibrarySettings.SortOrder, onOpenBook: @escaping (Book) -> Void) {
+        _model = StateObject(wrappedValue: GlobalBookSearchModel(repository: repository, sortOrder: sortOrder))
+        self.onOpenBook = onOpenBook
+    }
+
+    var body: some View {
+        ZStack {
+            LibraryPageStyle.background.ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 16) {
+                searchBar.padding(.horizontal, 16).padding(.top, 16)
+                if model.trimmedKeyword.isEmpty && !model.historyItems.isEmpty {
+                    historySection.padding(.horizontal, 16)
+                }
+                resultList
+            }
+        }
+        .navigationTitle("search.title")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await model.reloadHistory() }
+        .onAppear {
+            isVisible = true
+            model.resumeSearching()
+            focusSearchField()
+        }
+        .onDisappear {
+            isVisible = false
+            focusTask?.cancel()
+            model.stopSearching()
+        }
+        .alert("search.error.title", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
+            Button("common.ok", role: .cancel) { model.errorMessage = nil }
+        } message: { Text(model.errorMessage ?? "") }
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 15, weight: .regular)).foregroundColor(.secondary)
+            FocusableSearchTextField(text: Binding(get: { model.keyword }, set: { model.changeKeyword($0) }),
+                placeholder: NSLocalizedString("search.field.placeholder", comment: ""),
+                focusToken: searchFocusToken, isActive: isVisible) {
+                    focusTask?.cancel()
+                    model.submit()
+                }
+                .frame(height: searchBarHeight)
+            if !model.keyword.isEmpty {
+                Button { model.changeKeyword("") } label: {
+                    Image(systemName: "xmark.circle.fill").font(.system(size: 16)).foregroundColor(.secondary)
+                }.accessibilityLabel(Text("search.clearInput"))
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: searchBarHeight)
+        .background(Color(.systemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: SearchBarStyle.cornerRadius, style: .continuous))
+    }
+
+    private var historySection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("search.history.title").font(.footnote.weight(.semibold)).foregroundColor(.secondary)
+                Spacer()
+                Button("search.history.clear") { model.clearHistory() }.font(.footnote)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(model.historyItems) { item in
+                        Button {
+                            focusTask?.cancel()
+                            model.selectHistory(item.keyword)
+                        } label: {
+                            Text(verbatim: item.keyword).font(.subheadline.weight(.medium))
+                                .padding(.horizontal, 12).padding(.vertical, 8)
+                                .background(Color.accentColor.opacity(0.12)).cornerRadius(8)
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var resultList: some View {
+        if model.trimmedKeyword.isEmpty {
+            Spacer(minLength: 0)
+        } else if model.isSearching || model.settledKeyword != model.trimmedKeyword {
+            VStack {
+                Spacer(minLength: 0)
+                if model.isSearching { ProgressView() }
+                Spacer(minLength: 0)
+            }.frame(maxWidth: .infinity)
+        } else if model.results.isEmpty {
+            VStack(spacing: 10) {
+                Spacer(minLength: 0)
+                Image(systemName: "books.vertical").font(.system(size: 42)).foregroundColor(.secondary)
+                Text("search.empty.message").font(.subheadline).foregroundColor(.secondary)
+                Spacer(minLength: 0)
+            }.frame(maxWidth: .infinity)
+        } else {
+            List(model.results) { book in
+                Button {
+                    guard model.hasCurrentResults else { return }
+                    focusTask?.cancel()
+                    model.recordResultOpening()
+                    onOpenBook(book)
+                } label: {
+                    BookRowView(book: book, isSelecting: false, isSelected: false)
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(LibraryPageStyle.surface)
+                .listRowInsets(EdgeInsets())
+            }
+            .listStyle(.plain)
+            .background(LibraryPageStyle.surface)
+        }
+    }
+
     private func focusSearchField() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + SearchBarStyle.focusDelay) {
-            searchFocusToken += 1
+        focusTask?.cancel()
+        focusTask = Task {
+            do {
+                try await Task.sleep(nanoseconds: 650_000_000)
+                try Task.checkCancellation()
+                guard isVisible else { return }
+                searchFocusToken += 1
+            } catch { }
         }
     }
 }
 
-private struct FocusableSearchTextField: UIViewRepresentable {
+struct FocusableSearchTextField: UIViewRepresentable {
     @Binding var text: String
     let placeholder: String
     let focusToken: Int
+    let isActive: Bool
     let onSubmit: () -> Void
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(text: $text, onSubmit: onSubmit)
-    }
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text, onSubmit: onSubmit) }
 
     func makeUIView(context: Context) -> SearchTextField {
         let textField = SearchTextField()
         textField.borderStyle = .none
         textField.backgroundColor = .clear
         textField.font = .preferredFont(forTextStyle: .body)
+        textField.adjustsFontForContentSizeCategory = true
         textField.textColor = .label
-        textField.tintColor = .systemBlue
+        textField.tintColor = UIColor(named: "AccentColor")
         textField.returnKeyType = .search
         textField.autocapitalizationType = .none
         textField.autocorrectionType = .no
         textField.clearButtonMode = .never
         textField.delegate = context.coordinator
-        textField.addTarget(
-            context.coordinator,
-            action: #selector(Coordinator.textDidChange(_:)),
-            for: .editingChanged
-        )
+        textField.addTarget(context.coordinator, action: #selector(Coordinator.textDidChange(_:)), for: .editingChanged)
         return textField
     }
 
     func updateUIView(_ textField: SearchTextField, context: Context) {
-        if textField.text != text {
-            textField.text = text
-        }
+        context.coordinator.update(text: $text, onSubmit: onSubmit)
+        context.coordinator.synchronize(text, into: textField)
         textField.placeholder = placeholder
-
-        guard focusToken != context.coordinator.lastFocusToken else {
-            return
-        }
+        textField.isSearchActive = isActive
+        guard isActive, focusToken != context.coordinator.lastFocusToken else { return }
         context.coordinator.lastFocusToken = focusToken
         textField.focusWhenReady()
     }
 
+    static func dismantleUIView(_ uiView: SearchTextField, coordinator: Coordinator) {
+        uiView.isSearchActive = false
+    }
+
     final class Coordinator: NSObject, UITextFieldDelegate {
         @Binding private var text: String
-        private let onSubmit: () -> Void
+        private var onSubmit: () -> Void
+        private var isSynchronizingText = false
         var lastFocusToken = 0
-
-        init(text: Binding<String>, onSubmit: @escaping () -> Void) {
-            _text = text
-            self.onSubmit = onSubmit
+        init(text: Binding<String>, onSubmit: @escaping () -> Void) { _text = text; self.onSubmit = onSubmit }
+        func update(text: Binding<String>, onSubmit: @escaping () -> Void) { _text = text; self.onSubmit = onSubmit }
+        func synchronize(_ value: String, into textField: SearchTextField) {
+            isSynchronizingText = true
+            defer { isSynchronizingText = false }
+            textField.synchronizeText(value)
         }
-
         @objc func textDidChange(_ textField: UITextField) {
+            // 只把已提交的文本交给实时搜索，组字期间保留键盘自己的候选状态。
+            guard !isSynchronizingText, textField.markedTextRange == nil else { return }
             text = textField.text ?? ""
         }
-
+        func textFieldDidChangeSelection(_ textField: UITextField) { textDidChange(textField) }
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            textDidChange(textField)
+            (textField as? SearchTextField)?.cancelPendingFocus()
+            textField.resignFirstResponder()
             onSubmit()
             return true
         }
@@ -364,28 +344,22 @@ private struct FocusableSearchTextField: UIViewRepresentable {
 
     final class SearchTextField: UITextField {
         private var needsFocus = false
-
-        func focusWhenReady() {
-            needsFocus = true
-            requestFocusIfPossible()
+        var isSearchActive = false {
+            didSet { if !isSearchActive { needsFocus = false; resignFirstResponder() } }
         }
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            requestFocusIfPossible()
+        func synchronizeText(_ value: String) {
+            guard markedTextRange == nil, text != value else { return }
+            text = value
         }
-
+        func cancelPendingFocus() { needsFocus = false }
+        func focusWhenReady() { needsFocus = true; requestFocusIfPossible() }
+        override func didMoveToWindow() { super.didMoveToWindow(); requestFocusIfPossible() }
         private func requestFocusIfPossible() {
-            guard needsFocus,
-                  window != nil,
-                  !isFirstResponder
-            else {
-                return
-            }
-
-            needsFocus = false
+            guard needsFocus, isSearchActive, window != nil, !isFirstResponder else { return }
             DispatchQueue.main.async { [weak self] in
-                self?.becomeFirstResponder()
+                guard let self, needsFocus, isSearchActive, window != nil else { return }
+                needsFocus = false
+                becomeFirstResponder()
             }
         }
     }
@@ -394,5 +368,4 @@ private struct FocusableSearchTextField: UIViewRepresentable {
 private enum SearchBarStyle {
     static let height: CGFloat = 36
     static let cornerRadius: CGFloat = 10
-    static let focusDelay: TimeInterval = 0.65
 }

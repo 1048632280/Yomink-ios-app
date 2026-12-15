@@ -526,6 +526,133 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testBookSearchDebouncesInputAndRejectsStaleResultAfterNewQuery() async throws {
+        let requests = BookSearchRequests()
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let repository = ModuleReviewRepository(base: PreviewLibraryRepository(), searchRequests: requests,
+            delayedSearchKeyword: "旧查询", bookSearchGate: gate)
+        let model = GlobalBookSearchModel(repository: repository, sortOrder: .lastReadAt)
+        model.changeKeyword("d")
+        model.changeKeyword("do")
+        model.changeKeyword("douluo")
+        XCTAssertTrue(model.isSearching)
+        XCTAssertNil(model.settledKeyword, "查询完成前不能显示未找到")
+        try await waitForImportUI { model.settledKeyword == "douluo" }
+        let firstRequests = await requests.values
+        XCTAssertEqual(firstRequests, ["douluo"])
+        model.changeKeyword("旧查询")
+        model.submit()
+        try await waitForReviewGate(gate)
+        model.changeKeyword("新查询")
+        try await waitForImportUI { model.settledKeyword == "新查询" }
+        await gate.release()
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(model.settledKeyword, "新查询")
+        XCTAssertFalse(model.isSearching)
+        model.changeKeyword("离场前的输入")
+        model.stopSearching()
+        try await Task.sleep(nanoseconds: 180_000_000)
+        let finalRequests = await requests.values
+        XCTAssertFalse(finalRequests.contains("离场前的输入"))
+        model.changeKeyword("")
+        XCTAssertTrue(model.results.isEmpty)
+        XCTAssertNil(model.settledKeyword)
+    }
+
+    @MainActor
+    func testSearchHistoryFailureOrDelayedWriteDoesNotBlockBookSearch() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: base)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: base, searchHistoryGate: gate, failsSearchHistorySave: true)
+        let model = GlobalBookSearchModel(repository: delayed, sortOrder: .lastReadAt)
+        model.changeKeyword(book.title)
+        model.submit()
+        try await waitForReviewGate(gate)
+        try await waitForImportUI { model.hasCurrentResults }
+        XCTAssertEqual(model.results.map(\.id), [book.id])
+        XCTAssertNil(model.errorMessage)
+        await gate.release()
+        await model.waitForPendingHistory()
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.results.map(\.id), [book.id])
+    }
+
+    @MainActor
+    func testOpeningLiveSearchResultSavesResultKeywordAfterLeavingAndClearIsOrdered() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: base)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let repository = ModuleReviewRepository(base: base, searchHistoryGate: gate)
+        let model = GlobalBookSearchModel(repository: repository, sortOrder: .lastReadAt)
+        model.changeKeyword(book.title)
+        try await waitForImportUI { model.hasCurrentResults }
+        model.recordResultOpening()
+        try await waitForReviewGate(gate)
+        model.stopSearching()
+        await gate.release()
+        await model.waitForPendingHistory()
+        let saved = try await base.fetchSearchHistory()
+        XCTAssertEqual(saved.first?.keyword, book.title)
+        model.changeKeyword("另一个关键词")
+        model.recordResultOpening()
+        await model.waitForPendingHistory()
+        let unchanged = try await base.fetchSearchHistory()
+        XCTAssertFalse(unchanged.contains { $0.keyword == "另一个关键词" }, "新词尚未查询完成不能对应旧结果记历史")
+        model.submit()
+        model.clearHistory()
+        await model.waitForPendingHistory()
+        let cleared = try await base.fetchSearchHistory()
+        XCTAssertTrue(cleared.isEmpty)
+    }
+
+    @MainActor
+    func testBookSearchTextFieldPreservesMarkedTextAndCancelsPendingFocus() async throws {
+        var draft = ""
+        var submissions = 0
+        let controller = UIHostingController(rootView: FocusableSearchTextField(
+            text: Binding(get: { draft }, set: { draft = $0 }), placeholder: "搜索书籍", focusToken: 0,
+            isActive: true, onSubmit: { submissions += 1 }).frame(height: 44))
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { controller.view.endEditing(true); window.isHidden = true; window.rootViewController = nil }
+        func fields(_ view: UIView) -> [FocusableSearchTextField.SearchTextField] {
+            (view as? FocusableSearchTextField.SearchTextField).map { [$0] } ?? view.subviews.flatMap { fields($0) }
+        }
+        try await waitForImportUI { !fields(controller.view).isEmpty }
+        let field = try XCTUnwrap(fields(controller.view).first)
+        let coordinator = try XCTUnwrap(field.delegate as? FocusableSearchTextField.Coordinator)
+        XCTAssertTrue(field.adjustsFontForContentSizeCategory)
+        XCTAssertEqual(field.tintColor, UIColor(named: "AccentColor"))
+        XCTAssertTrue(field.becomeFirstResponder())
+        field.setMarkedText("nvdi", selectedRange: NSRange(location: 4, length: 0))
+        XCTAssertNotNil(field.markedTextRange)
+        coordinator.textDidChange(field)
+        field.synchronizeText("历史加载导致重绘")
+        XCTAssertEqual(field.text, "nvdi")
+        XCTAssertEqual(draft, "")
+        field.unmarkText()
+        field.text = "女帝"
+        coordinator.textDidChange(field)
+        XCTAssertEqual(draft, "女帝")
+        XCTAssertTrue(coordinator.textFieldShouldReturn(field))
+        XCTAssertFalse(field.isFirstResponder)
+        XCTAssertEqual(submissions, 1)
+        field.focusWhenReady()
+        field.isSearchActive = false
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertFalse(field.isFirstResponder, "离场后不得被队列内的聚焦回调唤起")
+    }
+
+    @MainActor
     func testGroupsInitialLoadFailureCanRetryWithoutPublishingPartialCounts() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
@@ -6764,6 +6891,11 @@ private actor ModuleReviewGate {
 
 private struct ModuleReviewRepository: LibraryRepository {
     let base: any LibraryRepository
+    var searchRequests: BookSearchRequests? = nil
+    var delayedSearchKeyword: String? = nil
+    var bookSearchGate: ModuleReviewGate? = nil
+    var searchHistoryGate: ModuleReviewGate? = nil
+    var failsSearchHistorySave = false
     var groupReadAttempts: StartupSettingsReads? = nil
     var groupOrderGate: ModuleReviewGate? = nil
     var groupOrderAttempts: StartupSettingsReads? = nil
@@ -6801,6 +6933,8 @@ private struct ModuleReviewRepository: LibraryRepository {
     }
 
     func searchBooks(keyword: String, sortOrder: LibrarySettings.SortOrder) async throws -> [Book] {
+        if let searchRequests { await searchRequests.record(keyword) }
+        if keyword == delayedSearchKeyword, let bookSearchGate { await bookSearchGate.wait() }
         return try await base.searchBooks(keyword: keyword, sortOrder: sortOrder)
     }
 
@@ -6809,6 +6943,8 @@ private struct ModuleReviewRepository: LibraryRepository {
     }
 
     func saveSearchKeyword(_ keyword: String) async throws {
+        if let searchHistoryGate { await searchHistoryGate.wait() }
+        if failsSearchHistorySave { throw NSError(domain: "搜索历史保存测试", code: 1) }
         try await base.saveSearchKeyword(keyword)
     }
 
@@ -7288,6 +7424,11 @@ private struct SettingsStorageLifetimeTestPage: View {
 }
 
 private actor GroupWriteEvents {
+    private(set) var values: [String] = []
+    func record(_ value: String) { values.append(value) }
+}
+
+private actor BookSearchRequests {
     private(set) var values: [String] = []
     func record(_ value: String) { values.append(value) }
 }
