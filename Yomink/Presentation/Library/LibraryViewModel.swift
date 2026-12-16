@@ -31,6 +31,7 @@ final class LibraryViewModel: ObservableObject {
     private var currentImportTask: Task<Void, Never>?
     private var batchImportTask: Task<Void, Never>?
     private var batchExpirationTask: Task<Void, Never>?
+    private var batchShelfPublishTask: Task<Void, Never>?
     private var batchJob: LibraryBatchImportJob?
     private var batchPauseRequested = false
     private var batchBackgroundTask: UIBackgroundTaskIdentifier = .invalid
@@ -68,9 +69,7 @@ final class LibraryViewModel: ObservableObject {
         switch progress.phase {
         case .scanning:
             return NSLocalizedString("import.batch.scanning", comment: "")
-        case .downloading:
-            return NSLocalizedString("import.batch.downloading.prefix", comment: "")
-        case .importing:
+        case .downloading, .importing:
             return NSLocalizedString("import.batch.progress.prefix", comment: "")
         }
     }
@@ -476,14 +475,31 @@ final class LibraryViewModel: ObservableObject {
 
     func setShelfVisible(_ visible: Bool) {
         isShelfVisible = visible
-        if !visible { showsBatchImportCard = false }
-        if visible { publishBatchShelfChanges() }
+        if !visible {
+            showsBatchImportCard = false
+            batchShelfPublishTask?.cancel()
+            batchShelfPublishTask = nil
+        }
+        if visible { publishBatchShelfChanges(immediately: true) }
     }
 
-    private func publishBatchShelfChanges() {
+    private func publishBatchShelfChanges(immediately: Bool = false) {
         guard isShelfVisible, isApplicationActive, batchNeedsShelfRefresh else { return }
-        batchNeedsShelfRefresh = false
-        batchRefreshRevision += 1
+        if immediately {
+            batchShelfPublishTask?.cancel()
+            batchShelfPublishTask = nil
+            batchNeedsShelfRefresh = false
+            batchRefreshRevision += 1
+            return
+        }
+        guard batchShelfPublishTask == nil else { return }
+        // 合并快速连续提交，给系统布局动画留出完整一轮时间；数据库仍逐本提交。
+        batchShelfPublishTask = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 400_000_000) } catch { return }
+            guard let self else { return }
+            self.batchShelfPublishTask = nil
+            self.publishBatchShelfChanges(immediately: true)
+        }
     }
 
     func cancelBatchImport() {
@@ -558,6 +574,8 @@ final class LibraryViewModel: ObservableObject {
 
     private func finishBatchImport(job: LibraryBatchImportJob, outcome: LibraryBatchImportOutcome) {
         guard batchJob?.id == job.id else { return }
+        batchShelfPublishTask?.cancel()
+        batchShelfPublishTask = nil
         endBatchBackgroundTask()
         batchImportTask = nil
         batchJob = nil
@@ -570,7 +588,7 @@ final class LibraryViewModel: ObservableObject {
         showsBatchImportCard = showsBatchImportCard && isShelfVisible
         // 正在查看的卡片原地显示汇总；后台完成只留下可主动展开的结果。
         batchNeedsShelfRefresh = true
-        publishBatchShelfChanges()
+        publishBatchShelfChanges(immediately: true)
         job.onCompleted()
     }
 
@@ -629,7 +647,7 @@ final class LibraryViewModel: ObservableObject {
         isApplicationActive = true
         batchExpirationTask?.cancel()
         batchExpirationTask = nil
-        publishBatchShelfChanges()
+        publishBatchShelfChanges(immediately: true)
         guard isBatchImporting, isBatchImportPaused, !isCancellingImport,
               batchImportTask == nil, let job = batchJob else { return }
         runBatchImport(job)
@@ -698,7 +716,7 @@ struct LibraryBatchImportOutcome {
         if let errorMessage { messages.append(errorMessage) }
         messages.append(String(format: NSLocalizedString("import.batch.result.summary", comment: ""),
             summary.totalCount, summary.importedCount, summary.duplicateCount, summary.failedCount))
-        if summary.totalCount == 0 { messages.append(NSLocalizedString("import.batch.result.empty", comment: "")) }
+        if summary.totalCount == 0, !wasCancelled, errorMessage == nil { messages.append(NSLocalizedString("import.batch.result.empty", comment: "")) }
         return messages.joined(separator: "\n\n")
     }
 }

@@ -631,6 +631,7 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
                 let alert = UIAlertController(title: nil, message: nil, preferredStyle: .alert)
                 // 避免文件选择器收起时继承底层视图的临时变暗状态。
                 alert.view.tintAdjustmentMode = .normal
+                alert.view.tintColor = UIColor(named: "AccentColor") ?? .systemBlue
                 if desired == .progress {
                     let cancel = UIAlertAction(title: NSLocalizedString("common.cancel", comment: ""), style: .cancel) { [weak self, weak controller] _ in
                         if let self, let controller { self.waitForActionDismissal(from: controller) }
@@ -682,6 +683,9 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
         }
 
         private func update(_ alert: UIAlertController) {
+            // 扫描、导入共用同一按钮和主题色，不依赖文件选择器转场时的继承 tint。
+            alert.view.tintColor = UIColor(named: "AccentColor") ?? .systemBlue
+            alert.view.tintAdjustmentMode = .normal
             if let outcome = parent.outcome {
                 alert.title = outcome.title
                 alert.message = outcome.summaryMessage
@@ -699,7 +703,9 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
                     lines.append(count)
                 } else { lines.append(parent.statusText) }
                 alert.message = lines.joined(separator: "\n")
-                alert.actions.first?.isEnabled = !parent.isCancelling
+                if let cancel = alert.actions.first, cancel.isEnabled == parent.isCancelling {
+                    cancel.isEnabled = !parent.isCancelling
+                }
             }
         }
 

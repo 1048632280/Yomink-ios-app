@@ -797,6 +797,8 @@ private final class UbiquitousDownloadProgressMonitor {
     }
 
     func percentDownloaded() -> Double? {
+        query.disableUpdates()
+        defer { query.enableUpdates() }
         for case let item as NSMetadataItem in query.results {
             guard let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL,
                   url.resolvingSymlinksInPath().standardizedFileURL.path == sourcePath else { continue }

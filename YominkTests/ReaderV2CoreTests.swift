@@ -349,32 +349,68 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testGridImportAnchorPreservesPartialRowAndLeavesTopAtTop() throws {
-        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        let host = UIViewController()
-        window.rootViewController = host
+    func testGridInsertionCompensatesContentGrowthWithoutRestoringOldScrollPosition() {
+        let layout = BookShelfGridLayout()
+        layout.itemSize = CGSize(width: 100, height: 180)
+        layout.minimumLineSpacing = 22
+        layout.preserveVisibleRow(from: 9, to: 12)
+        // 用户已从捕获时的位置继续滑到 780，补偿基于当前系统目标，而不是拉回旧偏移。
+        XCTAssertEqual(layout.targetContentOffset(forProposedContentOffset: CGPoint(x: 0, y: 780)).y, 982)
+        XCTAssertEqual(layout.targetContentOffset(forProposedContentOffset: CGPoint(x: 0, y: 990)).y, 990,
+            "同一批次只能补偿一次，不能锁住后续滚动")
+        layout.preserveVisibleRow(from: 9, to: 10)
+        XCTAssertEqual(layout.targetContentOffset(forProposedContentOffset: CGPoint(x: 0, y: 780)).y, 780,
+            "同一行内移动不能引发垂直跳动")
+        layout.preserveVisibleRow(from: 9, to: 12)
+        layout.clearPendingAdjustment()
+        XCTAssertEqual(layout.targetContentOffset(forProposedContentOffset: .zero), .zero, "顶部不保持旧书锚点，应看到新书")
+    }
+
+    @MainActor
+    func testNativeGridSerializesRapidInsertionsWhileAllowingScrollAndKeepsLatestContext() async throws {
+        let controller = BookShelfGridController()
+        let interactionCollection = ShelfGridInteractionTestCollection(frame: .zero,
+            collectionViewLayout: controller.collectionViewLayout)
+        controller.collectionView = interactionCollection
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 700))
+        window.rootViewController = controller
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
-        let scroll = UIScrollView(frame: host.view.bounds)
-        scroll.contentInsetAdjustmentBehavior = .never
-        scroll.contentSize = CGSize(width: 390, height: 3_000)
-        host.view.addSubview(scroll)
-        let position = BookShelfGridPosition()
-        let id = UUID()
-        let marker = UIView(frame: CGRect(x: 20, y: 700, width: 110, height: 180))
-        scroll.addSubview(marker)
-        position.register(marker, id: id)
-        scroll.setContentOffset(CGPoint(x: 0, y: 723), animated: false)
-        position.captureBeforeUpdate()
-        XCTAssertEqual(position.pendingBookID, id)
-        marker.frame.origin.y += 420
-        scroll.contentSize.height += 420
-        position.restoreAfterUpdate()
-        XCTAssertEqual(marker.frame.minY - scroll.contentOffset.y, -23, accuracy: 0.5)
-        XCTAssertFalse(position.hasPendingRestore)
-        scroll.contentOffset = .zero
-        position.captureBeforeUpdate()
-        XCTAssertNil(position.pendingBookID, "顶部用户应看到新书")
+        let books = (0..<36).map { index in
+            Book(id: UUID(), title: "网格顺序测试 \(index)", author: nil, intro: nil, fileName: "\(index).txt",
+                fileSize: 10, encoding: "utf-8", wordCount: 10, importedAt: Date(), lastReadAt: nil,
+                groupID: nil, progressPercentage: 0, contentHash: nil, sourcePath: "\(index).txt")
+        }
+        func render(_ displayed: [Book], context: String = "all") {
+            controller.render(BookShelfGrid(books: displayed, positionContext: context,
+                itemContent: { AnyView(BookGridItemView(book: $0, isSelecting: false, isSelected: false)) }))
+        }
+        render(Array(books[6...]))
+        controller.view.layoutIfNeeded()
+        let collection = try XCTUnwrap(controller.collectionView)
+        let source = try XCTUnwrap(collection.dataSource as? UICollectionViewDiffableDataSource<Int, UUID>)
+        try await waitForImportUI { collection.numberOfItems(inSection: 0) == 30 }
+        collection.setContentOffset(CGPoint(x: 0, y: 700), animated: false)
+        interactionCollection.simulatesTracking = true
+        render(Array(books[5...]))
+        render(Array(books[4...]))
+        render(books)
+        XCTAssertTrue(collection.isScrollEnabled)
+        XCTAssertTrue(collection.panGestureRecognizer.isEnabled)
+        // 在插入动画尚未结束时继续改变滚动位置，完成后不允许按旧偏移拉回。
+        collection.setContentOffset(CGPoint(x: 0, y: 950), animated: false)
+        try await waitForImportUI { source.snapshot().itemIdentifiers == books.map(\.id) }
+        let settled = expectation(description: "等待串行集合视图动画完成")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { settled.fulfill() }
+        await fulfillment(of: [settled], timeout: 2)
+        XCTAssertGreaterThanOrEqual(collection.contentOffset.y, 950)
+        XCTAssertTrue(collection.isTracking, "手势未结束时，插入动画也必须全部执行完成")
+        interactionCollection.simulatesTracking = false
+        XCTAssertTrue(collection.isScrollEnabled)
+        render(Array(books[1...]))
+        render([books[0]], context: "new-group")
+        try await waitForImportUI { source.snapshot().itemIdentifiers == [books[0].id] }
+        XCTAssertEqual(collection.numberOfItems(inSection: 0), 1, "旧分组排队更新不得覆盖最新分组")
     }
 
     @MainActor
@@ -3587,11 +3623,44 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(alert.view.tintAdjustmentMode, .normal)
         let downloading = LibraryImportAlertPresenter(isPresented: true,
             progress: ImportBatchProgress(phase: .downloading, processedCount: 11, totalCount: 80, currentFileName: name),
-            countText: "12/80", statusText: "正在从 iCloud 下载", isCancelling: false, outcome: nil,
+            countText: "12/80", statusText: "正在导入", isCancelling: false, outcome: nil,
             onCancel: {}, onMinimize: {}, onDone: {})
         coordinator.parent = downloading
         coordinator.synchronize(from: host)
         XCTAssertEqual(alert.message, lines.joined(separator: "\n"), "下载和导入统一使用书名与计数两行")
+    }
+
+    @MainActor
+    func testScanningAndImportingShareSameNativeCancelActionAndTint() async throws {
+        let host = UIViewController()
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        let presenter = LibraryImportAlertPresenter(isPresented: true,
+            progress: ImportBatchProgress(phase: .scanning, processedCount: 0, totalCount: 0, currentFileName: nil),
+            countText: nil, statusText: "正在扫描文件夹", isCancelling: false, outcome: nil,
+            onCancel: {}, onMinimize: {}, onDone: {})
+        let coordinator = LibraryImportAlertPresenter.Coordinator(parent: presenter)
+        defer { coordinator.tearDown(); window.isHidden = true; window.rootViewController = nil }
+        coordinator.synchronize(from: host)
+        try await waitForImportUI { host.presentedViewController is UIAlertController && host.presentedViewController?.isBeingPresented == false }
+        let alert = try XCTUnwrap(host.presentedViewController as? UIAlertController)
+        let cancel = try XCTUnwrap(alert.actions.first)
+        let color = try XCTUnwrap(alert.view.tintColor)
+        for phase in [ImportBatchProgressPhase.importing, .downloading] {
+            coordinator.parent = LibraryImportAlertPresenter(isPresented: true,
+                progress: ImportBatchProgress(phase: phase, processedCount: 1, totalCount: 3, currentFileName: "书名.txt"),
+                countText: "2/3", statusText: "正在导入", isCancelling: false, outcome: nil,
+                onCancel: {}, onMinimize: {}, onDone: {})
+            coordinator.synchronize(from: host)
+            XCTAssertTrue(host.presentedViewController === alert, "扫描转导入不能重建弹窗")
+            XCTAssertTrue(alert.actions.first === cancel)
+            XCTAssertEqual(cancel.style, .cancel)
+            XCTAssertTrue(cancel.isEnabled)
+            XCTAssertEqual(alert.view.tintColor, color)
+            XCTAssertEqual(alert.view.tintAdjustmentMode, .normal)
+            XCTAssertEqual(alert.message, "书名.txt\n2/3")
+        }
     }
 
     @MainActor
@@ -3649,6 +3718,14 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(cancelled.summaryMessage, String(format: NSLocalizedString("import.batch.result.summary", comment: ""), 1, 1, 0, 0))
         XCTAssertFalse(cancelled.summaryMessage.contains("已保留"))
         XCTAssertFalse(cancelled.summaryMessage.hasPrefix("\n"))
+    }
+
+    func testOnlySuccessfullyScannedEmptyFolderShowsEmptyMessage() {
+        let empty = ImportBatchSummary(totalCount: 0, importedBooks: [], duplicateBooks: [], failures: [])
+        let message = NSLocalizedString("import.batch.result.empty", comment: "")
+        XCTAssertTrue(LibraryBatchImportOutcome(summary: empty).summaryMessage.contains(message))
+        XCTAssertFalse(LibraryBatchImportOutcome(summary: empty, wasCancelled: true).summaryMessage.contains(message))
+        XCTAssertFalse(LibraryBatchImportOutcome(summary: empty, errorMessage: "无法读取目录").summaryMessage.contains(message))
     }
 
     @MainActor
@@ -3787,6 +3864,8 @@ final class ReaderV2CoreTests: XCTestCase {
             model.minimizeBatchImport()
             try await waitForReviewGate(gate)
             try await waitForImportUI { model.batchRefreshRevision > 0 }
+            XCTAssertLessThanOrEqual(model.batchRefreshRevision, completedCount, "刷新通知不得多于实际成功提交数")
+            XCTAssertFalse(model.importProgressStatusText.contains("iCloud"))
             XCTAssertTrue(model.isBatchImporting, "不能等整批结束才刷新书架")
             await model.loadBooks(repository: repository, scope: model.currentScope)
             XCTAssertEqual(model.books.count, completedCount)
@@ -11208,4 +11287,10 @@ private final class ShelfInteractionTestTable: UITableView {
     var simulatesDecelerating = false
     override var isDragging: Bool { simulatesDragging || super.isDragging }
     override var isDecelerating: Bool { simulatesDecelerating || super.isDecelerating }
+}
+
+@MainActor
+private final class ShelfGridInteractionTestCollection: UICollectionView {
+    var simulatesTracking = false
+    override var isTracking: Bool { simulatesTracking || super.isTracking }
 }

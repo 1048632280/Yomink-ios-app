@@ -30,7 +30,6 @@ struct LibraryView: View {
     @State private var readerNavigationSessionID = UUID()
     @State private var navigationBarHeight: CGFloat = 44
     @State private var measuredDrawerWidth: CGFloat = 0
-    @State private var gridPosition = BookShelfGridPosition()
     @State private var batchShelfReloadTask: Task<Void, Never>?
 
     init() {
@@ -159,7 +158,6 @@ struct LibraryView: View {
         .onChange(of: selectedScope) { _ in
             batchShelfReloadTask?.cancel()
             batchShelfReloadTask = nil
-            gridPosition.cancelPendingRestore()
         }
         .onReceive(NotificationCenter.default.publisher(for: .localTextBookImported)) { _ in
             viewModel.exitSelection()
@@ -848,69 +846,27 @@ struct LibraryView: View {
     }
 
     private var bookGridView: some View {
-        ScrollViewReader { reader in
-            ScrollView {
-                LazyVGrid(
-                    columns: Self.bookGridColumns,
-                    spacing: BookGridStyle.rowSpacing
-                ) {
-                    ForEach(viewModel.books) { book in
-                        Group {
-                            if isFavoritesScope {
-                                BookShelfItemButton(
-                                    isSelected: false,
-                                    content: {
-                                        BookGridItemView(
-                                            book: book,
-                                            isSelecting: false,
-                                            isSelected: false
-                                        )
-                                    },
-                                    action: {
-                                        handleBookTap(book)
-                                    }
-                                )
-                                .contextMenu {
-                                    favoriteBookContextMenu(for: book)
-                                }
-                                .buttonStyle(.plain)
-                            } else {
-                                BookShelfItemButton(
-                                    isSelected: viewModel.selectedBookIDs.contains(book.id),
-                                    content: {
-                                        BookGridItemView(
-                                            book: book,
-                                            isSelecting: viewModel.isSelecting,
-                                            isSelected: viewModel.selectedBookIDs.contains(book.id),
-                                            hasSelection: !viewModel.selectedBookIDs.isEmpty
-                                        )
-                                    },
-                                    action: {
-                                        handleBookTap(book)
-                                    },
-                                    longPressAction: viewModel.isSelecting || viewModel.isBusy ? nil : {
-                                        beginBookSelection(with: book.id)
-                                    }
-                                )
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .id(book.id)
-                        .background(BookShelfGridItemMarker(bookID: book.id, position: gridPosition))
-                    }
-                }
-                .animation(reduceMotion || gridPosition.hasPendingRestore ? nil : BookShelfInteraction.reorderAnimation, value: viewModel.books)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 24)
-            }
-            .background(LibraryPageStyle.background)
-            .onChange(of: viewModel.books) { books in
-                guard gridPosition.canRestore else { gridPosition.cancelPendingRestore(); return }
-                guard let id = gridPosition.pendingBookID else { return }
-                guard books.contains(where: { $0.id == id }) else { gridPosition.cancelPendingRestore(); return }
-                reader.scrollTo(id, anchor: .top)
-                DispatchQueue.main.async { gridPosition.restoreAfterUpdate() }
-            }
+        BookShelfGrid(books: viewModel.books, positionContext: selectedScope.settingsKey,
+            isSelecting: viewModel.isSelecting, selectedIDs: viewModel.selectedBookIDs,
+            itemContent: { book in AnyView(gridItem(book)) })
+    }
+
+    @ViewBuilder
+    private func gridItem(_ book: Book) -> some View {
+        if isFavoritesScope {
+            BookShelfItemButton(isSelected: false, content: {
+                BookGridItemView(book: book, isSelecting: false, isSelected: false)
+            }, action: { handleBookTap(book) })
+            .contextMenu { favoriteBookContextMenu(for: book) }
+            .buttonStyle(.plain)
+        } else {
+            BookShelfItemButton(isSelected: viewModel.selectedBookIDs.contains(book.id), content: {
+                BookGridItemView(book: book, isSelecting: viewModel.isSelecting,
+                    isSelected: viewModel.selectedBookIDs.contains(book.id), hasSelection: !viewModel.selectedBookIDs.isEmpty)
+            }, action: { handleBookTap(book) }, longPressAction: viewModel.isSelecting || viewModel.isBusy ? nil : {
+                beginBookSelection(with: book.id)
+            })
+            .buttonStyle(.plain)
         }
     }
 
@@ -1171,17 +1127,13 @@ struct LibraryView: View {
                 var observedRevision: Int
                 repeat {
                     observedRevision = viewModel.batchRefreshRevision
-                    // 网格正在拖动或惯性滚动时先合并刷新，不能用 scrollTo 打断手势。
-                    while gridPosition.isUserScrolling {
-                        do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
-                    }
                     guard !Task.isCancelled else { return }
-                    gridPosition.cancelPendingRestore()
-                    gridPosition.captureBeforeUpdate()
-                    let previousBooks = viewModel.books
                     await viewModel.loadBooks(repository: services.libraryRepository, scope: selectedScope)
                     guard !Task.isCancelled else { return }
-                    if viewModel.books == previousBooks { gridPosition.cancelPendingRestore() }
+                    // 查询完成后的变更交给列表/网格各自的系统快照队列，不再在此改动滚动偏移。
+                    if observedRevision != viewModel.batchRefreshRevision {
+                        do { try await Task.sleep(nanoseconds: 400_000_000) } catch { return }
+                    }
                 } while !Task.isCancelled && observedRevision != viewModel.batchRefreshRevision
                 batchShelfReloadTask = nil
             }
@@ -1205,7 +1157,7 @@ struct LibraryView: View {
     }
 
     private func handleBookTap(_ book: Book) {
-        guard !viewModel.isBusy else { return }
+        guard !viewModel.isBusy, viewModel.books.contains(where: { $0.id == book.id }) else { return }
         environment.cancelStartupReading()
         if viewModel.isSelecting && !isFavoritesScope {
             viewModel.toggleSelection(for: book.id)
@@ -1471,15 +1423,6 @@ struct LibraryView: View {
         response: 0.28,
         dampingFraction: 0.9,
         blendDuration: 0.02
-    )
-
-    private static let bookGridColumns = Array(
-        repeating: GridItem(
-            .flexible(),
-            spacing: BookGridStyle.columnSpacing,
-            alignment: .top
-        ),
-        count: 3
     )
 
     // Use the system type directly. A dynamic "txt" UTType can make Files keep
