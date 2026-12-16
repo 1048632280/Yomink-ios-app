@@ -28,7 +28,6 @@ final class LibraryViewModel: ObservableObject {
     @Published private(set) var showsBatchImportCard = false
     @Published private(set) var batchImportOutcome: LibraryBatchImportOutcome?
     @Published private(set) var batchRefreshRevision = 0
-    private var currentImportTask: Task<Void, Never>?
     private var batchImportTask: Task<Void, Never>?
     private var batchExpirationTask: Task<Void, Never>?
     private var batchShelfPublishTask: Task<Void, Never>?
@@ -440,23 +439,18 @@ final class LibraryViewModel: ObservableObject {
         showsBatchImportCard = false
         isImporting = true
         importTargetGroupID = targetGroupID
-        currentImportTask = Task {
+        Task {
             do {
                 importPreview = try await importService.previewImport(from: url)
                 try Task.checkCancellation()
-                currentImportTask = nil
             } catch {
                 if !Task.isCancelled {
                     showError(error, title: "import.error.title")
-                    currentImportTask = nil
                     importTargetGroupID = nil
                     onFailure()
                 }
             }
             isImporting = false
-            if Task.isCancelled {
-                currentImportTask = nil
-            }
         }
         return true
     }

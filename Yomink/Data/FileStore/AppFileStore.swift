@@ -87,10 +87,6 @@ final class AppFileStore: @unchecked Sendable {
             .appendingPathComponent("content.txt", isDirectory: false)
     }
 
-    func removeBookFiles(id bookID: UUID) throws {
-        try Self.removeBookFiles(at: bookDirectoryURL(for: bookID))
-    }
-
     func stageBookFilesForDeletion(id bookID: UUID) throws -> URL? {
         let bookDirectoryURL = bookDirectoryURL(for: bookID)
         guard FileManager.default.fileExists(atPath: bookDirectoryURL.path) else {

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       scan_ref:
-        description: '待扫描的提交、分支或标签；留空使用本次触发提交'
+        description: '待扫描的完整提交 SHA、分支或标签；留空使用本次触发提交'
         required: false
         type: string
 

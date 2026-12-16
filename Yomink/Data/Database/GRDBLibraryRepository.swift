@@ -251,15 +251,6 @@ struct GRDBLibraryRepository: LibraryRepository {
         }
     }
 
-    func setBookTags(bookID: UUID, tagIDs: Set<UUID>) async throws {
-        try await database.writer.write { db in
-            guard try Row.fetchOne(db, sql: "SELECT 1 FROM books WHERE id = ?", arguments: [bookID.uuidString]) != nil else {
-                throw Self.bookNotFoundError()
-            }
-            try Self.replaceBookTags(db, bookID: bookID, tagIDs: tagIDs)
-        }
-    }
-
     private static func replaceBookTags(_ db: Database, bookID: UUID, tagIDs: Set<UUID>) throws {
         try db.execute(sql: "DELETE FROM book_tags WHERE bookId = ?", arguments: [bookID.uuidString])
         let createdAt = DatabaseDateFormatter.string(from: Date())
@@ -424,15 +415,6 @@ struct GRDBLibraryRepository: LibraryRepository {
 
             return book
         }
-    }
-
-    func updateBookDetails(
-        id: UUID,
-        title: String,
-        author: String?,
-        intro: String?
-    ) async throws -> Book {
-        try await updateBookDetails(id: id, title: title, author: author, intro: intro, tagIDs: nil)
     }
 
     func updateBookDetails(

@@ -162,7 +162,7 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
         currentPageModel = pageModel
     }
 
-    func readerSpineLocation(for orientation: UIInterfaceOrientation) -> UIPageViewController.SpineLocation {
+    func readerSpineLocation(for _: UIInterfaceOrientation) -> UIPageViewController.SpineLocation {
         .min
     }
 

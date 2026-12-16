@@ -1277,7 +1277,7 @@ final class BookSearchEscapingTests: XCTestCase {
         }
         let initialResults = try await repository.searchBooks(keyword: "dldl", sortOrder: .importedAt)
         XCTAssertEqual(initialResults.map(\.id), [first.id])
-        _ = try await repository.updateBookDetails(id: first.id, title: "长安音乐", author: "斗罗大陆", intro: "douluo")
+        _ = try await repository.updateBookDetails(id: first.id, title: "长安音乐", author: "斗罗大陆", intro: "douluo", tagIDs: nil)
         let oldTitle = try await repository.searchBooks(keyword: "dldl", sortOrder: .lastReadAt)
         let renamed = try await repository.searchBooks(keyword: "cayy", sortOrder: .lastReadAt)
         let authorOnly = try await repository.searchBooks(keyword: "douluo", sortOrder: .lastReadAt)
@@ -1312,7 +1312,7 @@ final class BookSearchEscapingTests: XCTestCase {
 
         let tag = try await repository.createTag(name: "仙侠")
         let duplicateTag = try await repository.createTag(name: "  仙侠  ")
-        try await repository.setBookTags(bookID: firstBook.id, tagIDs: [tag.id])
+        _ = try await repository.updateBookDetails(id: firstBook.id, title: firstBook.title, author: firstBook.author, intro: firstBook.intro, tagIDs: [tag.id])
 
         let firstBookTags = try await repository.fetchTags(bookID: firstBook.id)
         let secondBookTags = try await repository.fetchTags(bookID: secondBook.id)
@@ -1329,7 +1329,7 @@ final class BookSearchEscapingTests: XCTestCase {
         XCTAssertEqual(usages.first?.bookCount, 1)
         XCTAssertEqual(taggedBooks.map(\.id), [firstBook.id])
 
-        try await repository.setBookTags(bookID: firstBook.id, tagIDs: [])
+        _ = try await repository.updateBookDetails(id: firstBook.id, title: firstBook.title, author: firstBook.author, intro: firstBook.intro, tagIDs: [])
         let clearedTags = try await repository.fetchTags(bookID: firstBook.id)
         let clearedUsages = try await repository.fetchTagsWithUsage()
         let clearedUsage = clearedUsages.first { $0.id == tag.id }
@@ -2084,7 +2084,7 @@ final class ModuleReviewPersistenceTests: XCTestCase {
         let book = try await repository.insertImportedBook(makeDraft())
         let tag = try await repository.createTag(name: "原标签")
         let other = try await repository.createTag(name: "Other")
-        try await repository.setBookTags(bookID: book.id, tagIDs: [tag.id])
+        _ = try await repository.updateBookDetails(id: book.id, title: book.title, author: book.author, intro: book.intro, tagIDs: [tag.id])
         let original = try await repository.fetchTags(bookID: book.id)
         try await repository.renameTag(id: tag.id, name: "  新标签  ")
         let tags = try await repository.fetchTags(bookID: book.id)
@@ -2111,7 +2111,7 @@ final class ModuleReviewPersistenceTests: XCTestCase {
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await repository.insertImportedBook(makeDraft())
         let tag = try await repository.createTag(name: "原标签")
-        try await repository.setBookTags(bookID: book.id, tagIDs: [tag.id])
+        _ = try await repository.updateBookDetails(id: book.id, title: book.title, author: book.author, intro: book.intro, tagIDs: [tag.id])
         do {
             _ = try await repository.updateBookDetails(
                 id: book.id, title: "不应提交", author: "新作者", intro: "新简介", tagIDs: [UUID()]
@@ -2132,7 +2132,7 @@ final class ModuleReviewPersistenceTests: XCTestCase {
         _ = try await repository.updateBookDetails(
             id: book.id, title: "新标题", author: nil, intro: nil, tagIDs: [tag.id]
         )
-        _ = try await repository.updateBookDetails(id: book.id, title: "保留标签", author: nil, intro: nil)
+        _ = try await repository.updateBookDetails(id: book.id, title: "保留标签", author: nil, intro: nil, tagIDs: nil)
         let preserved = try await repository.fetchTags(bookID: book.id)
         XCTAssertEqual(preserved.map(\.id), [tag.id])
         _ = try await repository.updateBookDetails(

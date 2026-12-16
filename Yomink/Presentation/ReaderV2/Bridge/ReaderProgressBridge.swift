@@ -29,7 +29,6 @@ struct ReaderProgressBridge: Sendable {
             pageIndex: progress.pageIndex,
             pageCount: progress.pageCount,
             usesPageIndex: progress.usesPageIndex,
-            paginationSignature: progress.paginationSignature,
             originalByteOffset: Int(progress.chapterOffset)
         )
     }

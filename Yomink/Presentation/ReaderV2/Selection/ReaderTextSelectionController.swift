@@ -10,7 +10,6 @@ final class ReaderTextSelectionController: NSObject, UIGestureRecognizerDelegate
     private let isSelectionEnabled: () -> Bool
     private let menuItems: [UIMenuItem]
 
-    private var longPressGesture: UILongPressGestureRecognizer?
     private weak var selectedTextView: TextReadView?
     private var overlayView: ReaderTextSelectionOverlayView?
     private var magnifierView: ReaderSelectionMagnifierView?
@@ -77,7 +76,6 @@ final class ReaderTextSelectionController: NSObject, UIGestureRecognizerDelegate
         gesture.minimumPressDuration = 0.42
         gesture.cancelsTouchesInView = false
         hostView.addGestureRecognizer(gesture)
-        longPressGesture = gesture
     }
 
     @objc private func longPressRecognized(_ recognizer: UILongPressGestureRecognizer) {

@@ -4821,7 +4821,7 @@ final class ReaderV2CoreTests: XCTestCase {
         let map = ReaderTextFilter.identityFilteredText(for: text)
         let model = readerV2PageModel(pageIndex: 0, pageCount: 1)
         let attributed = NSAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: 18)])
-        let section = ReaderScrollSection(chapterIndex: 0, title: "章节", timestamp: Date(),
+        let section = ReaderScrollSection(chapterIndex: 0, title: "章节",
             items: [attributed], heights: [4000], pageModels: [model], fullProgresses: [0],
             sourceRanges: [NSRange(location: 0, length: attributed.length)], sourceLengths: [attributed.length],
             positionMap: map, chapterByteLength: text.utf8.count)
@@ -4853,7 +4853,7 @@ final class ReaderV2CoreTests: XCTestCase {
             let attributed = NSAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: 18)])
             let model = ReaderPageModel(chapterCount: 2, chapterIndex: index, pageCount: 1, pageIndex: 0,
                 chapterProgress: 0, usesPageIndex: false, originalByteOffset: 0)
-            return ReaderScrollSection(chapterIndex: index, title: "章节", timestamp: Date(),
+            return ReaderScrollSection(chapterIndex: index, title: "章节",
                 items: [attributed], heights: [index == 0 ? 240 : 2000], pageModels: [model], fullProgresses: [Double(index) / 2],
                 sourceRanges: [NSRange(location: 0, length: attributed.length)], sourceLengths: [attributed.length],
                 positionMap: ReaderTextFilter.identityFilteredText(for: text), chapterByteLength: text.utf8.count)
@@ -6163,7 +6163,7 @@ final class ReaderV2CoreTests: XCTestCase {
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let imported = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
             .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
-        let book = try await repository.updateBookDetails(id: imported.id, title: imported.title, author: nil, intro: nil)
+        let book = try await repository.updateBookDetails(id: imported.id, title: imported.title, author: nil, intro: nil, tagIDs: nil)
         var saved: Book?
         let page = ReaderBookDetailViewController(book: book, repository: repository,
             chapters: fixture.chapters, selectedChapterIndex: 0,
@@ -6404,9 +6404,9 @@ final class ReaderV2CoreTests: XCTestCase {
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let imported = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
             .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
-        let book = try await repository.updateBookDetails(id: imported.id, title: imported.title, author: nil, intro: nil)
+        let book = try await repository.updateBookDetails(id: imported.id, title: imported.title, author: nil, intro: nil, tagIDs: nil)
         let tag = try await repository.createTag(name: "原有标签")
-        try await repository.setBookTags(bookID: book.id, tagIDs: [tag.id])
+        _ = try await repository.updateBookDetails(id: book.id, title: book.title, author: book.author, intro: book.intro, tagIDs: [tag.id])
         let attempts = TagLoadAttempts()
         let delayed = ModuleReviewRepository(base: repository, tagLoadAttempts: attempts)
         var saved: Book?
@@ -6480,7 +6480,7 @@ final class ReaderV2CoreTests: XCTestCase {
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
             .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let tag = try await repository.createTag(name: "已有标签")
-        try await repository.setBookTags(bookID: book.id, tagIDs: [tag.id])
+        _ = try await repository.updateBookDetails(id: book.id, title: book.title, author: book.author, intro: book.intro, tagIDs: [tag.id])
         let gate = ModuleReviewGate()
         addTeardownBlock { await gate.release() }
         let delayed = ModuleReviewRepository(base: repository, tagsGate: gate)
@@ -9248,7 +9248,7 @@ final class ReaderV2CoreTests: XCTestCase {
         func section(_ chapter: Int) -> ReaderScrollSection {
             let model = ReaderPageModel(chapterCount: 4, chapterIndex: chapter, pageCount: 1,
                 pageIndex: 0, chapterProgress: 0, usesPageIndex: false)
-            return ReaderScrollSection(chapterIndex: chapter, title: "章节\(chapter)", timestamp: Date(),
+            return ReaderScrollSection(chapterIndex: chapter, title: "章节\(chapter)",
                 items: [NSAttributedString(string: String(repeating: "测试正文用于精确滚动锚点。\n", count: 80),
                     attributes: [.font: UIFont.systemFont(ofSize: 18)])], heights: [2400], pageModels: [model], fullProgresses: [0])
         }
@@ -9377,7 +9377,7 @@ final class ReaderV2CoreTests: XCTestCase {
         func section(_ chapter: Int, page: Int) -> ReaderScrollSection {
             let model = ReaderPageModel(chapterCount: 4, chapterIndex: chapter, pageCount: 2,
                 pageIndex: page, chapterProgress: 0, usesPageIndex: true)
-            return ReaderScrollSection(chapterIndex: chapter, title: "章节\(chapter)", timestamp: Date(),
+            return ReaderScrollSection(chapterIndex: chapter, title: "章节\(chapter)",
                 items: [NSAttributedString(string: "正文", attributes: [.font: UIFont.systemFont(ofSize: 18)])],
                 heights: [1000], pageModels: [model], fullProgresses: [0])
         }
@@ -9437,7 +9437,7 @@ final class ReaderV2CoreTests: XCTestCase {
             func section(_ index: Int) -> ReaderScrollSection {
                 let model = ReaderPageModel(chapterCount: 3, chapterIndex: index, pageCount: 1,
                     pageIndex: 0, chapterProgress: 0, usesPageIndex: false)
-                return ReaderScrollSection(chapterIndex: index, title: "章节", timestamp: Date(),
+                return ReaderScrollSection(chapterIndex: index, title: "章节",
                     items: [NSAttributedString(string: "正文")], heights: [1200], pageModels: [model], fullProgresses: [0])
             }
             container.reload(sections: [section(0)], layout: .phone, theme: .dark)
@@ -9471,7 +9471,7 @@ final class ReaderV2CoreTests: XCTestCase {
         let map = ReaderTextFilter.identityFilteredText(for: text + text + text)
         let attributed = NSAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: 18)])
         let length = attributed.length
-        let sections = [ReaderScrollSection(chapterIndex: 0, title: "章节", timestamp: Date(),
+        let sections = [ReaderScrollSection(chapterIndex: 0, title: "章节",
             items: [attributed, attributed, attributed], heights: [300, 300, 1000],
             pageModels: (0..<3).map { ReaderPageModel(chapterCount: 1, chapterIndex: 0, pageCount: 3,
                 pageIndex: $0, chapterProgress: Double($0) / 3, usesPageIndex: false,
@@ -9501,7 +9501,6 @@ final class ReaderV2CoreTests: XCTestCase {
         let section = ReaderScrollSection(
             chapterIndex: 0,
             title: "滚动章节",
-            timestamp: Date(timeIntervalSince1970: 0),
             items: [
                 NSAttributedString(string: "第一页"),
                 NSAttributedString(string: "第二页")
@@ -9609,7 +9608,6 @@ final class ReaderV2CoreTests: XCTestCase {
         let section = ReaderScrollSection(
             chapterIndex: 0,
             title: "Chapter",
-            timestamp: Date(timeIntervalSince1970: 0),
             items: [
                 NSAttributedString(string: "first page text"),
                 NSAttributedString(string: "second page text")
@@ -11103,7 +11101,6 @@ final class ReaderV2CoreTests: XCTestCase {
         return ReaderScrollSection(
             chapterIndex: chapterIndex,
             title: text,
-            timestamp: Date(timeIntervalSince1970: Double(chapterIndex)),
             items: [attributed],
             heights: [120],
             pageModels: [model],
@@ -11396,10 +11393,6 @@ private struct ModuleReviewRepository: LibraryRepository {
         try await base.deleteTag(id: id)
     }
 
-    func setBookTags(bookID: UUID, tagIDs: Set<UUID>) async throws {
-        try await base.setBookTags(bookID: bookID, tagIDs: tagIDs)
-    }
-
     func fetchGroups() async throws -> [BookGroup] {
         if let groupReadAttempts { try await groupReadAttempts.read() }
         return try await base.fetchGroups()
@@ -11439,10 +11432,6 @@ private struct ModuleReviewRepository: LibraryRepository {
     func setBookFavorite(id: UUID, isFavorite: Bool) async throws -> Book {
         if let favoriteGate { await favoriteGate.wait() }
         return try await base.setBookFavorite(id: id, isFavorite: isFavorite)
-    }
-
-    func updateBookDetails(id: UUID, title: String, author: String?, intro: String?) async throws -> Book {
-        return try await base.updateBookDetails(id: id, title: title, author: author, intro: intro)
     }
 
     func updateBookDetails(id: UUID, title: String, author: String?, intro: String?, tagIDs: Set<UUID>?) async throws -> Book {

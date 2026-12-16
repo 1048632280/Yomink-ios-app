@@ -52,7 +52,6 @@ protocol LibraryRepository: Sendable {
     func createTag(name: String) async throws -> BookTag
     func renameTag(id: UUID, name: String) async throws
     func deleteTag(id: UUID) async throws
-    func setBookTags(bookID: UUID, tagIDs: Set<UUID>) async throws
     func fetchGroups() async throws -> [BookGroup]
     func createGroup(name: String) async throws -> BookGroup
     func renameGroup(id: UUID, name: String) async throws
@@ -61,12 +60,6 @@ protocol LibraryRepository: Sendable {
     func moveBooks(ids: Set<UUID>, to groupID: UUID?) async throws
     func setBookPinned(id: UUID, isPinned: Bool) async throws
     func setBookFavorite(id: UUID, isFavorite: Bool) async throws -> Book
-    func updateBookDetails(
-        id: UUID,
-        title: String,
-        author: String?,
-        intro: String?
-    ) async throws -> Book
     // 元数据与标签在同一事务中提交，避免部分保存。
     func updateBookDetails(
         id: UUID,

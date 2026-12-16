@@ -769,7 +769,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         textSelectionController?.clearSelection(hidesMenu: hidesMenu)
     }
 
-    @objc private func readerSelectionCopy(_ sender: Any?) {
+    @objc private func readerSelectionCopy(_: Any?) {
         let text = textSelectionController?.selectedTextForCopy() ?? ""
         guard text.isEmpty == false else {
             clearTextSelection()
@@ -779,7 +779,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         clearTextSelection()
     }
 
-    @objc private func readerSelectionSearch(_ sender: Any?) {
+    @objc private func readerSelectionSearch(_: Any?) {
         let keyword = textSelectionController?.selectedTextForSearch() ?? ""
         guard keyword.isEmpty == false else {
             clearTextSelection()
@@ -789,7 +789,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         showContentSearch(initialKeyword: keyword)
     }
 
-    @objc private func readerSelectionFilter(_ sender: Any?) {
+    @objc private func readerSelectionFilter(_: Any?) {
         let source = textSelectionController?.selectedTextForFilter() ?? ""
         guard source.isEmpty == false else {
             clearTextSelection()
@@ -1423,7 +1423,6 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         return ReaderScrollSection(
             chapterIndex: chapterIndex,
             title: chapterTitle(at: chapterIndex),
-            timestamp: Date(timeIntervalSince1970: Double(chapterIndex)),
             items: result.pages.map(\.attributedText),
             heights: heights,
             pageModels: pageModels,

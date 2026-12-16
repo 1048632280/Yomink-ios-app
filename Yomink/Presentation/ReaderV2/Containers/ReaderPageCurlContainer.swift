@@ -131,7 +131,7 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
         scheduleCurrentBackPagePreparation(after: completed ? 0.22 : 0.08)
     }
 
-    override func readerSpineLocation(for orientation: UIInterfaceOrientation) -> UIPageViewController.SpineLocation {
+    override func readerSpineLocation(for _: UIInterfaceOrientation) -> UIPageViewController.SpineLocation {
         pageViewController.isDoubleSided = true
         return .min
     }

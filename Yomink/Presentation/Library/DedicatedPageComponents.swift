@@ -10,7 +10,6 @@ enum LibraryPageStyle {
     static let cardInset: CGFloat = 14
     static let cardRadius: CGFloat = 8
     static let rowHeight: CGFloat = 50
-    static let rowSpacing: CGFloat = 12
 }
 
 extension View {
@@ -235,18 +234,6 @@ struct LibrarySelectionSheet<Content: View>: UIViewControllerRepresentable {
         }
     }
 }
-
-extension String {
-    var dedicatedFirstBookCoverCharacter: Character? {
-        trimmingCharacters(in: .whitespacesAndNewlines)
-            .first { character in
-                character.unicodeScalars.contains { scalar in
-                    CharacterSet.letters.contains(scalar)
-                }
-            }
-    }
-}
-
 
 enum SettingsPageStyle {
     static var separator: some View {

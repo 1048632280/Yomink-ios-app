@@ -3,7 +3,6 @@ import UIKit
 struct ReaderScrollSection {
     var chapterIndex: Int
     var title: String
-    var timestamp: Date
     var items: [NSAttributedString]
     var heights: [CGFloat]
     var pageModels: [ReaderPageModel]

@@ -480,10 +480,6 @@ struct ReaderBatterySnapshot {
     var level: CGFloat
     var state: UIDevice.BatteryState
 
-    var isCharging: Bool {
-        state == .charging || state == .full
-    }
-
     static var current: ReaderBatterySnapshot {
         let rawLevel = UIDevice.current.batteryLevel
         let level = rawLevel >= 0 ? CGFloat(min(max(rawLevel, 0), 1)) : 0

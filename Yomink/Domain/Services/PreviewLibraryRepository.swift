@@ -104,8 +104,6 @@ struct PreviewLibraryRepository: LibraryRepository {
 
     func deleteTag(id: UUID) async throws {}
 
-    func setBookTags(bookID: UUID, tagIDs: Set<UUID>) async throws {}
-
     func fetchGroups() async throws -> [BookGroup] {
         []
     }
@@ -150,7 +148,8 @@ struct PreviewLibraryRepository: LibraryRepository {
         id: UUID,
         title: String,
         author: String?,
-        intro: String?
+        intro: String?,
+        tagIDs _: Set<UUID>?
     ) async throws -> Book {
         var book = try await fetchBooks(scope: .all, sortOrder: .lastReadAt)
             .first { $0.id == id } ?? Book(
@@ -173,16 +172,6 @@ struct PreviewLibraryRepository: LibraryRepository {
         book.author = author
         book.intro = intro
         return book
-    }
-
-    func updateBookDetails(
-        id: UUID,
-        title: String,
-        author: String?,
-        intro: String?,
-        tagIDs: Set<UUID>?
-    ) async throws -> Book {
-        try await updateBookDetails(id: id, title: title, author: author, intro: intro)
     }
 
     func fetchChapters(bookID: UUID) async throws -> [Chapter] {

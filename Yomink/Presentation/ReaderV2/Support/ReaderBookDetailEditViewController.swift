@@ -462,10 +462,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
                 self?.loadAvailableTags()
             }
         )
-        let hostingController = ReaderBookTagPickerHostingController(
-            rootView: picker,
-            navigationActions: navigationActions
-        )
+        let hostingController = UIHostingController(rootView: picker)
         hostingController.title = NSLocalizedString("tags.select.title", comment: "")
         hostingController.navigationItem.largeTitleDisplayMode = .never
         hostingController.navigationItem.rightBarButtonItem = UIBarButtonItem(
@@ -662,20 +659,5 @@ private struct ReaderBookTagPickerHostView: View {
         .onDisappear {
             onSelectionChanged(selectedTagIDs)
         }
-    }
-}
-
-@MainActor
-private final class ReaderBookTagPickerHostingController<Content: View>: UIHostingController<Content> {
-    private let navigationActions: BookTagPickerNavigationActions
-
-    init(rootView: Content, navigationActions: BookTagPickerNavigationActions) {
-        self.navigationActions = navigationActions
-        super.init(rootView: rootView)
-    }
-
-    @available(*, unavailable)
-    required dynamic init?(coder aDecoder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
     }
 }
