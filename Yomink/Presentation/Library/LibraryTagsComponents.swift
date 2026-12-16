@@ -679,14 +679,15 @@ final class LibraryTagsTableController: UITableViewController {
         let animates = !source.snapshot().sectionIdentifiers.isEmpty && !UIAccessibility.isReduceMotionEnabled && view.window != nil
         renderedUsages = model.tagUsages
         isApplying = true
+        // 标题与行同步淡化，不能等删行动画结束后再补一轮淡出。
+        headerAlpha = renderedUsages.isEmpty ? 0 : 1
+        if let header = tableView.headerView(forSection: 1) {
+            UIView.animate(withDuration: animates ? 0.18 : 0, delay: 0,
+                options: [.beginFromCurrentState, .allowUserInteraction]) { header.alpha = self.headerAlpha }
+        }
         source.apply(snapshot, animatingDifferences: animates) { [weak self] in
             guard let self else { return }
             self.isApplying = false
-            // 分区标题同样交叉淡化，不让空列表变成突然出现的第二张卡片。
-            self.headerAlpha = self.renderedUsages.isEmpty ? 0 : 1
-            if let header = self.tableView.headerView(forSection: 1) {
-                UIView.animate(withDuration: animates ? 0.22 : 0) { header.alpha = self.headerAlpha }
-            }
             DispatchQueue.main.async { [weak self] in self?.applyRows() }
         }
     }

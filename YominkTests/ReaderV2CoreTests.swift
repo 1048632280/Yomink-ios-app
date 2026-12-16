@@ -3623,7 +3623,9 @@ final class ReaderV2CoreTests: XCTestCase {
         let settled = expectation(description: "等待标签行淡入完成")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { settled.fulfill() }
         await fulfillment(of: [settled], timeout: 2)
+        let header = try XCTUnwrap(table.headerView(forSection: 1))
         render([])
+        XCTAssertEqual(header.alpha, 0, "标题须在删除开始时淡出，不能等行删除完成后再开始")
         try await waitForImportUI { table.numberOfRows(inSection: 1) == 0 }
         XCTAssertTrue(table.cellForRow(at: IndexPath(row: 0, section: 0)) === cloudCell)
         XCTAssertEqual(cloud.frame, frame)
@@ -4944,6 +4946,9 @@ final class ReaderV2CoreTests: XCTestCase {
             controller.view.layoutIfNeeded()
             let table = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UITableView }.first)
             let search = try XCTUnwrap(controller.view.subviews.flatMap(\.subviews).compactMap { $0 as? UISearchBar }.first)
+            search.layoutIfNeeded()
+            XCTAssertGreaterThanOrEqual(search.searchTextField.bounds.height, SearchFieldStyle.height - 1,
+                "目录搜索输入框不能被背景图压缩")
             let container = try XCTUnwrap(search.superview)
             let originalFrame = search.convert(search.bounds, to: controller.view)
             XCTAssertNil(table.tableHeaderView)
@@ -4985,6 +4990,9 @@ final class ReaderV2CoreTests: XCTestCase {
                 child.view.addSubview(bar)
                 bar.layoutIfNeeded()
                 let fieldImage = try XCTUnwrap(bar.searchFieldBackgroundImage(for: .normal))
+                XCTAssertEqual(fieldImage.size.height, SearchFieldStyle.height,
+                    "搜索框背景图必须保留完整输入高度，不能使用过矮的方形切片")
+                XCTAssertGreaterThanOrEqual(bar.searchTextField.bounds.height, SearchFieldStyle.height - 1)
                 let expected = SearchFieldStyle.fillColor.resolvedColor(with: traits)
                 XCTAssertEqual(expected.cgColor.alpha, 1)
                 let format = UIGraphicsImageRendererFormat()
@@ -5734,6 +5742,10 @@ final class ReaderV2CoreTests: XCTestCase {
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
         controller.view.layoutIfNeeded()
+        let search = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UISearchBar }.first)
+        search.layoutIfNeeded()
+        XCTAssertGreaterThanOrEqual(search.searchTextField.bounds.height, SearchFieldStyle.height - 1,
+            "内容搜索输入框不能被背景图压缩")
         let table = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UITableView }.first)
         let footer = try XCTUnwrap(table.tableFooterView as? UIButton)
         for _ in 0..<200 {

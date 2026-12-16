@@ -16,12 +16,13 @@ enum SearchFieldStyle {
     }
 
     @MainActor static func backgroundImage(traits: UITraitCollection) -> UIImage {
-        let diameter = cornerRadius * 2 + 2
+        // UISearchBar 会参考背景图高度布局输入框，不能用 22pt 方形切片压缩系统输入框。
+        let size = CGSize(width: cornerRadius * 2 + 2, height: height)
         let format = UIGraphicsImageRendererFormat()
         format.scale = max(1, traits.displayScale)
-        let image = UIGraphicsImageRenderer(size: CGSize(width: diameter, height: diameter), format: format).image { _ in
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
             fillColor.resolvedColor(with: traits).setFill()
-            UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: diameter, height: diameter),
+            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size),
                 cornerRadius: cornerRadius).fill()
         }
         return image.resizableImage(withCapInsets: UIEdgeInsets(top: cornerRadius, left: cornerRadius,
