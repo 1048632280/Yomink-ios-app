@@ -78,7 +78,7 @@ struct LibraryTextPrompt: UIViewControllerRepresentable {
         if controller.viewIfLoaded?.window != nil { context.coordinator.present(from: controller) }
     }
     static func dismantleUIViewController(_ controller: Controller, coordinator: Coordinator) {
-        controller.presentedViewController?.dismiss(animated: false)
+        coordinator.tearDown()
     }
 
     final class Controller: UIViewController {
@@ -89,10 +89,25 @@ struct LibraryTextPrompt: UIViewControllerRepresentable {
     final class Coordinator: NSObject {
         var parent: LibraryTextPrompt
         private var didPresent = false
+        private var isTornDown = false
+        private var isRetryScheduled = false
+        private weak var presentedAlert: UIAlertController?
         private weak var confirmButton: UIAlertAction?
         init(parent: LibraryTextPrompt) { self.parent = parent }
         func present(from controller: UIViewController) {
-            guard !didPresent, controller.presentedViewController == nil else { return }
+            guard !didPresent, !isTornDown else { return }
+            guard controller.viewIfLoaded?.window != nil, controller.transitionCoordinator == nil else {
+                retryPresentation(from: controller)
+                return
+            }
+            var ancestor: UIViewController? = controller
+            while let current = ancestor {
+                guard current.presentedViewController == nil, !current.isBeingDismissed else {
+                    retryPresentation(from: controller)
+                    return
+                }
+                ancestor = current.parent
+            }
             didPresent = true
             let alert = UIAlertController(
                 title: NSLocalizedString(parent.titleKey, comment: ""),
@@ -114,13 +129,28 @@ struct LibraryTextPrompt: UIViewControllerRepresentable {
             confirm.isEnabled = !parent.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             confirmButton = confirm
             alert.addAction(confirm)
+            presentedAlert = alert
             controller.present(alert, animated: true)
+        }
+        private func retryPresentation(from controller: UIViewController) {
+            guard !isRetryScheduled, !isTornDown else { return }
+            isRetryScheduled = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self, weak controller] in
+                guard let self else { return }
+                self.isRetryScheduled = false
+                if let controller { self.present(from: controller) }
+            }
+        }
+        func tearDown() {
+            isTornDown = true
+            presentedAlert?.dismiss(animated: false)
         }
         func confirm() {
             // 关闭弹窗由 UIKit 负责，保存与清理不依赖二次 dismiss 的完成回调。
+            let request = parent
             DispatchQueue.main.async {
-                self.parent.confirmAction()
-                self.parent.cancelAction()
+                request.confirmAction()
+                request.cancelAction()
             }
         }
         @objc private func textChanged(_ field: UITextField) {

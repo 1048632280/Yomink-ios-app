@@ -34,6 +34,10 @@ struct ReaderV2HostView: UIViewControllerRepresentable {
         )
     }
 
+    static func dismantleUIViewController(_ controller: ReaderV2ViewController, coordinator: ()) {
+        controller.reconcileNavigationRemoval()
+    }
+
     func updateUIViewController(
         _ uiViewController: ReaderV2ViewController,
         context: Context

@@ -203,6 +203,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             systemAppearanceController.deferStatusBarUpdates()
         }
         isViewVisible = true
+        didNotifyNavigationRemoval = false
         rememberReaderNavigation()
         HostingControllerHomeIndicatorBridge.install(in: self)
         refreshHomeIndicatorDeferralPreferences()
@@ -240,13 +241,16 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        guard !didNotifyNavigationRemoval, let navigation = lastReaderNavigation,
-              let page = lastReaderStackController else { return }
-        // UIKit 可能在 didDisappear 返回后才提交导航数组，下一轮主循环再核对真正出栈。
-        // 短暂保留阅读器至核对结束，防止 SwiftUI 拆卸后漏回调；多个离场回调也只通知一次。
+        reconcileNavigationRemoval()
+    }
+
+    func reconcileNavigationRemoval() {
+        guard !didNotifyNavigationRemoval, let navigation = lastReaderNavigation else { return }
+        let page = lastReaderStackController
+        // 外层 HostingController 已释放也表示离栈；SwiftUI 拆卸与消失回调共用一次通知。
         DispatchQueue.main.async { [self, weak navigation] in
-            guard !didNotifyNavigationRemoval, let navigation,
-                  !navigation.viewControllers.contains(where: { $0 === page }) else { return }
+            guard !didNotifyNavigationRemoval, let navigation else { return }
+            if let page, navigation.viewControllers.contains(where: { $0 === page }) { return }
             didNotifyNavigationRemoval = true
             onClose()
         }

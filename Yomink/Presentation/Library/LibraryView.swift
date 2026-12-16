@@ -706,7 +706,7 @@ struct LibraryView: View {
                         repository: services.libraryRepository,
                         onClose: {
                             guard readerNavigationSessionID == sessionID, activeReaderBook?.id == book.id else { return }
-                            closeReaderToShelf()
+                            closeReaderToShelf(cancelsPendingOpen: false)
                         },
                         onStatusBarHiddenChange: { isHidden in
                             guard readerNavigationSessionID == sessionID, activeReaderBook?.id == book.id else { return }
@@ -739,16 +739,18 @@ struct LibraryView: View {
                    navigationDate() < guardUntil {
                     return
                 }
-                closeReaderToShelf()
+                closeReaderToShelf(cancelsPendingOpen: false)
             }
         )
     }
 
-    private func closeReaderToShelf() {
-        // 按钮明确结束阅读，直接复位路由；不依赖外层 SwiftUI dismiss，也不受短时侧滑保护阻挡。
+    private func closeReaderToShelf(cancelsPendingOpen: Bool = true) {
         readerNavigationGuardUntil = nil
-        pendingReaderOpenID = UUID()
-        pendingReaderBook = nil
+        // 旧阅读器的离栈回调可能晚于下一本开书请求，不能取消已经排队的新请求。
+        if cancelsPendingOpen {
+            pendingReaderOpenID = UUID()
+            pendingReaderBook = nil
+        }
         isReaderStatusBarHidden = false
         activeReaderBook = nil
         reloadBooksIfReady()

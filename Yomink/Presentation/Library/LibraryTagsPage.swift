@@ -11,6 +11,7 @@ struct LibraryTagsPage: View {
     @State private var selectedUsage: BookTagUsage?
     @State private var nameEditor: TagNameEditor?
     @State private var nameDraft = ""
+    @State private var nameEditorID = UUID()
     @State private var activeAlert: TagAlert?
     @State private var hasLoadedData = false
     @State private var isLoading = false
@@ -85,7 +86,7 @@ struct LibraryTagsPage: View {
                     titleKey: nameEditor.titleKey, messageKey: "tags.name.message", text: $nameDraft,
                     placeholder: NSLocalizedString("tags.name.placeholder", comment: ""),
                     confirmAction: saveName, cancelAction: cancelNameEditor
-                ).frame(width: 0, height: 0)
+                ).id(nameEditorID).frame(width: 0, height: 0)
             }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -178,12 +179,14 @@ struct LibraryTagsPage: View {
     private func beginCreatingTag() {
         guard !isSaving else { return }
         nameDraft = ""
+        nameEditorID = UUID()
         nameEditor = .new
     }
 
     private func beginRenaming(_ tag: BookTag) {
         guard !isSaving else { return }
         nameDraft = tag.name
+        nameEditorID = UUID()
         nameEditor = .rename(tag)
     }
 

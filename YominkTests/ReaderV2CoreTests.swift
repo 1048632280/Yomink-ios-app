@@ -3174,7 +3174,7 @@ final class ReaderV2CoreTests: XCTestCase {
             for child in controller.children { if let alert = presentedAlert(child) { return alert } }
             return nil
         }
-        try await waitForImportUI { presentedAlert(host) != nil }
+        try await waitForImportUI { presentedAlert(host) != nil && presentedAlert(host)?.isBeingPresented == false }
         let alert = try XCTUnwrap(presentedAlert(host))
         let field = try XCTUnwrap(alert.textFields?.first)
         field.text = "并发创建标签"
@@ -3198,6 +3198,7 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(reads, 2, "旧快照完成后必须补刷一次")
         let tags = try await base.fetchTagsWithUsage()
         XCTAssertEqual(tags.map { $0.tag.name }, ["并发创建标签"])
+        try await waitForImportUI { actions.beginCreatingTag != nil }
         actions.createTagButtonTapped()
         try await waitForImportUI { presentedAlert(host) != nil && presentedAlert(host) !== alert }
         XCTAssertEqual(presentedAlert(host)?.textFields?.first?.text, "")
@@ -3222,16 +3223,26 @@ final class ReaderV2CoreTests: XCTestCase {
         window.rootViewController = navigation
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
+        func hasMountedReader(_ controller: UIViewController) -> Bool {
+            if let reader = controller as? ReaderV2ViewController { return reader.viewIfLoaded?.window != nil }
+            return controller.children.contains { hasMountedReader($0) }
+        }
         navigation.pushViewController(host, animated: false)
-        try await waitForImportUI { host.appearances == 1 }
+        try await waitForImportUI {
+            host.view.layoutIfNeeded()
+            return host.appearances >= 1 && hasMountedReader(host)
+        }
         let detail = UIViewController()
         navigation.pushViewController(detail, animated: false)
-        let turn = expectation(description: "子页离场检查")
-        DispatchQueue.main.async { turn.fulfill() }
-        await fulfillment(of: [turn], timeout: 2)
+        try await waitForImportUI {
+            navigation.topViewController === detail && detail.viewIfLoaded?.window != nil && navigation.transitionCoordinator == nil
+        }
         XCTAssertEqual(closes, 0, "阅读器只是被子页覆盖，不能关闭阅读路由")
+        let appearancesBeforeReturn = host.appearances
         navigation.popViewController(animated: false)
-        try await waitForImportUI { host.appearances == 2 }
+        try await waitForImportUI {
+            navigation.topViewController === host && host.appearances > appearancesBeforeReturn && hasMountedReader(host)
+        }
         navigation.popViewController(animated: false)
         try await waitForImportUI { closes == 1 }
         XCTAssertTrue(navigation.topViewController === shelf)

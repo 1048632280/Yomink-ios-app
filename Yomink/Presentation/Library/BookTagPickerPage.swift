@@ -28,6 +28,7 @@ struct BookTagPickerPage: View {
 
     @State private var tagUsages: [BookTagUsage] = []
     @State private var tagNameEditorPresented = false
+    @State private var tagNameEditorID = UUID()
     @State private var tagNameDraft = ""
     @State private var errorMessage: String?
     @State private var hasLoadedData = false
@@ -141,6 +142,7 @@ struct BookTagPickerPage: View {
                     placeholder: NSLocalizedString("tags.name.placeholder", comment: ""),
                     confirmAction: createTag, cancelAction: cancelCreatingTag
                 )
+                .id(tagNameEditorID)
                 .frame(width: 0, height: 0)
             }
         }
@@ -182,6 +184,8 @@ struct BookTagPickerPage: View {
     private func beginCreatingTag() {
         guard !isSaving else { return }
         tagNameDraft = ""
+        // 即使快速关闭再打开被 SwiftUI 合并，也必须创建新的输入会话。
+        tagNameEditorID = UUID()
         tagNameEditorPresented = true
     }
 
