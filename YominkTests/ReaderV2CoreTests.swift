@@ -1972,9 +1972,9 @@ final class ReaderV2CoreTests: XCTestCase {
     func testFirstAndLastGroupUseFadeInsteadOfHorizontalAutomaticAnimation() async throws {
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let model = LibraryGroupsModel(repository: repository, initialSnapshot: ([], []), onGroupsChanged: { _ in })
-        let controller = LibraryGroupsTableController(model: model)
-        let table = GroupAnimationTestTable(frame: .zero, style: .insetGrouped)
-        controller.tableView = table
+        let controller = GroupAnimationTestController(model: model)
+        controller.loadViewIfNeeded()
+        let table = try XCTUnwrap(controller.tableView as? GroupAnimationTestTable)
         controller.render(onRename: { _ in }, onDelete: { _ in })
         model.saveName("首个分组", groupID: nil)
         await model.waitForPendingWrites()
@@ -1998,9 +1998,9 @@ final class ReaderV2CoreTests: XCTestCase {
         _ = try await repository.createGroup(name: "第二行")
         let model = LibraryGroupsModel(repository: repository, onGroupsChanged: { _ in })
         await model.load()
-        let controller = LibraryGroupsTableController(model: model)
-        let table = GroupAnimationTestTable(frame: .zero, style: .insetGrouped)
-        controller.tableView = table
+        let controller = GroupAnimationTestController(model: model)
+        controller.loadViewIfNeeded()
+        let table = try XCTUnwrap(controller.tableView as? GroupAnimationTestTable)
         controller.render(onRename: { _ in }, onDelete: { _ in })
         model.delete(first)
         await model.waitForPendingWrites()
@@ -11934,6 +11934,14 @@ private final class ShelfGridInteractionTestCollection: UICollectionView {
     var simulatesDecelerating = false
     override var isTracking: Bool { simulatesTracking || super.isTracking }
     override var isDecelerating: Bool { simulatesDecelerating || super.isDecelerating }
+}
+
+@MainActor
+private final class GroupAnimationTestController: LibraryGroupsTableController {
+    override func loadView() {
+        super.loadView()
+        tableView = GroupAnimationTestTable(frame: .zero, style: .insetGrouped)
+    }
 }
 
 @MainActor

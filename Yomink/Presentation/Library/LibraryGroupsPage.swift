@@ -222,7 +222,7 @@ private struct LibraryGroupsTable: UIViewControllerRepresentable {
 }
 
 @MainActor
-final class LibraryGroupsTableController: UITableViewController, UITableViewDragDelegate, UITableViewDropDelegate {
+class LibraryGroupsTableController: UITableViewController, UITableViewDragDelegate, UITableViewDropDelegate {
     private let model: LibraryGroupsModel
     private var groups: [BookGroup] = []
     private var counts: [UUID: Int] = [:]
@@ -266,6 +266,8 @@ final class LibraryGroupsTableController: UITableViewController, UITableViewDrag
             || counts != model.groupCounts || ungroupedCount != model.ungroupedCount
             || hasLoadedData != model.hasLoadedData || loadError != model.loadError
             || showsLoading != statusLoading
+        // reloadData 在离屏时可能尚未建立旧行数，先完成旧快照布局再替换数据执行批量增删。
+        if changed && stableSections { tableView.layoutIfNeeded() }
         groups = model.groups
         counts = model.groupCounts
         ungroupedCount = model.ungroupedCount
