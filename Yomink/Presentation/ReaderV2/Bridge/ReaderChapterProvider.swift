@@ -33,13 +33,4 @@ struct ReaderChapterProvider: Sendable {
         }
         return try ChapterTextReader.readText(book: book, chapter: chapter, fileStore: fileStore)
     }
-
-    func textAsync(forChapterAt index: Int) async throws -> String {
-        guard let chapter = chapter(at: index) else {
-            throw ReaderChapterProviderError.missingChapter
-        }
-        return try await ChapterTextReader.readTextAsync(
-            book: book, chapter: chapter, fileStore: fileStore, priority: .userInitiated
-        )
-    }
 }

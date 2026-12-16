@@ -22,29 +22,6 @@ struct ReaderLayout: Equatable, Sendable {
     var widgetLeft: CGFloat
     var widgetRight: CGFloat
 
-    static let phone = ReaderLayout(
-        topMargin: 50,
-        bottomMargin: 30,
-        leftMargin: 20,
-        rightMargin: 20,
-        lineSpacing: 10,
-        paragraphSpacing: 14,
-        wordSpacing: 0,
-        headIndent: 2,
-        fontSize: 20,
-        fontWeight: 0,
-        titleFontWeight: 3,
-        titleFontSizeOffset: 1,
-        titleLineSpacing: 10,
-        titleParagraphSpacing: 14,
-        titleWordSpacing: 0,
-        widgetTitleTop: 20,
-        widgetTitleLeft: 20,
-        widgetBottom: 13,
-        widgetLeft: 20,
-        widgetRight: 20
-    )
-
     static let notchedPhone = ReaderLayout(
         topMargin: 72,
         bottomMargin: 46,
@@ -66,29 +43,6 @@ struct ReaderLayout: Equatable, Sendable {
         widgetBottom: 27,
         widgetLeft: 20,
         widgetRight: 20
-    )
-
-    static let pad = ReaderLayout(
-        topMargin: 87,
-        bottomMargin: 60,
-        leftMargin: 44,
-        rightMargin: 44,
-        lineSpacing: 10,
-        paragraphSpacing: 14,
-        wordSpacing: 0,
-        headIndent: 2,
-        fontSize: 20,
-        fontWeight: 0,
-        titleFontWeight: 3,
-        titleFontSizeOffset: 1,
-        titleLineSpacing: 10,
-        titleParagraphSpacing: 14,
-        titleWordSpacing: 0,
-        widgetTitleTop: 23,
-        widgetTitleLeft: 44,
-        widgetBottom: 16,
-        widgetLeft: 44,
-        widgetRight: 44
     )
 
     func contentRect(in bounds: CGRect) -> CGRect {

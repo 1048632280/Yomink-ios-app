@@ -68,15 +68,6 @@ final class ReaderTextSelectionController: NSObject, UIGestureRecognizerDelegate
         trimmedSelectedText()
     }
 
-    func refreshSelectionDisplay() {
-        guard let selectedTextView,
-              let selectedRange else {
-            clearSelection()
-            return
-        }
-        updateOverlay(on: selectedTextView, range: selectedRange)
-    }
-
     private func configureLongPressGesture(on hostView: UIView) {
         let gesture = UILongPressGestureRecognizer(
             target: self,

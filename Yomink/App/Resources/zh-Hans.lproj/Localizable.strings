@@ -5,12 +5,9 @@
 "library.drawer.close" = "关闭侧边栏";
 "library.empty.title" = "还没有导入书籍";
 "library.empty.message" = "导入 TXT 后，Yomink 会转换为 UTF-8 正文文件并保存在书架中。";
-"library.viewMode.toggle" = "切换书架视图";
-"library.sort.menu" = "排序";
 "library.sort.lastReadAt" = "最近阅读";
 "library.sort.importedAt" = "导入时间";
 "library.sort.favoriteAt" = "收藏时间";
-"library.selection.title" = "多选";
 "library.selection.exit" = "退出多选";
 "library.selection.count" = "已选 %d 本";
 "library.selection.invert" = "反选";
@@ -50,7 +47,6 @@
 "common.back" = "返回";
 "common.done" = "完成";
 "common.edit" = "编辑";
-"common.add" = "新增";
 "common.new" = "新建";
 "common.ok" = "好";
 "common.confirm" = "确定";
@@ -71,7 +67,6 @@
 "randomPicker.title" = "随机抽取";
 "randomPicker.scope.title" = "抽取范围";
 "randomPicker.scope.ungrouped" = "未分组";
-"randomPicker.scope.count" = "%d本";
 "randomPicker.scope.choose" = "选择范围";
 "randomPicker.scope.emptySummary" = "未选择分组";
 "randomPicker.scope.selectedSummary" = "已选%d个分组 · %d本";
@@ -80,7 +75,6 @@
 "randomPicker.action.read" = "立即阅读";
 "randomPicker.action.redraw" = "重新抽取";
 "randomPicker.empty.message" = "当前范围没有可抽取的书籍";
-"randomPicker.result.placeholder" = "选择范围后开始抽取";
 "randomPicker.history.title" = "抽取记录";
 "randomPicker.history.empty" = "还没有抽中过书";
 "randomPicker.error.title" = "随机抽取失败";
@@ -128,7 +122,6 @@
 "settings.viewMode.grid" = "网格";
 "settings.viewMode.listMode" = "列表模式";
 "settings.viewMode.gridMode" = "网格模式";
-"settings.storage.open" = "查看";
 "settings.error.title" = "设置保存失败";
 
 "storage.title" = "存储管理";
@@ -169,7 +162,6 @@
 "storage.book.delete.action" = "永久删除";
 "groups.empty.message" = "还没有分组。";
 "groups.page.title" = "书架分组";
-"groups.add" = "新建分组";
 "groups.new" = "新建分组";
 "groups.rename" = "重命名分组";
 "groups.name.placeholder" = "分组名称";
@@ -180,14 +172,11 @@
 "groups.section.custom" = "自定义分组";
 "groups.error.title" = "分组操作失败";
 
-"reader.loading" = "正在打开书籍...";
 "reader.close" = "返回书架";
 "reader.bookmark.add" = "添加书签";
 "reader.bookmark.remove" = "取消书签";
 "reader.favorite.add" = "收藏本书";
 "reader.favorite.remove" = "取消收藏";
-"reader.previousPage" = "上一页";
-"reader.nextPage" = "下一页";
 "reader.previousChapter" = "上一章";
 "reader.nextChapter" = "下一章";
 "reader.progress.slider" = "阅读进度";
@@ -205,13 +194,7 @@
 "reader.bookmark.preview.empty" = "当前位置";
 "reader.bookmark.unknownChapter" = "未知章节";
 "reader.bookmark.missingChapter" = "此书签的章节已不存在。";
-"reader.settings.title" = "阅读设置";
-"reader.settings.pageMode" = "翻页";
-"reader.settings.pageMode.paged" = "分页";
-"reader.settings.pageMode.scroll" = "滚动";
 "reader.settings.fontSize" = "字号";
-"reader.settings.fontSize.value" = "%d";
-"reader.settings.fontSize.reset" = "恢复默认字号";
 "reader.settings.theme" = "主题";
 "reader.settings.theme.white" = "纯白";
 "reader.settings.theme.eyeCare" = "护眼";
@@ -318,7 +301,6 @@
 "reader.error.invalidUTF8Content" = "书籍正文无法按 UTF-8 解码。";
 "reader.error.layoutUnavailable" = "阅读页面尺寸还没有准备好。";
 "reader.error.pageUnavailable" = "阅读页面暂时无法显示。";
-"reader.progress.format" = "%@\n本章 %@ · 全书 %@";
 "reader.progress.tooltip.format" = "%@ 第%d页";
 "reader.preview.chapter.title" = "预览章节";
 
@@ -338,9 +320,7 @@
 "import.duplicate.cancel" = "取消";
 "import.progress.message" = "正在导入并转换为 UTF-8...";
 "import.batch.scanning" = "正在扫描文件夹...";
-"import.batch.progress" = "正在导入 %d/%d 本";
 "import.batch.progress.prefix" = "正在导入";
-"import.batch.count.unit" = "本";
 "import.batch.result.title" = "批量导入完成";
 "import.batch.result.summary" = "共找到 %d 本 TXT，成功导入 %d 本，重复跳过 %d 本，失败 %d 本。";
 "import.batch.result.failures" = "失败文件：";

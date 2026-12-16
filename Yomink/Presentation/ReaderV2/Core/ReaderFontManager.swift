@@ -3,22 +3,12 @@ import UIKit
 struct ReaderFontManager: Sendable {
     static let defaultFontSize: CGFloat = 20
     static let minimumFontSize: CGFloat = 8
-    static let minimumStrokeWidth: CGFloat = -10
-    static let maximumStrokeWidth: CGFloat = 10
 
     var fontName: String?
 
     init(fontName: String? = nil) {
         let trimmedName = fontName?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.fontName = trimmedName?.isEmpty == false ? trimmedName : nil
-    }
-
-    func bodyFont(size: CGFloat, weightValue: CGFloat = 0) -> UIFont {
-        font(size: size, weightValue: weightValue)
-    }
-
-    func titleFont(size: CGFloat, weightValue: CGFloat = 0) -> UIFont {
-        font(size: size, weightValue: weightValue)
     }
 
     func font(size: CGFloat, weightValue: CGFloat = 0) -> UIFont {
@@ -45,13 +35,6 @@ struct ReaderFontManager: Sendable {
             return 0
         }
         return Int(min(max(value.rounded(), 0), 5))
-    }
-
-    static func clampedStrokeWidth(_ value: CGFloat) -> CGFloat {
-        guard value.isFinite else {
-            return 0
-        }
-        return min(max(value, minimumStrokeWidth), maximumStrokeWidth)
     }
 
     private static func systemWeight(for value: CGFloat) -> UIFont.Weight {

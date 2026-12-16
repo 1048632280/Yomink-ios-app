@@ -1,8 +1,4 @@
-import SwiftUI
 import UIKit
-import QuartzCore
-import CoreText
-import OSLog
 
 extension UIViewController {
     func readerPopOrDismiss(animated: Bool) {

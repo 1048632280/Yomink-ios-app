@@ -15,55 +15,6 @@ final class BookShelfSelectionPressRecognizer: UILongPressGestureRecognizer {
     }
 }
 
-struct BookShelfItemButton<Content: View>: View {
-    private let isSelected: Bool
-    @State private var suppressNextTap = false
-    private let content: () -> Content
-    private let action: () -> Void
-    private let longPressAction: (() -> Void)?
-
-    init(
-        isSelected: Bool,
-        @ViewBuilder content: @escaping () -> Content,
-        action: @escaping () -> Void,
-        longPressAction: (() -> Void)? = nil
-    ) {
-        self.isSelected = isSelected
-        self.content = content
-        self.action = action
-        self.longPressAction = longPressAction
-    }
-
-    var body: some View {
-        if let longPressAction {
-            tappableContent
-                .onLongPressGesture(minimumDuration: BookShelfInteraction.selectionPressDuration) {
-                    suppressNextTap = true
-                    longPressAction()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                        suppressNextTap = false
-                    }
-                }
-        } else {
-            tappableContent
-        }
-    }
-
-    private var tappableContent: some View {
-        content()
-            .contentShape(Rectangle())
-            .onTapGesture {
-                guard !suppressNextTap else {
-                    suppressNextTap = false
-                    return
-                }
-                action()
-            }
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
 struct BookRowView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let book: Book

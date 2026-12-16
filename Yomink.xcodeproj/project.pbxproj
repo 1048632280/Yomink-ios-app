@@ -113,6 +113,7 @@
 		901E3383F40040B2A781AED4 /* ReaderChapterPreloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86BB69E246EE46B4A03B0997 /* ReaderChapterPreloader.swift */; };
 		56FB3E4164E44D139E0D16BB /* ChapterTextReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07E36674BFB4537A83A55EE /* ChapterTextReader.swift */; };
 		C0DE90000000000000000101 /* SearchFieldStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE90000000000000000100 /* SearchFieldStyle.swift */; };
+		C0DE22000000000000000101 /* ReaderLayoutFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE22000000000000000100 /* ReaderLayoutFixtures.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -224,6 +225,7 @@
 		86BB69E246EE46B4A03B0997 /* ReaderChapterPreloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/ReaderChapterPreloader.swift; sourceTree = "<group>"; };
 		B07E36674BFB4537A83A55EE /* ChapterTextReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChapterTextReader.swift; sourceTree = "<group>"; };
 		C0DE90000000000000000100 /* SearchFieldStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchFieldStyle.swift; sourceTree = "<group>"; };
+		C0DE22000000000000000100 /* ReaderLayoutFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderLayoutFixtures.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -499,6 +501,7 @@
 				A9C0F1D2E3B44567A8B90002 /* ChapterIndexerTests.swift */,
 				B51D7E7D4C98419FA0B2F000 /* AppDatabaseConstraintsTests.swift */,
 				C0DE70000000000000000100 /* ReaderV2CoreTests.swift */,
+				C0DE22000000000000000100 /* ReaderLayoutFixtures.swift */,
 			);
 			path = YominkTests;
 			sourceTree = "<group>";
@@ -732,6 +735,7 @@
 				A9C0F1D2E3B44567A8B90001 /* ChapterIndexerTests.swift in Sources */,
 				B51D7E7D4C98419FA0B2F001 /* AppDatabaseConstraintsTests.swift in Sources */,
 				C0DE70000000000000000101 /* ReaderV2CoreTests.swift in Sources */,
+				C0DE22000000000000000101 /* ReaderLayoutFixtures.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

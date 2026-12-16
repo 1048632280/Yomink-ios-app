@@ -7637,17 +7637,14 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(blue, CGFloat(158.0 / 255.0), accuracy: 0.0001)
     }
 
-    func testReaderFontManagerNormalizesFontAndStrokeValues() {
+    func testReaderFontManagerNormalizesFontAndWeightValues() {
         let manager = ReaderFontManager(fontName: "Missing Reader Font")
 
-        XCTAssertEqual(manager.bodyFont(size: .nan).pointSize, 20, accuracy: 0.0001)
-        XCTAssertEqual(manager.titleFont(size: 2).pointSize, 8, accuracy: 0.0001)
+        XCTAssertEqual(manager.font(size: .nan).pointSize, 20, accuracy: 0.0001)
+        XCTAssertEqual(manager.font(size: 2).pointSize, 8, accuracy: 0.0001)
         XCTAssertEqual(ReaderFontManager.normalizedFontWeightValue(.infinity), 0)
         XCTAssertEqual(ReaderFontManager.normalizedFontWeightValue(-1), 0)
         XCTAssertEqual(ReaderFontManager.normalizedFontWeightValue(7), 5)
-        XCTAssertEqual(ReaderFontManager.clampedStrokeWidth(-12), -10)
-        XCTAssertEqual(ReaderFontManager.clampedStrokeWidth(12), 10)
-        XCTAssertEqual(ReaderFontManager.clampedStrokeWidth(.infinity), 0)
     }
 
     func testPaibanManagerBuildsTitleAndBodyAttributes() {
@@ -10931,7 +10928,7 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(adapter.recordBridge.record(chapterIndex: 1)?.chapterTitle, "Chapter Two")
     }
 
-    func testChapterProviderReadsUTF8ChapterText() async throws {
+    func testChapterProviderReadsUTF8ChapterText() throws {
         let fixture = try makeFileBackedBookFixture()
         let provider = ReaderChapterProvider(
             book: fixture.book,
@@ -10940,8 +10937,7 @@ final class ReaderV2CoreTests: XCTestCase {
         )
 
         XCTAssertEqual(try provider.text(forChapterAt: 0), fixture.firstText)
-        let secondText = try await provider.textAsync(forChapterAt: 1)
-        XCTAssertEqual(secondText, fixture.secondText)
+        XCTAssertEqual(try provider.text(forChapterAt: 1), fixture.secondText)
     }
 
     func testChapterProviderThrowsForMissingChapter() throws {

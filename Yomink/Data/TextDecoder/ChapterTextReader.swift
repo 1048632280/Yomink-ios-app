@@ -34,28 +34,4 @@ enum ChapterTextReader {
         }
         return text
     }
-
-    static func readTextAsync(
-        book: Book,
-        chapter: Chapter,
-        fileStore: AppFileStore,
-        priority: TaskPriority = .utility
-    ) async throws -> String {
-        let task = Task.detached(priority: priority) {
-            try Task.checkCancellation()
-            let text = try readText(
-                book: book,
-                chapter: chapter,
-                fileStore: fileStore
-            )
-            try Task.checkCancellation()
-            return text
-        }
-        return try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
-        }
-    }
 }
-

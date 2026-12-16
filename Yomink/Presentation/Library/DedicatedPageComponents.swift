@@ -236,15 +236,6 @@ struct LibrarySelectionSheet<Content: View>: UIViewControllerRepresentable {
     }
 }
 
-enum DedicatedPageStyle {
-
-    static var separator: some View {
-        Rectangle()
-            .fill(Color(.systemGray4))
-            .frame(height: 0.5)
-    }
-}
-
 extension String {
     var dedicatedFirstBookCoverCharacter: Character? {
         trimmingCharacters(in: .whitespacesAndNewlines)

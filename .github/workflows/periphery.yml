@@ -1,0 +1,100 @@
+name: Periphery Dead Code Scan
+
+on:
+  workflow_dispatch:
+    inputs:
+      scan_ref:
+        description: '待扫描的提交、分支或标签；留空使用本次触发提交'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: periphery-${{ github.ref }}-${{ inputs.scan_ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    name: Scan App and Tests
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      PERIPHERY_VERSION: '3.8.0'
+      PERIPHERY_SHA256: '07d4e286e31dd79164df39097e0b59f533c94badbe18158464a455ea88a166d7'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.scan_ref || github.sha }}
+
+      - name: Prepare scan metadata
+        run: |
+          mkdir -p reports
+          git rev-parse HEAD > reports/commit.txt
+          xcodebuild -version > reports/toolchain.txt
+          echo "SCAN_COMMIT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+
+      - name: Cache SwiftPM dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            ~/Library/org.swift.swiftpm
+            ~/Library/Developer/Xcode/DerivedData/**/SourcePackages
+          key: ${{ runner.os }}-spm-${{ hashFiles('Yomink.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-
+
+      - name: Install pinned Periphery
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 \
+            "https://github.com/peripheryapp/periphery/releases/download/$PERIPHERY_VERSION/periphery-$PERIPHERY_VERSION.zip" \
+            --output "$RUNNER_TEMP/periphery.zip"
+          echo "$PERIPHERY_SHA256  $RUNNER_TEMP/periphery.zip" | shasum -a 256 --check
+          mkdir -p "$RUNNER_TEMP/periphery"
+          unzip -q "$RUNNER_TEMP/periphery.zip" -d "$RUNNER_TEMP/periphery"
+          chmod +x "$RUNNER_TEMP/periphery/periphery"
+          echo "$RUNNER_TEMP/periphery" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/periphery/periphery" version >> reports/toolchain.txt
+
+      - name: Build App and Tests index
+        run: |
+          set -euo pipefail
+          xcodebuild build-for-testing \
+            -project Yomink.xcodeproj \
+            -scheme Yomink \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/PeripheryDerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            COMPILER_INDEX_STORE_ENABLE=YES \
+            2>&1 | tee reports/build.log
+          test -d build/PeripheryDerivedData/Index.noindex/DataStore
+
+      - name: Scan compiler index
+        run: |
+          set -euo pipefail
+          # 测试引用参与分析；保留运行时入口，只生成报告，不按发现数量阻断构建。
+          periphery scan \
+            --project Yomink.xcodeproj \
+            --schemes Yomink \
+            --skip-build \
+            --index-store-path build/PeripheryDerivedData/Index.noindex/DataStore \
+            --retain-objc-accessible \
+            --disable-update-check \
+            --format json \
+            --write-results reports/periphery.json \
+            2>&1 | tee reports/periphery.log
+
+      - name: Upload scan report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Periphery-${{ env.SCAN_COMMIT }}-${{ github.run_number }}
+          path: reports/
+          if-no-files-found: error
+          retention-days: 30

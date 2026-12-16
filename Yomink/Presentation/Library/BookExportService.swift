@@ -1,7 +1,5 @@
 import Foundation
 import OSLog
-import SwiftUI
-import UIKit
 
 enum BookExportService {
     private static let logger = Logger(subsystem: "com.yomink.reader", category: "ExportCleanup")
@@ -54,11 +52,6 @@ enum BookExportService {
         let directoryURL: URL
     }
 
-    struct ExportedFile {
-        let url: URL
-        let directoryURL: URL
-    }
-
     static func prepareExport(for books: [Book], fileStore: AppFileStore) async throws -> ExportedFiles {
         let task = Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
@@ -76,11 +69,6 @@ enum BookExportService {
             cleanupExportDirectory(result.directoryURL)
             throw error
         }
-    }
-
-    static func exportURL(for book: Book, fileStore: AppFileStore) throws -> ExportedFile {
-        let export = try exportURLs(for: [book], fileStore: fileStore)
-        return ExportedFile(url: export.urls[0], directoryURL: export.directoryURL)
     }
 
     static func exportURLs(for books: [Book], fileStore: AppFileStore) throws -> ExportedFiles {
