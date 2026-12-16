@@ -3480,11 +3480,13 @@ final class ReaderV2CoreTests: XCTestCase {
         try await waitForImportUI { host.presentedViewController is UIAlertController && host.presentedViewController?.isBeingPresented == false }
         let alert = try XCTUnwrap(host.presentedViewController as? UIAlertController)
         XCTAssertEqual(alert.preferredStyle, .alert)
+        XCTAssertFalse(alert.presentationController?.delegate === coordinator, "系统 Alert 不允许替换呈现代理")
         XCTAssertFalse(alert.message?.contains("失败书籍") == true, "摘要保持简洁，文件名放在详情中")
         XCTAssertEqual(alert.actions.map(\.title), [NSLocalizedString("common.done", comment: ""), NSLocalizedString("import.batch.viewDetails", comment: "")])
         coordinator.showDetails(from: host)
         try await waitForImportUI { (host.presentedViewController as? UINavigationController)?.topViewController is LibraryImportDetailsController }
         let navigation = try XCTUnwrap(host.presentedViewController as? UINavigationController)
+        XCTAssertTrue(navigation.presentationController?.delegate === coordinator, "只有详情 sheet 使用下拉关闭代理")
         let details = try XCTUnwrap(navigation.topViewController as? LibraryImportDetailsController)
         details.view.layoutIfNeeded()
         XCTAssertEqual(details.tableView.numberOfRows(inSection: 1), 60)

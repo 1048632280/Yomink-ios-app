@@ -657,7 +657,10 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
             presented = target
             kind = desired
             controller.present(target, animated: true)
-            target.presentationController?.delegate = self
+            // UIAlertController 的呈现代理由 UIKit 独占，修改会直接抛异常；只监听详情 sheet 的下拉关闭。
+            if let detailsNavigation = target as? UINavigationController {
+                detailsNavigation.presentationController?.delegate = self
+            }
             schedule(from: controller)
         }
 
