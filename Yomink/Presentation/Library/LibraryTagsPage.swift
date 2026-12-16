@@ -3,6 +3,7 @@ import SwiftUI
 import UIKit
 
 struct LibraryTagsPage: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let repository: any LibraryRepository
     let sortOrder: LibrarySettings.SortOrder
     let onOpenBook: (Book) -> Void
@@ -54,14 +55,18 @@ struct LibraryTagsPage: View {
                             ProgressView().frame(maxWidth: .infinity, minHeight: 120).libraryGroupedRow()
                         }
                     }
-                } else if tagUsages.isEmpty {
-                    Section { emptyTagsView.libraryGroupedRow() }
                 } else {
+                    // 空态与词云共用同一分区，首个标签不会把整页替换成另一棵列表结构。
                     Section {
-                        TagWordCloudView(tagUsages: tagUsages) { selectedUsage = $0 }
-                            .frame(height: 200)
-                            .padding(.vertical, 8)
-                            .libraryGroupedRow()
+                        if tagUsages.isEmpty {
+                            emptyTagsView.libraryGroupedRow().id("empty-tags").transition(.opacity)
+                        } else {
+                            TagWordCloudView(tagUsages: tagUsages) { selectedUsage = $0 }
+                                .frame(height: 200)
+                                .padding(.vertical, 8)
+                                .libraryGroupedRow()
+                                .id("tag-cloud").transition(.opacity)
+                        }
                     }
 
                     Section {
@@ -76,8 +81,11 @@ struct LibraryTagsPage: View {
                                     }.tint(.orange).disabled(isSaving)
                                 }
                                 .libraryGroupedRow()
+                                .transition(.opacity)
                         }
-                    } header: { Text("tags.all.title").textCase(nil) }
+                    } header: {
+                        if !tagUsages.isEmpty { Text("tags.all.title").textCase(nil) }
+                    }
                 }
             }
             tagRouteLink
@@ -161,9 +169,13 @@ struct LibraryTagsPage: View {
             repeat {
                 needsTagReload = false
                 do {
-                    tagUsages = try await repository.fetchTagsWithUsage()
-                    hasLoadedData = true
-                    loadError = nil
+                    let loaded = try await repository.fetchTagsWithUsage()
+                    // 初次加载直接呈现；增删改完成后用显式动画提交，异步 await 不会继承按钮的动画事务。
+                    withAnimation(hasLoadedData && !reduceMotion ? .easeInOut(duration: 0.28) : nil) {
+                        tagUsages = loaded
+                        hasLoadedData = true
+                        loadError = nil
+                    }
                 } catch is CancellationError {
                 } catch {
                     loadError = error.localizedDescription

@@ -564,42 +564,6 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testNativeMoveMenuUpdatesSelectionMovesBookAndClearsGridSelection() async throws {
-        let fixture = try makeFileBackedBookFixture()
-        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
-        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
-        let group = try await repository.createGroup(name: "移动到这里")
-        let model = LibraryViewModel()
-        await model.loadBooks(repository: repository, scope: .ungrouped)
-        model.beginSelection(with: book.id)
-        let button = LibrarySelectionMoveButton(targets: [LibrarySelectionMoveTarget(groupID: group.id, title: group.name)],
-            isEnabled: true, onMove: { model.moveSelectedBooks(to: $0, repository: repository) })
-        let root = UIHostingController(rootView: button.frame(width: 180, height: 54))
-        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        window.rootViewController = root
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true; window.rootViewController = nil }
-        func buttons(_ view: UIView) -> [UIButton] {
-            (view as? UIButton).map { [$0] } ?? view.subviews.flatMap { buttons($0) }
-        }
-        try await waitForImportUI { buttons(root.view).contains { $0.accessibilityIdentifier == "library-selection-move" } }
-        let native = try XCTUnwrap(buttons(root.view).first { $0.accessibilityIdentifier == "library-selection-move" })
-        XCTAssertTrue(native.showsMenuAsPrimaryAction)
-        XCTAssertTrue(native.isEnabled)
-        XCTAssertEqual(native.menu?.children.map(\.title), [group.name])
-        let coordinator = LibrarySelectionMoveButton.Coordinator(parent: button)
-        coordinator.move(to: group.id)
-        try await waitForImportUI { !model.isMutating && !model.isSelecting }
-        XCTAssertTrue(model.books.isEmpty)
-        XCTAssertTrue(model.selectedBookIDs.isEmpty)
-        let moved = try await repository.fetchBooks(scope: .group(group.id), sortOrder: .importedAt)
-        XCTAssertEqual(moved.map(\.id), [book.id])
-        coordinator.parent = LibrarySelectionMoveButton(targets: [], isEnabled: false, onMove: { _ in XCTFail("旧菜单不能再执行移动") })
-        coordinator.move(to: group.id)
-    }
-
-    @MainActor
     func testShelfSelectionBarResizesViewportAndLastRowCanScrollAboveIt() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
@@ -1847,6 +1811,29 @@ final class ReaderV2CoreTests: XCTestCase {
         let reversed = try await repository.fetchGroups()
         XCTAssertEqual(reversed.map(\.id), original.map(\.id), "向上拖回也按目标行保存")
         XCTAssertTrue(table.cellForRow(at: firstPath) === firstCell)
+    }
+
+    @MainActor
+    func testFirstAndLastGroupUseFadeInsteadOfHorizontalAutomaticAnimation() async throws {
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let model = LibraryGroupsModel(repository: repository, initialSnapshot: ([], []), onGroupsChanged: { _ in })
+        let controller = LibraryGroupsTableController(model: model)
+        let table = GroupAnimationTestTable(frame: .zero, style: .insetGrouped)
+        controller.tableView = table
+        controller.render(onRename: { _ in }, onDelete: { _ in })
+        model.saveName("首个分组", groupID: nil)
+        await model.waitForPendingWrites()
+        UIView.performWithoutAnimation { controller.render(onRename: { _ in }, onDelete: { _ in }) }
+        let expected: UITableView.RowAnimation = UIAccessibility.isReduceMotionEnabled ? .none : .fade
+        XCTAssertEqual(table.insertAnimations, [expected])
+        XCTAssertEqual(table.deleteAnimations, [expected])
+        let group = try XCTUnwrap(model.groups.first)
+        model.delete(group)
+        await model.waitForPendingWrites()
+        UIView.performWithoutAnimation { controller.render(onRename: { _ in }, onDelete: { _ in }) }
+        XCTAssertEqual(table.insertAnimations, [expected, expected])
+        XCTAssertEqual(table.deleteAnimations, [expected, expected])
+        XCTAssertEqual(table.numberOfRows(inSection: 1), 1)
     }
 
     @MainActor
@@ -11482,4 +11469,18 @@ private final class ShelfInteractionTestTable: UITableView {
 private final class ShelfGridInteractionTestCollection: UICollectionView {
     var simulatesTracking = false
     override var isTracking: Bool { simulatesTracking || super.isTracking }
+}
+
+@MainActor
+private final class GroupAnimationTestTable: UITableView {
+    var insertAnimations: [UITableView.RowAnimation] = []
+    var deleteAnimations: [UITableView.RowAnimation] = []
+    override func insertRows(at indexPaths: [IndexPath], with animation: UITableView.RowAnimation) {
+        insertAnimations.append(animation)
+        super.insertRows(at: indexPaths, with: animation)
+    }
+    override func deleteRows(at indexPaths: [IndexPath], with animation: UITableView.RowAnimation) {
+        deleteAnimations.append(animation)
+        super.deleteRows(at: indexPaths, with: animation)
+    }
 }

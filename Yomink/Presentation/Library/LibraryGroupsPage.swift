@@ -227,6 +227,7 @@ final class LibraryGroupsTableController: UITableViewController, UITableViewDrag
     private var hasLoadedData = false
     private var loadError: String?
     private var showsLoading = true
+    private var isApplyingRows = false
     private var onRename: (BookGroup) -> Void = { _ in }
     private var onDelete: (BookGroup) -> Void = { _ in }
 
@@ -252,6 +253,7 @@ final class LibraryGroupsTableController: UITableViewController, UITableViewDrag
         self.onRename = onRename
         self.onDelete = onDelete
         loadViewIfNeeded()
+        guard !isApplyingRows else { return }
         let statusLoading = (!model.hasLoadedData || model.loadError != nil) && model.isLoading
         let oldRows = groupRows(groups)
         let newRows = groupRows(model.groups)
@@ -279,21 +281,33 @@ final class LibraryGroupsTableController: UITableViewController, UITableViewDrag
                     if case .insert(let offset, _, _) = change { return IndexPath(row: offset, section: 1) }
                     return nil
                 }
-                let animation: UITableView.RowAnimation = UIAccessibility.isReduceMotionEnabled ? .none : .automatic
+                // 空态和首个分组在原地交叉淡入淡出，不让系统自动选择横向滑走。
+                let replacesEmptyRow = oldRows == [.empty] || newRows == [.empty]
+                let animation: UITableView.RowAnimation = UIAccessibility.isReduceMotionEnabled ? .none :
+                    (replacesEmptyRow ? .fade : .top)
                 if !difference.isEmpty {
+                    isApplyingRows = true
                     tableView.performBatchUpdates {
                         tableView.deleteRows(at: deletes, with: animation)
                         tableView.insertRows(at: inserts, with: animation)
+                    } completion: { [weak self] _ in
+                        guard let self else { return }
+                        self.isApplyingRows = false
+                        self.refreshVisibleRows()
+                        self.render(onRename: self.onRename, onDelete: self.onDelete)
                     }
-                }
-                for cell in tableView.visibleCells {
-                    if let path = tableView.indexPath(for: cell),
-                       path.section != 1 || newRows.indices.contains(path.row) {
-                        configure(cell, at: path)
-                    }
-                }
+                } else { refreshVisibleRows() }
             } else {
                 tableView.reloadData()
+            }
+        }
+    }
+
+    private func refreshVisibleRows() {
+        // 删除中的旧行必须保留原内容直到动画完成，不能提前改造成空态。
+        for cell in tableView.visibleCells {
+            if let path = tableView.indexPath(for: cell), path.row < tableView.numberOfRows(inSection: path.section) {
+                configure(cell, at: path)
             }
         }
     }
