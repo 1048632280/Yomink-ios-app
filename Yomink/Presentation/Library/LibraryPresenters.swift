@@ -646,7 +646,7 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
                         if let self, let controller { self.waitForActionDismissal(from: controller) }
                         self?.parent.onDone()
                     })
-                    if parent.outcome?.isFullySuccessful != true {
+                    if parent.outcome?.isCompletedWithoutFailures != true {
                         let details = UIAlertAction(title: NSLocalizedString("import.batch.viewDetails", comment: ""), style: .default) { [weak self, weak controller] _ in
                             guard let self, let controller else { return }
                             self.waitForActionDismissal(from: controller)

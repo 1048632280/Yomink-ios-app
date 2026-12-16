@@ -3555,6 +3555,37 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testZeroFailureSummariesOnlyOfferDoneForSuccessDuplicatesAndMixedResults() async throws {
+        let book = makeBookFixture().book
+        let cases = [
+            ImportBatchSummary(totalCount: 1, importedBooks: [book], duplicateBooks: [], failures: []),
+            ImportBatchSummary(totalCount: 1, importedBooks: [], duplicateBooks: [book], failures: []),
+            ImportBatchSummary(totalCount: 2, importedBooks: [book], duplicateBooks: [book], failures: [])
+        ]
+        for summary in cases {
+            let host = UIViewController()
+            let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            let outcome = LibraryBatchImportOutcome(summary: summary)
+            XCTAssertTrue(outcome.isCompletedWithoutFailures)
+            let presenter = LibraryImportAlertPresenter(isPresented: true, progress: nil, countText: nil,
+                statusText: "", isCancelling: false, outcome: outcome, onCancel: {}, onMinimize: {}, onDone: {})
+            let coordinator = LibraryImportAlertPresenter.Coordinator(parent: presenter)
+            defer { coordinator.tearDown(); window.isHidden = true; window.rootViewController = nil }
+            coordinator.synchronize(from: host)
+            try await waitForImportUI { host.presentedViewController is UIAlertController && host.presentedViewController?.isBeingPresented == false }
+            let alert = try XCTUnwrap(host.presentedViewController as? UIAlertController)
+            XCTAssertEqual(alert.actions.map(\.title), [NSLocalizedString("common.done", comment: "")])
+        }
+        let cancelled = LibraryBatchImportOutcome(summary: cases[0], wasCancelled: true)
+        XCTAssertFalse(cancelled.isCompletedWithoutFailures)
+        XCTAssertEqual(cancelled.summaryMessage, String(format: NSLocalizedString("import.batch.result.summary", comment: ""), 1, 1, 0, 0))
+        XCTAssertFalse(cancelled.summaryMessage.contains("已保留"))
+        XCTAssertFalse(cancelled.summaryMessage.hasPrefix("\n"))
+    }
+
+    @MainActor
     func testNativeImportSummaryOpensScrollableDetailsWithEveryFailedName() async throws {
         let failures = (0..<60).map { ImportBatchFailure(fileName: "失败书籍 \($0).txt", errorDescription: $0.isMultiple(of: 2) ? "无法读取文件" : "文件内容为空") }
         let outcome = LibraryBatchImportOutcome(summary: ImportBatchSummary(totalCount: 60,

@@ -140,50 +140,56 @@ final class ImportService {
             saved = await checkpoint.snapshot()
         }
         let urls = saved.urls ?? []
-        var importedCount = saved.summary.importedCount
-        guard saved.nextIndex < urls.count else { return saved.summary }
+        let pending = urls.indices.filter { !saved.completedIndexes.contains($0) }
+        guard !pending.isEmpty else { return saved.summary }
         try await contentHashIndex.prepare()
-        for index in saved.nextIndex..<urls.count {
-            try Task.checkCancellation()
-            let selectedURL = urls[index]
-            let sourceURL = Self.readableSourceURL(selectedURL)
-            var result: ImportResult?
-            var failure: ImportBatchFailure?
-            do {
-                if selectedURL != sourceURL {
-                    // 逻辑文件尚未下载时，resourceValues 也可能报不存在；先按逻辑 URL 请求下载。
-                    await progress?(ImportBatchProgress(phase: .downloading, processedCount: index,
-                        totalCount: urls.count, currentFileName: Self.sourceFileName(from: sourceURL),
-                        importedCount: importedCount))
-                    try await Self.runInBackground {
-                        if !FileManager.default.fileExists(atPath: sourceURL.path) {
-                            try FileManager.default.startDownloadingUbiquitousItem(at: sourceURL)
-                        }
+        var processedCount = saved.processedCount
+        var importedCount = saved.summary.importedCount
+        try await ImportBatchPipeline.run(pendingIndexes: pending, isAvailable: { index in
+            let source = Self.readableSourceURL(urls[index])
+            return try await self.ubiquitousDownloadState(source, waitsForCloudFile: source != urls[index]).isAvailable
+        }, download: { index in
+            let selected = urls[index]
+            let source = Self.readableSourceURL(selected)
+            if source != selected {
+                // 占位文件的逻辑地址可能尚未物化，先请求下载再等待可读。
+                try await Self.runInBackground {
+                    if !FileManager.default.fileExists(atPath: source.path) {
+                        try FileManager.default.startDownloadingUbiquitousItem(at: source)
                     }
                 }
-                let needsDownload = !(try await ubiquitousDownloadState(sourceURL, waitsForCloudFile: selectedURL != sourceURL)).isAvailable
-                if needsDownload {
-                    await progress?(ImportBatchProgress(phase: .downloading, processedCount: index,
-                        totalCount: urls.count, currentFileName: Self.sourceFileName(from: sourceURL),
-                        importedCount: importedCount))
-                    try await waitForUbiquitousDownload(sourceURL, wasPlaceholder: selectedURL != sourceURL)
-                }
-                try Task.checkCancellation()
-                await progress?(ImportBatchProgress(phase: .importing, processedCount: index,
-                    totalCount: urls.count, currentFileName: Self.sourceFileName(from: sourceURL),
-                    importedCount: importedCount))
-                result = try await importBookCheckingDuplicate(from: sourceURL, targetGroupID: targetGroupID)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                try Task.checkCancellation()
-                failure = ImportBatchFailure(fileName: Self.sourceFileName(from: sourceURL), errorDescription: error.localizedDescription)
             }
-            // 当前书已提交后先记账，再响应取消；暂停续导不能重算已完成的结果。
-            importedCount = await checkpoint.record(result, failure: failure, at: index)
-            await progress?(ImportBatchProgress(phase: .importing, processedCount: index + 1,
+            try await self.waitForUbiquitousDownload(source, wasPlaceholder: source != selected)
+        }, importFile: { index, preparationFailure in
+            let sourceURL = Self.readableSourceURL(urls[index])
+            var result: ImportResult?
+            var failure = preparationFailure.map {
+                ImportBatchFailure(fileName: Self.sourceFileName(from: sourceURL), errorDescription: $0)
+            }
+            if failure == nil {
+                do {
+                    try Task.checkCancellation()
+                    await progress?(ImportBatchProgress(phase: .importing, processedCount: processedCount,
+                        totalCount: urls.count, currentFileName: Self.sourceFileName(from: sourceURL), importedCount: importedCount))
+                    result = try await self.importBookCheckingDuplicate(from: sourceURL, targetGroupID: targetGroupID)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    try Task.checkCancellation()
+                    failure = ImportBatchFailure(fileName: Self.sourceFileName(from: sourceURL), errorDescription: error.localizedDescription)
+                }
+            }
+            // 单本事务成功后先按文件标识记账，后续取消不能抹掉已提交的结果。
+            let counts = await checkpoint.record(result, failure: failure, at: index)
+            processedCount = counts.processedCount
+            importedCount = counts.importedCount
+            await progress?(ImportBatchProgress(phase: .importing, processedCount: processedCount,
                 totalCount: urls.count, currentFileName: nil, importedCount: importedCount))
-        }
+        }, waitingForDownload: { index in
+            await progress?(ImportBatchProgress(phase: .downloading, processedCount: processedCount,
+                totalCount: urls.count, currentFileName: Self.sourceFileName(from: Self.readableSourceURL(urls[index])),
+                importedCount: importedCount))
+        })
         // 队列已全部记账即视为完成，最后一刻的取消不能把完整结果改成暂停或取消。
         return await checkpoint.snapshot().summary
     }
@@ -825,5 +831,74 @@ private final class ImportHashPreparationWaiter: @unchecked Sendable {
         self.continuation = nil
         lock.unlock()
         continuation?.resume(with: result)
+    }
+}
+
+/// 本地文件先消费，最多三本云端文件并发准备；每次只调用一个导入操作，不缓存正文数据。
+enum ImportBatchPipeline {
+    private struct PreparedFile: Sendable {
+        let index: Int
+        var failure: String? = nil
+    }
+
+    static func run(
+        pendingIndexes: [Int],
+        isAvailable: (Int) async throws -> Bool,
+        download: @escaping @Sendable (Int) async throws -> Void,
+        importFile: (Int, String?) async throws -> Void,
+        waitingForDownload: (Int) async -> Void
+    ) async throws {
+        var local: [PreparedFile] = []
+        var cloud: [Int] = []
+        for index in pendingIndexes {
+            try Task.checkCancellation()
+            do {
+                if try await isAvailable(index) { local.append(PreparedFile(index: index)) }
+                else { cloud.append(index) }
+            } catch {
+                try Task.checkCancellation()
+                local.append(PreparedFile(index: index, failure: error.localizedDescription))
+            }
+        }
+        try await withThrowingTaskGroup(of: PreparedFile.self) { group in
+            defer { group.cancelAll() }
+            var cursor = 0
+            var active = Set<Int>()
+            let prepare: @Sendable (Int) async throws -> PreparedFile = { index in
+                do {
+                    try Task.checkCancellation()
+                    try await download(index)
+                    try Task.checkCancellation()
+                    return PreparedFile(index: index)
+                } catch {
+                    try Task.checkCancellation()
+                    return PreparedFile(index: index, failure: error.localizedDescription)
+                }
+            }
+            while cursor < min(3, cloud.count) {
+                let index = cloud[cursor]
+                active.insert(index)
+                group.addTask(priority: .utility) { try await prepare(index) }
+                cursor += 1
+            }
+            for file in local {
+                try Task.checkCancellation()
+                try await importFile(file.index, file.failure)
+            }
+            while !active.isEmpty {
+                try Task.checkCancellation()
+                if let index = active.min() { await waitingForDownload(index) }
+                guard let file = try await group.next() else { break }
+                active.remove(file.index)
+                if cursor < cloud.count {
+                    let index = cloud[cursor]
+                    active.insert(index)
+                    group.addTask(priority: .utility) { try await prepare(index) }
+                    cursor += 1
+                }
+                try Task.checkCancellation()
+                try await importFile(file.index, file.failure)
+            }
+        }
     }
 }

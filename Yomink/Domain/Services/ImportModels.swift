@@ -69,11 +69,11 @@ struct ImportBatchSummary: Equatable, Sendable {
 /// 同一批次在暂停后保留文件队列和已提交结果；不持有打开的文件或安全访问范围。
 actor ImportBatchCheckpoint {
     private var sourceURLs: [URL]?
-    private var nextIndex = 0
+    private var completedIndexes = Set<Int>()
     private var summary = ImportBatchSummary(totalCount: 0, importedBooks: [], duplicateBooks: [], failures: [])
 
-    func snapshot() -> (urls: [URL]?, nextIndex: Int, summary: ImportBatchSummary) {
-        (sourceURLs, nextIndex, summary)
+    func snapshot() -> (urls: [URL]?, completedIndexes: Set<Int>, processedCount: Int, summary: ImportBatchSummary) {
+        (sourceURLs, completedIndexes, completedIndexes.count, summary)
     }
 
     func initialize(_ urls: [URL]) {
@@ -82,8 +82,10 @@ actor ImportBatchCheckpoint {
         summary.totalCount = urls.count
     }
 
-    func record(_ result: ImportService.ImportResult?, failure: ImportBatchFailure?, at index: Int) -> Int {
-        guard index == nextIndex else { return summary.importedCount }
+    func record(_ result: ImportService.ImportResult?, failure: ImportBatchFailure?, at index: Int) -> (processedCount: Int, importedCount: Int) {
+        guard let sourceURLs, sourceURLs.indices.contains(index), !completedIndexes.contains(index) else {
+            return (completedIndexes.count, summary.importedCount)
+        }
         if let result {
             switch result {
             case let .imported(book): summary.importedBooks.append(book)
@@ -91,8 +93,8 @@ actor ImportBatchCheckpoint {
             }
         }
         if let failure { summary.failures.append(failure) }
-        nextIndex += 1
-        return summary.importedCount
+        completedIndexes.insert(index)
+        return (completedIndexes.count, summary.importedCount)
     }
 }
 

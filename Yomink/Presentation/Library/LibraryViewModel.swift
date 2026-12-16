@@ -552,7 +552,7 @@ final class LibraryViewModel: ObservableObject {
                 endBatchBackgroundTask()
                 if batchPauseRequested, !isCancellingImport {
                     isBatchImportPaused = true
-                    batchImportProgress = ImportBatchProgress(phase: .importing, processedCount: saved.nextIndex,
+                    batchImportProgress = ImportBatchProgress(phase: .importing, processedCount: saved.processedCount,
                         totalCount: saved.summary.totalCount, currentFileName: nil, importedCount: saved.summary.importedCount)
                     if isApplicationActive { resumeBatchImportIfNeeded() }
                 } else {
@@ -681,8 +681,8 @@ struct LibraryBatchImportOutcome {
     var errorMessage: String? = nil
 
     var hasWarning: Bool { wasCancelled || errorMessage != nil || summary.failedCount > 0 }
-    var isFullySuccessful: Bool {
-        !hasWarning && summary.duplicateCount == 0 && summary.importedCount == summary.totalCount
+    var isCompletedWithoutFailures: Bool {
+        !hasWarning
     }
 
     var title: String {
@@ -692,7 +692,6 @@ struct LibraryBatchImportOutcome {
 
     var summaryMessage: String {
         var messages: [String] = []
-        if wasCancelled { messages.append(NSLocalizedString("import.batch.result.kept", comment: "")) }
         if let errorMessage { messages.append(errorMessage) }
         messages.append(String(format: NSLocalizedString("import.batch.result.summary", comment: ""),
             summary.totalCount, summary.importedCount, summary.duplicateCount, summary.failedCount))

@@ -1571,6 +1571,83 @@ final class ImportServiceDuplicateTests: XCTestCase {
         XCTAssertEqual(saved?.id, book.id)
     }
 
+    func testPipelineImportsLocalBooksWhileCloudIsBlockedAndCapsPrefetch() async throws {
+        let probe = ImportPipelineProbe()
+        let worker = Task {
+            try await ImportBatchPipeline.run(pendingIndexes: Array(0..<7), isAvailable: { index in
+                index == 1 || index == 6
+            }, download: { index in
+                try await probe.download(index)
+            }, importFile: { index, failure in
+                XCTAssertNil(failure)
+                await probe.recordImport(index, failure: failure)
+            }, waitingForDownload: { _ in })
+        }
+        defer { worker.cancel() }
+        let blocked = try await waitForImportPipeline(probe) { $0.started.count == 3 && $0.imported.count == 2 }
+        XCTAssertEqual(blocked.imported, [1, 6], "前面的慢云文件不能挡住本地文件")
+        XCTAssertEqual(blocked.started, Set([0, 2, 3]))
+        XCTAssertEqual(blocked.peakDownloads, 3)
+        await probe.release([2])
+        let overtaken = try await waitForImportPipeline(probe) { $0.imported.contains(2) && $0.started.contains(4) }
+        XCTAssertFalse(overtaken.imported.contains(0), "已下载完成的后续章节可以越过慢文件先导入")
+        await probe.release(Set(0..<7))
+        try await worker.value
+        let finished = await probe.snapshot()
+        XCTAssertEqual(Set(finished.imported), Set(0..<7))
+        XCTAssertEqual(finished.imported.count, 7)
+        XCTAssertLessThanOrEqual(finished.peakDownloads, 3)
+        XCTAssertEqual(finished.activeDownloads, 0)
+    }
+
+    func testPipelineCancellationStopsWaitersAndKeepsOutOfOrderCheckpointForResume() async throws {
+        let probe = ImportPipelineProbe()
+        let checkpoint = ImportBatchCheckpoint()
+        let urls = (0..<4).map { URL(fileURLWithPath: "/pipeline/\($0).txt") }
+        await checkpoint.initialize(urls)
+        let worker = Task {
+            try await ImportBatchPipeline.run(pendingIndexes: Array(urls.indices), isAvailable: { $0 == 2 },
+                download: { try await probe.download($0) }, importFile: { index, failure in
+                    XCTAssertNil(failure)
+                    _ = await checkpoint.record(nil, failure: ImportBatchFailure(fileName: "\(index).txt", errorDescription: "已处理"), at: index)
+                    await probe.recordImport(index, failure: failure)
+                }, waitingForDownload: { _ in })
+        }
+        defer { worker.cancel() }
+        _ = try await waitForImportPipeline(probe) { $0.imported == [2] && $0.started.count == 3 }
+        worker.cancel()
+        do { try await worker.value; XCTFail("取消应结束预取与导入") }
+        catch { XCTAssertTrue(error is CancellationError) }
+        let stopped = await probe.snapshot()
+        XCTAssertEqual(stopped.activeDownloads, 0, "暂停返回前应清理完所有下载等待者")
+        let saved = await checkpoint.snapshot()
+        XCTAssertEqual(saved.completedIndexes, [2])
+        XCTAssertEqual(saved.processedCount, 1)
+        let pending = urls.indices.filter { !saved.completedIndexes.contains($0) }
+        try await ImportBatchPipeline.run(pendingIndexes: pending, isAvailable: { _ in true },
+            download: { _ in XCTFail("本地可用文件不应发起下载") }, importFile: { index, failure in
+                _ = await checkpoint.record(nil, failure: ImportBatchFailure(fileName: "\(index).txt", errorDescription: "已处理"), at: index)
+            }, waitingForDownload: { _ in XCTFail("不应等待云文件") })
+        let resumed = await checkpoint.snapshot()
+        XCTAssertEqual(resumed.completedIndexes, Set(0..<4))
+        XCTAssertEqual(resumed.processedCount, 4)
+        XCTAssertEqual(resumed.summary.failures.map(\.fileName), ["2.txt", "0.txt", "1.txt", "3.txt"], "续导不重复处理已越序完成的文件")
+    }
+
+    func testPipelineRecordsDownloadFailureAndContinuesOtherFiles() async throws {
+        let probe = ImportPipelineProbe()
+        try await ImportBatchPipeline.run(pendingIndexes: Array(0..<4), isAvailable: { _ in false },
+            download: { index in
+                if index == 1 { throw ImportService.ImportError.downloadTimedOut }
+            }, importFile: { index, failure in
+                await probe.recordImport(index, failure: failure)
+            }, waitingForDownload: { _ in })
+        let finished = await probe.snapshot()
+        XCTAssertEqual(Set(finished.imported), Set(0..<4))
+        XCTAssertEqual(finished.failures.count, 1)
+        XCTAssertEqual(finished.failures[1], ImportService.ImportError.downloadTimedOut.localizedDescription)
+    }
+
     func testBatchCancellationKeepsCompletedBooksAndOriginalSources() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1633,6 +1710,31 @@ final class ImportServiceDuplicateTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 4, "取消不能删除源文件或占位记录")
     }
 
+    func testBatchResumesAroundAlreadyCommittedLaterFileWithoutDuplicateImport() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try AppFileStore.preview(rootURL: root)
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: store, libraryRepository: repository)
+        let folder = root.appendingPathComponent("Batch", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let urls = (0..<3).map { folder.appendingPathComponent("\($0).txt") }
+        for (index, url) in urls.enumerated() { try Data("第一章\n越序续导不同正文 \(index)".utf8).write(to: url) }
+        let checkpoint = ImportBatchCheckpoint()
+        await checkpoint.initialize(urls)
+        let committed = try await service.importBookCheckingDuplicate(from: urls[2])
+        _ = await checkpoint.record(committed, failure: nil, at: 2)
+        // 已完成来源可被移除；续导只使用 App 中已提交的书，不重新读取来源。
+        try FileManager.default.removeItem(at: urls[2])
+        let summary = try await service.importBooks(in: folder, checkpoint: checkpoint)
+        XCTAssertEqual(summary.importedCount, 3)
+        XCTAssertEqual(summary.duplicateCount, 0)
+        XCTAssertEqual(summary.failedCount, 0)
+        let books = try await repository.fetchBooks(scope: .all, sortOrder: .importedAt)
+        XCTAssertEqual(books.count, 3)
+        XCTAssertEqual(Set(books.map(\.fileName)), Set(["0.txt", "1.txt", "2.txt"]))
+    }
+
     func testBatchCheckpointResumesWithoutRescanningOrLosingCancelledResults() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1652,7 +1754,7 @@ final class ImportServiceDuplicateTests: XCTestCase {
         }
         do { _ = try await task.value; XCTFail("暂停必须结束本轮处理") } catch is CancellationError {}
         let paused = await checkpoint.snapshot()
-        XCTAssertEqual(paused.nextIndex, 1)
+        XCTAssertEqual(paused.processedCount, 1)
         XCTAssertEqual(paused.summary.importedCount, 1)
         try FileManager.default.removeItem(at: folder.appendingPathComponent("0.txt"))
         try Data("后加文件不能进入已有队列".utf8).write(to: folder.appendingPathComponent("Later.txt"))
@@ -1995,4 +2097,43 @@ final class ModuleReviewPersistenceTests: XCTestCase {
             importSourceDisplayPath: nil, sourcePath: "Books/test/content.txt"
         )
     }
+}
+
+/// 用可控的等待模拟 iCloud，不依赖网络速度或固定下载耗时。
+private actor ImportPipelineProbe {
+    struct State: Sendable {
+        var started = Set<Int>()
+        var activeDownloads = 0
+        var peakDownloads = 0
+        var imported: [Int] = []
+        var failures: [Int: String] = [:]
+    }
+    private var state = State()
+    private var released = Set<Int>()
+
+    func download(_ index: Int) async throws {
+        state.started.insert(index)
+        state.activeDownloads += 1
+        state.peakDownloads = max(state.peakDownloads, state.activeDownloads)
+        defer { state.activeDownloads -= 1 }
+        while !released.contains(index) { try await Task.sleep(nanoseconds: 5_000_000) }
+        try Task.checkCancellation()
+    }
+    func release(_ indexes: Set<Int>) { released.formUnion(indexes) }
+    func recordImport(_ index: Int, failure: String?) {
+        state.imported.append(index)
+        if let failure { state.failures[index] = failure }
+    }
+    func snapshot() -> State { state }
+}
+
+private func waitForImportPipeline(_ probe: ImportPipelineProbe,
+    condition: (ImportPipelineProbe.State) -> Bool) async throws -> ImportPipelineProbe.State {
+    for _ in 0..<1_000 {
+        let state = await probe.snapshot()
+        if condition(state) { return state }
+        try await Task.sleep(nanoseconds: 5_000_000)
+    }
+    XCTFail("下载与导入流水线未达到预期状态")
+    throw NSError(domain: "ImportPipelineTests", code: 1)
 }

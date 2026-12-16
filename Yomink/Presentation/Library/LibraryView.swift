@@ -1102,7 +1102,7 @@ struct LibraryView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
-                if !outcome.isFullySuccessful {
+                if !outcome.isCompletedWithoutFailures {
                     Button(action: expandBatchImportCard) {
                         Text("import.batch.details").fixedSize(horizontal: true, vertical: false).padding(.horizontal, 4)
                             .frame(maxHeight: .infinity).contentShape(Rectangle())
