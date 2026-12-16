@@ -267,7 +267,10 @@ class LibraryGroupsTableController: UITableViewController, UITableViewDragDelega
             || hasLoadedData != model.hasLoadedData || loadError != model.loadError
             || showsLoading != statusLoading
         // reloadData 在离屏时可能尚未建立旧行数，先完成旧快照布局再替换数据执行批量增删。
-        if changed && stableSections { tableView.layoutIfNeeded() }
+        if changed && stableSections {
+            _ = tableView.numberOfRows(inSection: 1)
+            tableView.layoutIfNeeded()
+        }
         groups = model.groups
         counts = model.groupCounts
         ungroupedCount = model.ungroupedCount
