@@ -90,7 +90,7 @@ extension ReaderScrollContainer: UITableViewDataSource, UITableViewDelegate {
         loadPreviousChapterNearTop()
     }
 
-    private func loadPreviousChapterNearTop() {
+    func loadPreviousChapterNearTop() {
         if tableView.contentOffset.y <= -tableView.adjustedContentInset.top + readableViewportHeight() {
             onLoadPreviousChapter?()
         }
