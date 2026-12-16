@@ -654,13 +654,19 @@ private final class BookShelfHostingCell: UITableViewCell {
     }
 }
 
-/// 网格使用系统集合视图排队提交快照；滚动手势与项目重排由 UIKit 同时处理。
+/// 网格由原生集合视图处理点击、长按、多选和上下文菜单。
 struct BookShelfGrid: UIViewControllerRepresentable {
     let books: [Book]
     let positionContext: String
     var isSelecting = false
     var selectedIDs: Set<UUID> = []
-    let itemContent: (Book) -> AnyView
+    var isBusy = false
+    var isFavorites = false
+    var onOpen: (Book) -> Void = { _ in }
+    var onToggleSelection: (UUID) -> Void = { _ in }
+    var onBeginSelection: (UUID) -> Void = { _ in }
+    var onDetails: (Book) -> Void = { _ in }
+    var onCancelFavorite: (Book) -> Void = { _ in }
 
     func makeUIViewController(context: Context) -> BookShelfGridController { BookShelfGridController() }
     func updateUIViewController(_ controller: BookShelfGridController, context: Context) { controller.render(self) }
@@ -674,6 +680,7 @@ final class BookShelfGridController: UICollectionViewController {
     private var booksByID: [UUID: Book] = [:]
     private var renderedContext: String?
     private var isApplyingBooks = false
+    private var selectionPress: UILongPressGestureRecognizer?
     private let gridLayout = BookShelfGridLayout()
 
     init() { super.init(collectionViewLayout: gridLayout) }
@@ -682,10 +689,9 @@ final class BookShelfGridController: UICollectionViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        collectionView.backgroundColor = UIColor.systemGray6
+        collectionView.backgroundColor = .systemGray6
         collectionView.contentInsetAdjustmentBehavior = .never
         collectionView.alwaysBounceVertical = true
-        collectionView.allowsSelection = false
         collectionView.register(BookShelfGridCell.self, forCellWithReuseIdentifier: "book")
         gridLayout.minimumInteritemSpacing = BookGridStyle.columnSpacing
         gridLayout.minimumLineSpacing = BookGridStyle.rowSpacing
@@ -695,6 +701,10 @@ final class BookShelfGridController: UICollectionViewController {
             self?.configure(cell, id: id)
             return cell
         }
+        let press = UILongPressGestureRecognizer(target: self, action: #selector(beginSelection(_:)))
+        press.minimumPressDuration = BookShelfInteraction.selectionPressDuration
+        selectionPress = press
+        collectionView.addGestureRecognizer(press)
     }
 
     override func viewDidLayoutSubviews() {
@@ -706,6 +716,7 @@ final class BookShelfGridController: UICollectionViewController {
         super.traitCollectionDidChange(previousTraitCollection)
         if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
             updateItemSize()
+            refreshVisibleCells()
         }
     }
 
@@ -716,9 +727,9 @@ final class BookShelfGridController: UICollectionViewController {
         guard width > 0 else { return }
         let title = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 14), compatibleWith: traitCollection)
         let caption = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection)
-        // 为标题保留两行，三列具有相同的行高，插入时不会因标题长短来回改变网格高度。
-        let height = ceil((width - 2 * BookGridStyle.coverHorizontalInset) / BookCoverStyle.aspectRatio + 12
-            + 2 * title.lineHeight + caption.lineHeight)
+        // 使用原生字体真实行高，中文两行向上取整，避免裁切末行。
+        let height = ceil((width - 2 * BookGridStyle.coverHorizontalInset) / BookCoverStyle.aspectRatio)
+            + 12 + 2 * ceil(title.lineHeight) + ceil(caption.lineHeight)
         let size = CGSize(width: width, height: height)
         guard gridLayout.itemSize != size else { return }
         gridLayout.itemSize = size
@@ -728,102 +739,200 @@ final class BookShelfGridController: UICollectionViewController {
         loadViewIfNeeded()
         let previous = model
         model = next
+        let allowsLongPress = !next.isBusy && !next.isFavorites && !next.isSelecting
+        if selectionPress?.isEnabled != allowsLongPress { selectionPress?.isEnabled = allowsLongPress }
         updateItemSize()
-        // 进度计数更新不重建可见封面；多选状态即时同步，书籍变化由快照配置。
-        if previous?.isSelecting != next.isSelecting || previous?.selectedIDs != next.selectedIDs {
-            for cell in collectionView.visibleCells {
-                if let path = collectionView.indexPath(for: cell), let id = source.itemIdentifier(for: path) { configure(cell, id: id) }
-            }
+        if previous?.isSelecting != next.isSelecting || previous?.selectedIDs != next.selectedIDs
+            || previous?.isBusy != next.isBusy || previous?.isFavorites != next.isFavorites {
+            refreshVisibleCells()
         }
         applyBooksIfPossible()
+    }
+
+    /// 纯新增时每步只取排序中最靠后的一本新书，后续新书插入后自然把已有书向后推一格。
+    static func nextDisplayedBooks(current: [Book], latest: [Book], stepsInsertions: Bool) -> [Book] {
+        let ids = current.map(\.id)
+        let retained = Set(ids)
+        guard stepsInsertions, !current.isEmpty, latest.count > current.count,
+              latest.filter({ retained.contains($0.id) }).map(\.id) == ids,
+              let inserted = latest.last(where: { !retained.contains($0.id) }) else { return latest }
+        return latest.filter { retained.contains($0.id) || $0.id == inserted.id }
     }
 
     private func applyBooksIfPossible() {
         guard let next = model, !isApplyingBooks,
               renderedBooks != next.books || renderedContext != next.positionContext else { return }
         let sameContext = renderedContext == next.positionContext
-        let previousIDs = renderedBooks.map(\.id)
-        let nextIDs = next.books.map(\.id)
-        let retained = Set(previousIDs)
-        let isInsertion = !previousIDs.isEmpty && nextIDs.count > previousIDs.count
-            && nextIDs.filter { retained.contains($0) } == previousIDs
-        if sameContext, isInsertion, collectionView.contentOffset.y > -collectionView.adjustedContentInset.top + 1,
-           let path = collectionView.indexPathsForVisibleItems.sorted().first,
-           let id = source.itemIdentifier(for: path), let newIndex = nextIDs.firstIndex(of: id) {
-            // 只补偿内容坐标增长量，不记录或恢复某个旧 contentOffset，手指和惯性可以继续移动。
-            gridLayout.preserveVisibleRow(from: path.item, to: newIndex)
-        } else { gridLayout.clearPendingAdjustment() }
-        let previous = booksByID
+        let displayed = Self.nextDisplayedBooks(current: renderedBooks, latest: next.books,
+            stepsInsertions: sameContext && collectionView.window != nil && !UIAccessibility.isReduceMotionEnabled)
+        let retained = Set(renderedBooks.map(\.id))
         var snapshot = NSDiffableDataSourceSnapshot<Int, UUID>()
         snapshot.appendSections([0])
-        snapshot.appendItems(nextIDs)
-        snapshot.reconfigureItems(next.books.filter { retained.contains($0.id) && previous[$0.id] != $0 }.map(\.id))
+        snapshot.appendItems(displayed.map(\.id))
+        snapshot.reconfigureItems(displayed.filter { retained.contains($0.id) && booksByID[$0.id] != $0 }.map(\.id))
         let animates = sameContext && !UIAccessibility.isReduceMotionEnabled && collectionView.window != nil
-        renderedBooks = next.books
+        renderedBooks = displayed
         renderedContext = next.positionContext
-        booksByID = Dictionary(uniqueKeysWithValues: next.books.map { ($0.id, $0) })
+        booksByID = Dictionary(uniqueKeysWithValues: displayed.map { ($0.id, $0) })
         isApplyingBooks = true
         source.apply(snapshot, animatingDifferences: animates) { [weak self] in
             guard let self else { return }
-            self.gridLayout.clearPendingAdjustment()
             self.isApplyingBooks = false
-            // 完整等待本轮系统动画结束，再合并提交期间收到的最新模型，绝不覆盖在途动画。
+            // 系统完成本轮后再核对最新数据，删除、切组和重排不会沿用旧插入队列。
             DispatchQueue.main.async { [weak self] in self?.applyBooksIfPossible() }
+        }
+    }
+
+    private func refreshVisibleCells() {
+        for cell in collectionView.visibleCells {
+            if let path = collectionView.indexPath(for: cell), let id = source.itemIdentifier(for: path) { configure(cell, id: id) }
         }
     }
 
     private func configure(_ cell: UICollectionViewCell, id: UUID) {
         guard let model, let book = booksByID[id], let cell = cell as? BookShelfGridCell else { return }
-        cell.render(AnyView(model.itemContent(book).id(id)), parent: self)
-    }
-}
-
-/// 快照插入前方内容时，用系统布局的目标偏移补偿行增长，不发起 scrollTo 或滚动动画。
-@MainActor
-final class BookShelfGridLayout: UICollectionViewFlowLayout {
-    private var pendingOffsetAdjustment: CGFloat = 0
-
-    func preserveVisibleRow(from previousIndex: Int, to nextIndex: Int) {
-        pendingOffsetAdjustment = CGFloat(nextIndex / 3 - previousIndex / 3) * (itemSize.height + minimumLineSpacing)
+        cell.configure(book: book, isSelecting: model.isSelecting && !model.isFavorites,
+            isSelected: model.selectedIDs.contains(id), hasSelection: !model.selectedIDs.isEmpty, isBusy: model.isBusy)
     }
 
-    func clearPendingAdjustment() { pendingOffsetAdjustment = 0 }
-
-    override func targetContentOffset(forProposedContentOffset proposedContentOffset: CGPoint) -> CGPoint {
-        let proposed = super.targetContentOffset(forProposedContentOffset: proposedContentOffset)
-        let adjustment = pendingOffsetAdjustment
-        pendingOffsetAdjustment = 0
-        return CGPoint(x: proposed.x, y: proposed.y + adjustment)
-    }
-}
-
-private final class BookShelfGridCell: UICollectionViewCell {
-    private var host: UIHostingController<AnyView>?
-
-    func render(_ content: AnyView, parent: UIViewController) {
-        let alignedContent = AnyView(content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading))
-        if let host { host.rootView = alignedContent; return }
-        let host = UIHostingController(rootView: alignedContent)
-        self.host = host
-        parent.addChild(host)
-        host.view.backgroundColor = .clear
-        host.view.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(host.view)
-        NSLayoutConstraint.activate([
-            host.view.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            host.view.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            host.view.topAnchor.constraint(equalTo: contentView.topAnchor),
-            host.view.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
-        ])
-        host.didMove(toParent: parent)
+    override func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
+        model?.isBusy == false
     }
 
-    deinit {
-        let host = host
-        Task { @MainActor in
-            host?.willMove(toParent: nil)
-            host?.view.removeFromSuperview()
-            host?.removeFromParent()
+    override func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        collectionView.deselectItem(at: indexPath, animated: false)
+        guard let model, !model.isBusy, let id = source.itemIdentifier(for: indexPath),
+              let book = model.books.first(where: { $0.id == id }) else { return }
+        if model.isSelecting && !model.isFavorites { model.onToggleSelection(id) }
+        else { model.onOpen(book) }
+    }
+
+    @objc private func beginSelection(_ press: UILongPressGestureRecognizer) {
+        guard press.state == .began, let model, !model.isBusy, !model.isSelecting, !model.isFavorites,
+              let path = collectionView.indexPathForItem(at: press.location(in: collectionView)),
+              let id = source.itemIdentifier(for: path), model.books.contains(where: { $0.id == id }) else { return }
+        model.onBeginSelection(id)
+    }
+
+    override func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemAt indexPath: IndexPath,
+        point: CGPoint) -> UIContextMenuConfiguration? {
+        guard let model, !model.isBusy, model.isFavorites, !model.isSelecting,
+              let id = source.itemIdentifier(for: indexPath) else { return nil }
+        let context = model.positionContext
+        return UIContextMenuConfiguration(identifier: id as NSUUID, previewProvider: nil) { [weak self] _ in
+            func currentBook() -> (BookShelfGrid, Book)? {
+                guard let model = self?.model, model.positionContext == context, model.isFavorites,
+                      !model.isBusy, !model.isSelecting, let book = model.books.first(where: { $0.id == id }) else { return nil }
+                return (model, book)
+            }
+            guard currentBook() != nil else { return nil }
+            let details = UIAction(title: NSLocalizedString("library.bookDetail.view", comment: ""), image: UIImage(systemName: "info.circle")) { _ in
+                if let (model, book) = currentBook() { model.onDetails(book) }
+            }
+            let cancel = UIAction(title: NSLocalizedString("library.favorite.cancel", comment: ""), image: UIImage(systemName: "star.slash"), attributes: .destructive) { _ in
+                if let (model, book) = currentBook() { model.onCancelFavorite(book) }
+            }
+            return UIMenu(children: [details, cancel])
         }
+    }
+}
+
+/// 入场只修饰新插入的格子，绝不修改系统滚动目标或视口偏移。
+final class BookShelfGridLayout: UICollectionViewFlowLayout {
+    private var insertedPaths = Set<IndexPath>()
+
+    override func prepare(forCollectionViewUpdates updateItems: [UICollectionViewUpdateItem]) {
+        super.prepare(forCollectionViewUpdates: updateItems)
+        insertedPaths = Set(updateItems.filter { $0.updateAction == .insert }.compactMap(\.indexPathAfterUpdate))
+    }
+
+    override func initialLayoutAttributesForAppearingItem(at itemIndexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
+        guard let attributes = super.initialLayoutAttributesForAppearingItem(at: itemIndexPath)?.copy() as? UICollectionViewLayoutAttributes else { return nil }
+        if insertedPaths.contains(itemIndexPath), !UIAccessibility.isReduceMotionEnabled {
+            attributes.alpha = 0
+            attributes.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+        }
+        return attributes
+    }
+
+    override func finalizeCollectionViewUpdates() {
+        super.finalizeCollectionViewUpdates()
+        insertedPaths.removeAll()
+    }
+}
+
+final class BookShelfGridCell: UICollectionViewCell {
+    private let cover = UIView()
+    private let initialLabel = UILabel()
+    private let titleLabel = UILabel()
+    private let progressLabel = UILabel()
+    private let pinBackground = UIView()
+    private let pinImage = UIImageView(image: UIImage(systemName: "pin.fill"))
+    private let selectionImage = UIImageView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        cover.backgroundColor = .systemGray5
+        cover.layer.cornerRadius = BookCoverStyle.cornerRadius
+        initialLabel.textAlignment = .center
+        initialLabel.textColor = .secondaryLabel
+        initialLabel.font = .systemFont(ofSize: BookGridStyle.coverInitialFontSize, weight: .semibold)
+        initialLabel.adjustsFontSizeToFitWidth = true
+        initialLabel.minimumScaleFactor = 0.7
+        titleLabel.numberOfLines = 2
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.textColor = .label
+        progressLabel.textColor = .systemGray
+        progressLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.adjustsFontForContentSizeCategory = true
+        progressLabel.adjustsFontForContentSizeCategory = true
+        pinBackground.backgroundColor = .systemBackground
+        pinBackground.layer.cornerRadius = 12
+        pinImage.tintColor = .secondaryLabel
+        pinImage.contentMode = .scaleAspectFit
+        selectionImage.contentMode = .scaleAspectFit
+        [cover, initialLabel, titleLabel, progressLabel, pinBackground, pinImage, selectionImage].forEach(contentView.addSubview)
+        isAccessibilityElement = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(book: Book, isSelecting: Bool, isSelected: Bool, hasSelection: Bool, isBusy: Bool) {
+        let title = book.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        titleLabel.text = title.isEmpty ? NSLocalizedString("library.untitledBook", comment: "") : title
+        initialLabel.text = title.firstBookCoverCharacter.map(String.init) ?? NSLocalizedString("library.cover.fallbackInitial", comment: "")
+        titleLabel.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 14), compatibleWith: traitCollection)
+        let caption = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection)
+        progressLabel.font = .monospacedDigitSystemFont(ofSize: caption.pointSize, weight: .regular)
+        let progress = ReadingProgressFormatter.percentString(from: min(max(book.progressPercentage, 0), 1))
+        progressLabel.text = String(format: NSLocalizedString("library.grid.progress", comment: ""), progress)
+        pinBackground.isHidden = book.pinnedAt == nil
+        pinImage.isHidden = pinBackground.isHidden
+        selectionImage.isHidden = !isSelecting
+        selectionImage.image = UIImage(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+        selectionImage.tintColor = isSelected ? (UIColor(named: "AccentColor") ?? .systemBlue) : .secondaryLabel
+        contentView.alpha = isSelecting && !isSelected && hasSelection ? 0.82 : 1
+        accessibilityLabel = titleLabel.text
+        accessibilityValue = progress
+        accessibilityTraits = [.button]
+        if isSelecting && isSelected { accessibilityTraits.insert(.selected) }
+        if isBusy { accessibilityTraits.insert(.notEnabled) }
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let inset = BookGridStyle.coverHorizontalInset
+        let width = max(0, contentView.bounds.width - 2 * inset)
+        let coverHeight = ceil(width / BookCoverStyle.aspectRatio)
+        cover.frame = CGRect(x: inset, y: 0, width: width, height: coverHeight)
+        initialLabel.frame = cover.frame.insetBy(dx: 8, dy: 8)
+        let titleHeight = 2 * ceil(titleLabel.font.lineHeight)
+        titleLabel.frame = CGRect(x: inset, y: coverHeight + 6, width: width, height: titleHeight)
+        progressLabel.frame = CGRect(x: inset, y: titleLabel.frame.maxY + 6, width: width, height: ceil(progressLabel.font.lineHeight))
+        pinBackground.frame = CGRect(x: inset + 5, y: 5, width: 24, height: 24)
+        pinImage.frame = pinBackground.frame.insetBy(dx: 5, dy: 5)
+        selectionImage.frame = CGRect(x: cover.frame.maxX - 29, y: cover.frame.maxY - 29, width: 24, height: 24)
     }
 }

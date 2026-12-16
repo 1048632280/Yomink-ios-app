@@ -847,27 +847,14 @@ struct LibraryView: View {
 
     private var bookGridView: some View {
         BookShelfGrid(books: viewModel.books, positionContext: selectedScope.settingsKey,
-            isSelecting: viewModel.isSelecting, selectedIDs: viewModel.selectedBookIDs,
-            itemContent: { book in AnyView(gridItem(book)) })
-    }
-
-    @ViewBuilder
-    private func gridItem(_ book: Book) -> some View {
-        if isFavoritesScope {
-            BookShelfItemButton(isSelected: false, content: {
-                BookGridItemView(book: book, isSelecting: false, isSelected: false)
-            }, action: { handleBookTap(book) })
-            .contextMenu { favoriteBookContextMenu(for: book) }
-            .buttonStyle(.plain)
-        } else {
-            BookShelfItemButton(isSelected: viewModel.selectedBookIDs.contains(book.id), content: {
-                BookGridItemView(book: book, isSelecting: viewModel.isSelecting,
-                    isSelected: viewModel.selectedBookIDs.contains(book.id), hasSelection: !viewModel.selectedBookIDs.isEmpty)
-            }, action: { handleBookTap(book) }, longPressAction: viewModel.isSelecting || viewModel.isBusy ? nil : {
-                beginBookSelection(with: book.id)
-            })
-            .buttonStyle(.plain)
-        }
+            isSelecting: viewModel.isSelecting && !isFavoritesScope, selectedIDs: viewModel.selectedBookIDs,
+            isBusy: viewModel.isBusy, isFavorites: isFavoritesScope,
+            onOpen: handleBookTap, onToggleSelection: { viewModel.toggleSelection(for: $0) },
+            onBeginSelection: beginBookSelection,
+            onDetails: { book in
+                environment.cancelStartupReading()
+                activeSheet = .favoriteDetail(book)
+            }, onCancelFavorite: cancelFavorite)
     }
 
     private var hasMoveTarget: Bool {

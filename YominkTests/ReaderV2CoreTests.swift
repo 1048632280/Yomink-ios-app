@@ -349,21 +349,36 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testGridInsertionCompensatesContentGrowthWithoutRestoringOldScrollPosition() {
+    func testGridInsertionPlanAddsOneBookAtATimeAndRebasesOnDeletionAndReorder() {
+        let books = (0..<8).map { index in
+            Book(id: UUID(), title: "队列 \(index)", author: nil, intro: nil, fileName: "\(index).txt",
+                fileSize: 10, encoding: "utf-8", wordCount: 10, importedAt: Date(), lastReadAt: nil,
+                groupID: nil, progressPercentage: 0, contentHash: nil, sourcePath: "\(index).txt")
+        }
+        var displayed = Array(books[4...])
+        for nextIndex in stride(from: 3, through: 0, by: -1) {
+            let previous = displayed
+            displayed = BookShelfGridController.nextDisplayedBooks(current: displayed, latest: books, stepsInsertions: true)
+            XCTAssertEqual(displayed.map(\.id), Array(books[nextIndex...]).map(\.id))
+            XCTAssertEqual(displayed.count, previous.count + 1)
+            XCTAssertEqual(Array(displayed.dropFirst()).map(\.id), previous.map(\.id), "每次旧书严格顺延一格")
+        }
+        let pinnedCurrent = [books[0], books[6], books[7]]
+        let pinnedLatest = [books[0], books[4], books[5], books[6], books[7]]
+        let pinnedStep = BookShelfGridController.nextDisplayedBooks(current: pinnedCurrent, latest: pinnedLatest, stepsInsertions: true)
+        XCTAssertEqual(pinnedStep.map(\.id), [books[0], books[5], books[6], books[7]].map(\.id),
+            "新书插在仓储排序指定的位置，不能越过已置顶的书")
+        let deleted = [books[0], books[7]]
+        XCTAssertEqual(BookShelfGridController.nextDisplayedBooks(current: displayed, latest: deleted, stepsInsertions: true), deleted)
+        let reordered = Array(books.reversed())
+        XCTAssertEqual(BookShelfGridController.nextDisplayedBooks(current: displayed, latest: reordered, stepsInsertions: true), reordered)
+        XCTAssertEqual(BookShelfGridController.nextDisplayedBooks(current: [books[7]], latest: books, stepsInsertions: false), books,
+            "切组、离屏或减弱动态时直接显示最新数据，不积压不可见动画")
         let layout = BookShelfGridLayout()
-        layout.itemSize = CGSize(width: 100, height: 180)
-        layout.minimumLineSpacing = 22
-        layout.preserveVisibleRow(from: 9, to: 12)
-        // 用户已从捕获时的位置继续滑到 780，补偿基于当前系统目标，而不是拉回旧偏移。
-        XCTAssertEqual(layout.targetContentOffset(forProposedContentOffset: CGPoint(x: 0, y: 780)).y, 982)
-        XCTAssertEqual(layout.targetContentOffset(forProposedContentOffset: CGPoint(x: 0, y: 990)).y, 990,
-            "同一批次只能补偿一次，不能锁住后续滚动")
-        layout.preserveVisibleRow(from: 9, to: 10)
-        XCTAssertEqual(layout.targetContentOffset(forProposedContentOffset: CGPoint(x: 0, y: 780)).y, 780,
-            "同一行内移动不能引发垂直跳动")
-        layout.preserveVisibleRow(from: 9, to: 12)
-        layout.clearPendingAdjustment()
-        XCTAssertEqual(layout.targetContentOffset(forProposedContentOffset: .zero), .zero, "顶部不保持旧书锚点，应看到新书")
+        for y in [CGFloat(0), 300, 900] {
+            XCTAssertEqual(layout.targetContentOffset(forProposedContentOffset: CGPoint(x: 0, y: y)).y, y,
+                "布局不能补偿行高或改写滚动目标")
+        }
     }
 
     @MainActor
@@ -382,8 +397,7 @@ final class ReaderV2CoreTests: XCTestCase {
                 groupID: nil, progressPercentage: 0, contentHash: nil, sourcePath: "\(index).txt")
         }
         func render(_ displayed: [Book], context: String = "all") {
-            controller.render(BookShelfGrid(books: displayed, positionContext: context,
-                itemContent: { AnyView(BookGridItemView(book: $0, isSelecting: false, isSelected: false)) }))
+            controller.render(BookShelfGrid(books: displayed, positionContext: context))
         }
         render(Array(books[6...]))
         controller.view.layoutIfNeeded()
@@ -403,7 +417,7 @@ final class ReaderV2CoreTests: XCTestCase {
         let settled = expectation(description: "等待串行集合视图动画完成")
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { settled.fulfill() }
         await fulfillment(of: [settled], timeout: 2)
-        XCTAssertGreaterThanOrEqual(collection.contentOffset.y, 950)
+        XCTAssertEqual(collection.contentOffset.y, 950, accuracy: 1, "逐本插入不能修改用户当前偏移")
         XCTAssertTrue(collection.isTracking, "手势未结束时，插入动画也必须全部执行完成")
         interactionCollection.simulatesTracking = false
         XCTAssertTrue(collection.isScrollEnabled)
@@ -411,6 +425,63 @@ final class ReaderV2CoreTests: XCTestCase {
         render([books[0]], context: "new-group")
         try await waitForImportUI { source.snapshot().itemIdentifiers == [books[0].id] }
         XCTAssertEqual(collection.numberOfItems(inSection: 0), 1, "旧分组排队更新不得覆盖最新分组")
+    }
+
+    @MainActor
+    func testNativeGridInteractionRefreshesBusyFavoritesAndSelectionWithoutChangingBooks() async throws {
+        let book = makeBookFixture().book
+        let controller = BookShelfGridController()
+        var opened: [UUID] = []
+        var toggled: [UUID] = []
+        func render(busy: Bool = false, favorites: Bool = false, selecting: Bool = false) {
+            controller.render(BookShelfGrid(books: [book], positionContext: "same",
+                isSelecting: selecting, selectedIDs: selecting ? [book.id] : [], isBusy: busy, isFavorites: favorites,
+                onOpen: { opened.append($0.id) }, onToggleSelection: { toggled.append($0) }))
+        }
+        render()
+        let collection = try XCTUnwrap(controller.collectionView)
+        try await waitForImportUI { collection.numberOfItems(inSection: 0) == 1 }
+        let path = IndexPath(item: 0, section: 0)
+        controller.collectionView(collection, didSelectItemAt: path)
+        XCTAssertEqual(opened, [book.id])
+        render(busy: true, favorites: true)
+        XCTAssertFalse(controller.collectionView(collection, shouldSelectItemAt: path))
+        XCTAssertNil(controller.collectionView(collection, contextMenuConfigurationForItemAt: path, point: .zero))
+        controller.collectionView(collection, didSelectItemAt: path)
+        XCTAssertEqual(opened, [book.id])
+        render(favorites: true)
+        XCTAssertNotNil(controller.collectionView(collection, contextMenuConfigurationForItemAt: path, point: .zero))
+        render(selecting: true)
+        XCTAssertNil(controller.collectionView(collection, contextMenuConfigurationForItemAt: path, point: .zero))
+        controller.collectionView(collection, didSelectItemAt: path)
+        XCTAssertEqual(toggled, [book.id])
+        let press = collection.gestureRecognizers?.compactMap { $0 as? UILongPressGestureRecognizer }
+            .first { $0.minimumPressDuration == BookShelfInteraction.selectionPressDuration }
+        XCTAssertFalse(try XCTUnwrap(press).isEnabled)
+        render()
+        XCTAssertTrue(try XCTUnwrap(press).isEnabled)
+    }
+
+    @MainActor
+    func testNativeGridCellUsesLabelsAndFitsTwoChineseLinesAtAccessibilitySizes() throws {
+        let cell = BookShelfGridCell(frame: CGRect(x: 0, y: 0, width: 110, height: 420))
+        var book = makeBookFixture().book
+        book.title = "中文标题需要完整显示两行而不是裁掉下半行"
+        let parent = UIViewController()
+        let traits = UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge)
+        let child = UIViewController()
+        parent.addChild(child)
+        parent.setOverrideTraitCollection(traits, forChild: child)
+        child.view.addSubview(cell)
+        cell.configure(book: book, isSelecting: true, isSelected: true, hasSelection: true, isBusy: false)
+        cell.layoutIfNeeded()
+        let labels = cell.contentView.subviews.compactMap { $0 as? UILabel }
+        let title = try XCTUnwrap(labels.first { $0.numberOfLines == 2 })
+        XCTAssertGreaterThanOrEqual(title.bounds.height, 2 * ceil(title.font.lineHeight))
+        XCTAssertEqual(title.text, book.title)
+        XCTAssertTrue(cell.accessibilityTraits.contains(.selected))
+        XCTAssertTrue(child.children.isEmpty, "原生 cell 不能嵌套 UIHostingController")
+        XCTAssertTrue(cell.gestureRecognizers?.isEmpty ?? true, "单元格不安装 SwiftUI 点击或长按手势")
     }
 
     @MainActor
