@@ -83,7 +83,10 @@
 		C0DE20000000000000001101 /* LibraryViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE20000000000000001100 /* LibraryViewModel.swift */; };
 		C0DE20000000000000001201 /* LibraryRoutes.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE20000000000000001200 /* LibraryRoutes.swift */; };
 		C0DE20000000000000001301 /* LibraryPresenters.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE20000000000000001300 /* LibraryPresenters.swift */; };
-		C0DE20000000000000001401 /* BookShelfViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE20000000000000001400 /* BookShelfViews.swift */; };
+		C0DE20000000000000001401 /* BookShelfItemViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE20000000000000001400 /* BookShelfItemViews.swift */; };
+		767F7150138B845DCA8C8E24 /* BookShelfGridCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2AD1EF5FF196BFD15CE22781 /* BookShelfGridCell.swift */; };
+		EFDF0E0B4D82DC5CC6BABA26 /* BookShelfGridController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8956150E10CDC4C4EE5E6E93 /* BookShelfGridController.swift */; };
+		425E0A9FEABAD17ECB29DFDB /* BookShelfListController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F3E43BFF38E933C7D846067 /* BookShelfListController.swift */; };
 		C0DE20000000000000001501 /* GlobalBookSearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE20000000000000001500 /* GlobalBookSearchView.swift */; };
 		C0DE20000000000000001601 /* ReadingProgressFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE20000000000000001600 /* ReadingProgressFormatter.swift */; };
 		C0DE20000000000000001701 /* StorageUsageSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE20000000000000001700 /* StorageUsageSupport.swift */; };
@@ -194,7 +197,10 @@
 		C0DE20000000000000001100 /* LibraryViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryViewModel.swift; sourceTree = "<group>"; };
 		C0DE20000000000000001200 /* LibraryRoutes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryRoutes.swift; sourceTree = "<group>"; };
 		C0DE20000000000000001300 /* LibraryPresenters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryPresenters.swift; sourceTree = "<group>"; };
-		C0DE20000000000000001400 /* BookShelfViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookShelfViews.swift; sourceTree = "<group>"; };
+		C0DE20000000000000001400 /* BookShelfItemViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookShelfItemViews.swift; sourceTree = "<group>"; };
+		2AD1EF5FF196BFD15CE22781 /* BookShelfGridCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BookShelfGridCell.swift"; sourceTree = "<group>"; };
+		8956150E10CDC4C4EE5E6E93 /* BookShelfGridController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BookShelfGridController.swift"; sourceTree = "<group>"; };
+		9F3E43BFF38E933C7D846067 /* BookShelfListController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BookShelfListController.swift"; sourceTree = "<group>"; };
 		C0DE20000000000000001500 /* GlobalBookSearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalBookSearchView.swift; sourceTree = "<group>"; };
 		C0DE20000000000000001600 /* ReadingProgressFormatter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingProgressFormatter.swift; sourceTree = "<group>"; };
 		C0DE20000000000000001700 /* StorageUsageSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageUsageSupport.swift; sourceTree = "<group>"; };
@@ -340,7 +346,10 @@
 				C0DE20000000000000001100 /* LibraryViewModel.swift */,
 				C0DE20000000000000001200 /* LibraryRoutes.swift */,
 				C0DE20000000000000001300 /* LibraryPresenters.swift */,
-				C0DE20000000000000001400 /* BookShelfViews.swift */,
+				C0DE20000000000000001400 /* BookShelfItemViews.swift */,
+				2AD1EF5FF196BFD15CE22781 /* BookShelfGridCell.swift */,
+				8956150E10CDC4C4EE5E6E93 /* BookShelfGridController.swift */,
+				9F3E43BFF38E933C7D846067 /* BookShelfListController.swift */,
 				C0DE20000000000000001500 /* GlobalBookSearchView.swift */,
 				C0DE20000000000000001600 /* ReadingProgressFormatter.swift */,
 				C0DE20000000000000001700 /* StorageUsageSupport.swift */,
@@ -667,7 +676,10 @@
 				C0DE20000000000000001101 /* LibraryViewModel.swift in Sources */,
 				C0DE20000000000000001201 /* LibraryRoutes.swift in Sources */,
 				C0DE20000000000000001301 /* LibraryPresenters.swift in Sources */,
-				C0DE20000000000000001401 /* BookShelfViews.swift in Sources */,
+				C0DE20000000000000001401 /* BookShelfItemViews.swift in Sources */,
+				767F7150138B845DCA8C8E24 /* BookShelfGridCell.swift in Sources */,
+				EFDF0E0B4D82DC5CC6BABA26 /* BookShelfGridController.swift in Sources */,
+				425E0A9FEABAD17ECB29DFDB /* BookShelfListController.swift in Sources */,
 				C0DE20000000000000001501 /* GlobalBookSearchView.swift in Sources */,
 				C0DE90000000000000000101 /* SearchFieldStyle.swift in Sources */,
 				C0DE20000000000000001601 /* ReadingProgressFormatter.swift in Sources */,
