@@ -281,10 +281,8 @@ final class LibraryGroupsTableController: UITableViewController, UITableViewDrag
                     if case .insert(let offset, _, _) = change { return IndexPath(row: offset, section: 1) }
                     return nil
                 }
-                // 空态和首个分组在原地交叉淡入淡出，不让系统自动选择横向滑走。
-                let replacesEmptyRow = oldRows == [.empty] || newRows == [.empty]
-                let animation: UITableView.RowAnimation = UIAccessibility.isReduceMotionEnabled ? .none :
-                    (replacesEmptyRow ? .fade : .top)
+                // 删除只在原位淡出，不能向上飞过分区标题；其他行由系统收拢空位。
+                let animation: UITableView.RowAnimation = UIAccessibility.isReduceMotionEnabled ? .none : .fade
                 if !difference.isEmpty {
                     isApplyingRows = true
                     tableView.performBatchUpdates {

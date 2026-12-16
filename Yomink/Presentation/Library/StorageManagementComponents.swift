@@ -4,6 +4,7 @@ import UIKit
 
 struct StorageUsageChartCard: View {
     let snapshot: StorageUsageSnapshot
+    var isPlaceholder = false
     @Environment(\.sizeCategory) private var sizeCategory
 
     var body: some View {
@@ -30,7 +31,7 @@ struct StorageUsageChartCard: View {
 
     private var total: some View {
         VStack(alignment: sizeCategory.isAccessibilityCategory ? .leading : .center, spacing: 3) {
-            Text(StorageByteCountFormatter.string(from: snapshot.totalBytes))
+            Text(isPlaceholder ? "—" : StorageByteCountFormatter.string(from: snapshot.totalBytes))
                 .font(sizeCategory.isAccessibilityCategory ? .title2.weight(.semibold) : .system(size: 20, weight: .semibold))
                 .foregroundColor(.primary)
                 .minimumScaleFactor(0.64)
@@ -46,7 +47,7 @@ struct StorageUsageChartCard: View {
     private var legend: some View {
         VStack(spacing: 8) {
             ForEach(snapshot.categories) { category in
-                StorageLegendRow(category: category)
+                StorageLegendRow(category: category, isPlaceholder: isPlaceholder)
             }
         }
     }
@@ -103,6 +104,7 @@ private struct StorageDonutChart: View {
 
 private struct StorageLegendRow: View {
     let category: StorageUsageCategory
+    var isPlaceholder = false
     @Environment(\.sizeCategory) private var sizeCategory
 
     var body: some View {
@@ -135,13 +137,14 @@ private struct StorageLegendRow: View {
     }
 
     private var value: some View {
-        Text(verbatim: StorageByteCountFormatter.string(from: category.bytes))
+        Text(verbatim: isPlaceholder ? "—" : StorageByteCountFormatter.string(from: category.bytes))
             .font(.subheadline.monospacedDigit()).foregroundColor(.secondary)
     }
 }
 
 struct StorageDashboardCard: View {
     let snapshot: StorageUsageSnapshot
+    var isPlaceholder = false
     @Environment(\.sizeCategory) private var sizeCategory
 
     var body: some View {
@@ -156,8 +159,8 @@ struct StorageDashboardCard: View {
     }
 
     @ViewBuilder private var metrics: some View {
-        StorageMetricTile(title: "storage.dashboard.books", value: "\(snapshot.bookCount)")
-        StorageMetricTile(title: "storage.dashboard.total", value: StorageByteCountFormatter.string(from: snapshot.totalBytes))
+        StorageMetricTile(title: "storage.dashboard.books", value: isPlaceholder ? "—" : "\(snapshot.bookCount)")
+        StorageMetricTile(title: "storage.dashboard.total", value: isPlaceholder ? "—" : StorageByteCountFormatter.string(from: snapshot.totalBytes))
     }
 }
 
@@ -200,6 +203,13 @@ struct StorageBookManagementCard: View {
     let onOpenBook: (Book) -> Void
     let onDeleteBook: (Book) async throws -> Void
 
+    private var displayedSnapshot: StorageUsageSnapshot {
+        snapshot ?? StorageUsageSnapshot(categories: [
+            .init(kind: .txt, bytes: 0), .init(kind: .database, bytes: 0),
+            .init(kind: .temporaryExport, bytes: 0), .init(kind: .indexCache, bytes: 0), .init(kind: .other, bytes: 0)
+        ], books: [], groups: [])
+    }
+
     private var visibleBooks: [StorageBookUsage] {
         let now = Date()
         return books
@@ -210,51 +220,33 @@ struct StorageBookManagementCard: View {
     var body: some View {
         let visibleBooks = self.visibleBooks
         LibraryGroupedList {
-            if let snapshot {
-                Section("storage.usage.title") {
-                    StorageUsageChartCard(snapshot: snapshot)
-                        .listRowInsets(EdgeInsets())
-                        .libraryGroupedRow()
-                }
-                Section("storage.dashboard.title") {
-                    StorageDashboardCard(snapshot: snapshot)
-                        .listRowInsets(EdgeInsets())
-                        .libraryGroupedRow()
-                }
-                Section("storage.books.title") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        if sizeCategory.isAccessibilityCategory {
-                            VStack(spacing: 10) { selectors }
-                        } else {
-                            HStack(spacing: 10) { selectors }
+            // 管理页三块区域从首帧就存在，扫描只填充各区数据，不再替换整页。
+            Section("storage.usage.title") {
+                StorageUsageChartCard(snapshot: displayedSnapshot, isPlaceholder: snapshot == nil)
+                    .overlay(alignment: .topTrailing) {
+                        if snapshot == nil, isLoading {
+                            ProgressView().padding(12).accessibilityLabel(Text("storage.loading"))
                         }
                     }
-                    .padding(.vertical, LibraryPageStyle.cardInset)
-                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets())
                     .libraryGroupedRow()
-                    if visibleBooks.isEmpty {
-                        Text("storage.books.empty")
-                            .font(.subheadline).foregroundColor(.secondary)
-                            .frame(maxWidth: .infinity, minHeight: 86)
-                            .listRowSeparator(.hidden)
-                            .libraryGroupedRow()
-                    } else {
-                        ForEach(visibleBooks) { book in
-                            Button { selectedBook = book } label: {
-                                HStack {
-                                    StorageBookUsageRow(book: book)
-                                    Image(systemName: "chevron.right")
-                                        .font(.footnote.weight(.semibold))
-                                        .foregroundColor(Color(uiColor: .tertiaryLabel))
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .libraryGroupedRow()
-                        }
-                    }
+            }
+            Section("storage.dashboard.title") {
+                StorageDashboardCard(snapshot: displayedSnapshot, isPlaceholder: snapshot == nil)
+                    .listRowInsets(EdgeInsets())
+                    .libraryGroupedRow()
+            }
+            Section("storage.books.title") {
+                VStack(alignment: .leading, spacing: 12) {
+                    if sizeCategory.isAccessibilityCategory {
+                        VStack(spacing: 10) { selectors }
+                    } else { HStack(spacing: 10) { selectors } }
                 }
-            } else {
-                Section {
+                .disabled(snapshot == nil)
+                .padding(.vertical, LibraryPageStyle.cardInset)
+                .listRowSeparator(.hidden)
+                .libraryGroupedRow()
+                if snapshot == nil {
                     VStack(spacing: 12) {
                         if isLoading {
                             ProgressView()
@@ -268,8 +260,31 @@ struct StorageBookManagementCard: View {
                     .frame(maxWidth: .infinity, minHeight: 86)
                     .listRowSeparator(.hidden)
                     .libraryGroupedRow()
+                } else if visibleBooks.isEmpty {
+                    Text("storage.books.empty")
+                        .font(.subheadline).foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 86)
+                        .listRowSeparator(.hidden)
+                        .libraryGroupedRow()
+                } else {
+                    ForEach(visibleBooks) { book in
+                        Button { selectedBook = book } label: {
+                            HStack {
+                                StorageBookUsageRow(book: book)
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundColor(Color(uiColor: .tertiaryLabel))
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .libraryGroupedRow()
+                    }
                 }
             }
+        }
+        .transaction { transaction in
+            transaction.animation = nil
+            transaction.disablesAnimations = true
         }
         .background {
             NavigationLink(isActive: Binding(get: { selectedBook != nil }, set: { if !$0 { selectedBook = nil } })) {

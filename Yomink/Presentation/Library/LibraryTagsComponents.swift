@@ -141,9 +141,15 @@ final class TagWordCloudUIKitView: UIView {
         self.tagUsages = displayed
         minBookCount = displayed.map(\.bookCount).min() ?? 0
         maxBookCount = displayed.map(\.bookCount).max() ?? 0
-        rebuildLabels()
-        lastLayoutBounds = .null
-        setNeedsLayout()
+        let updates = {
+            self.rebuildLabels()
+            self.lastLayoutBounds = .null
+            self.setNeedsLayout()
+            self.layoutIfNeeded()
+        }
+        if window != nil, bounds.width > 20, !UIAccessibility.isReduceMotionEnabled {
+            UIView.transition(with: self, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction], animations: updates)
+        } else { updates() }
     }
 
     override func layoutSubviews() {

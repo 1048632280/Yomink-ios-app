@@ -7,6 +7,14 @@ enum BookShelfInteraction {
     static let reorderAnimation = Animation.easeInOut(duration: 0.32)
 }
 
+/// 自定义多选长按不等待系统上下文菜单的长按失败；滚动平移仍可正常取消本识别器。
+final class BookShelfSelectionPressRecognizer: UILongPressGestureRecognizer {
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool {
+        if preventingGestureRecognizer is UILongPressGestureRecognizer { return false }
+        return super.canBePrevented(by: preventingGestureRecognizer)
+    }
+}
+
 struct BookShelfItemButton<Content: View>: View {
     private let isSelected: Bool
     @State private var suppressNextTap = false
@@ -387,6 +395,7 @@ struct BookShelfList: UIViewControllerRepresentable {
     let onDelete: (UUID) -> Void
     let onPin: (Book) -> Void
     var positionContext = ""
+    var bottomContentInset: CGFloat = 0
 
     func makeUIViewController(context: Context) -> BookShelfListController { BookShelfListController() }
     func updateUIViewController(_ controller: BookShelfListController, context: Context) { controller.render(self) }
@@ -428,8 +437,10 @@ final class BookShelfListController: UITableViewController {
             self?.configure(cell, id: id)
             return cell
         }
-        let press = UILongPressGestureRecognizer(target: self, action: #selector(beginSelection(_:)))
+        let press = BookShelfSelectionPressRecognizer(target: self, action: #selector(beginSelection(_:)))
         press.minimumPressDuration = BookShelfInteraction.selectionPressDuration
+        press.delaysTouchesBegan = false
+        press.delaysTouchesEnded = false
         selectionPress = press
         tableView.addGestureRecognizer(press)
     }
@@ -438,7 +449,14 @@ final class BookShelfListController: UITableViewController {
         loadViewIfNeeded()
         let previous = model
         model = next
-        selectionPress?.isEnabled = next.allowsSelection && !next.isSelecting && !next.isBusy
+        let bottomInset = max(0, next.bottomContentInset)
+        if tableView.contentInset.bottom != bottomInset {
+            tableView.contentInset.bottom = bottomInset
+            tableView.verticalScrollIndicatorInsets.bottom = bottomInset
+        }
+        let allowsLongPress = next.allowsSelection && !next.isSelecting && !next.isBusy
+        if selectionPress?.state != .began && selectionPress?.state != .changed,
+           selectionPress?.isEnabled != allowsLongPress { selectionPress?.isEnabled = allowsLongPress }
         // 忙碌、多选和回调立即更新；交互中只合并延迟书籍快照，始终读取最新 model。
         applyBooksIfPossible()
         if previous?.isSelecting != next.isSelecting, tableView.isEditing != next.isSelecting {
@@ -688,6 +706,7 @@ struct BookShelfGrid: UIViewControllerRepresentable {
     var onBeginSelection: (UUID) -> Void = { _ in }
     var onDetails: (Book) -> Void = { _ in }
     var onCancelFavorite: (Book) -> Void = { _ in }
+    var bottomContentInset: CGFloat = 0
 
     func makeUIViewController(context: Context) -> BookShelfGridController { BookShelfGridController() }
     func updateUIViewController(_ controller: BookShelfGridController, context: Context) { controller.render(self) }
@@ -728,8 +747,10 @@ final class BookShelfGridController: UICollectionViewController, UICollectionVie
             self?.configure(cell, id: id)
             return cell
         }
-        let press = UILongPressGestureRecognizer(target: self, action: #selector(beginSelection(_:)))
+        let press = BookShelfSelectionPressRecognizer(target: self, action: #selector(beginSelection(_:)))
         press.minimumPressDuration = BookShelfInteraction.selectionPressDuration
+        press.delaysTouchesBegan = false
+        press.delaysTouchesEnded = false
         selectionPress = press
         collectionView.addGestureRecognizer(press)
     }
@@ -793,8 +814,14 @@ final class BookShelfGridController: UICollectionViewController, UICollectionVie
         loadViewIfNeeded()
         let previous = model
         model = next
+        let bottomInset = max(0, next.bottomContentInset)
+        if collectionView.contentInset.bottom != bottomInset {
+            collectionView.contentInset.bottom = bottomInset
+            collectionView.verticalScrollIndicatorInsets.bottom = bottomInset
+        }
         let allowsLongPress = !next.isBusy && !next.isFavorites && !next.isSelecting
-        if selectionPress?.isEnabled != allowsLongPress { selectionPress?.isEnabled = allowsLongPress }
+        if selectionPress?.state != .began && selectionPress?.state != .changed,
+           selectionPress?.isEnabled != allowsLongPress { selectionPress?.isEnabled = allowsLongPress }
         updateItemSize()
         if previous?.isSelecting != next.isSelecting || previous?.selectedIDs != next.selectedIDs
             || previous?.isBusy != next.isBusy || previous?.isFavorites != next.isFavorites {

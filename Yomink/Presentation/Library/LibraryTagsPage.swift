@@ -3,7 +3,6 @@ import SwiftUI
 import UIKit
 
 struct LibraryTagsPage: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let repository: any LibraryRepository
     let sortOrder: LibrarySettings.SortOrder
     let onOpenBook: (Book) -> Void
@@ -56,17 +55,16 @@ struct LibraryTagsPage: View {
                         }
                     }
                 } else {
-                    // 空态与词云共用同一分区，首个标签不会把整页替换成另一棵列表结构。
+                    // 词云卡片始终存在，空标签提示只覆盖在词云内部，不再替换整张卡片。
                     Section {
-                        if tagUsages.isEmpty {
-                            emptyTagsView.libraryGroupedRow().id("empty-tags").transition(.opacity)
-                        } else {
+                        ZStack {
                             TagWordCloudView(tagUsages: tagUsages) { selectedUsage = $0 }
-                                .frame(height: 200)
-                                .padding(.vertical, 8)
-                                .libraryGroupedRow()
-                                .id("tag-cloud").transition(.opacity)
+                            if tagUsages.isEmpty { emptyTagsView }
                         }
+                        .frame(height: 200)
+                        .padding(.vertical, 8)
+                        .libraryGroupedRow()
+                        .accessibilityIdentifier("tags-cloud-card")
                     }
 
                     Section {
@@ -81,12 +79,16 @@ struct LibraryTagsPage: View {
                                     }.tint(.orange).disabled(isSaving)
                                 }
                                 .libraryGroupedRow()
-                                .transition(.opacity)
                         }
                     } header: {
-                        if !tagUsages.isEmpty { Text("tags.all.title").textCase(nil) }
+                        Text("tags.all.title").textCase(nil).opacity(tagUsages.isEmpty ? 0 : 1)
                     }
                 }
+            }
+            // 禁止 List 自动给空分区和新行套上横向入场；词云自己处理内部交叉淡化。
+            .transaction { transaction in
+                transaction.animation = nil
+                transaction.disablesAnimations = true
             }
             tagRouteLink
             if let nameEditor {
@@ -145,7 +147,7 @@ struct LibraryTagsPage: View {
             Image(systemName: "tag").font(.system(size: 36)).foregroundColor(.secondary)
             Text("tags.empty.message").font(.subheadline).foregroundColor(.secondary)
             Button("tags.new") { beginCreatingTag() }.buttonStyle(.borderedProminent).disabled(isSaving)
-        }.frame(maxWidth: .infinity, minHeight: 180)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var tagRouteLink: some View {
@@ -170,12 +172,9 @@ struct LibraryTagsPage: View {
                 needsTagReload = false
                 do {
                     let loaded = try await repository.fetchTagsWithUsage()
-                    // 初次加载直接呈现；增删改完成后用显式动画提交，异步 await 不会继承按钮的动画事务。
-                    withAnimation(hasLoadedData && !reduceMotion ? .easeInOut(duration: 0.28) : nil) {
-                        tagUsages = loaded
-                        hasLoadedData = true
-                        loadError = nil
-                    }
+                    tagUsages = loaded
+                    hasLoadedData = true
+                    loadError = nil
                 } catch is CancellationError {
                 } catch {
                     loadError = error.localizedDescription

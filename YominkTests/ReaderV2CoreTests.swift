@@ -28,6 +28,11 @@ final class ReaderV2CoreTests: XCTestCase {
         try await waitForReviewGate(gate)
         try await waitForImportUI { !lists(host.view).isEmpty }
         let list = try XCTUnwrap(lists(host.view).first)
+        if let table = list as? UITableView {
+            XCTAssertEqual(table.numberOfSections, 3, "尚未统计完也必须直接展示管理页三个区域")
+        } else if let collection = list as? UICollectionView {
+            XCTAssertEqual(collection.numberOfSections, 3, "不能先显示单独加载页")
+        }
         await gate.release()
         try await waitForImportUI {
             if let table = list as? UITableView { return table.numberOfSections >= 3 }
@@ -561,6 +566,54 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(source.snapshot().itemIdentifiers, books.map(\.id), "整批直接跟上实际数据，不补播200本")
         XCTAssertEqual(controller.view.backgroundColor, .systemGray6)
         XCTAssertEqual(collection.backgroundView?.backgroundColor, .systemGray6)
+    }
+
+    @MainActor
+    func testShelfScrollViewportReachesScreenBottomAndProtectsLastRow() async throws {
+        for mode in [LibrarySettings.ViewMode.grid, .list] {
+            let fixture = try makeFileBackedBookFixture()
+            let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+            try await repository.saveLibrarySettings(LibrarySettings(viewMode: mode))
+            let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            _ = try await service.importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository, importService: service)
+            let environment = AppEnvironment(bootstrapState: .ready(services), makeServices: { services })
+            let host = UIHostingController(rootView: LibraryView().environmentObject(environment))
+            host.additionalSafeAreaInsets.bottom = 20
+            let window = makeTestWindow(frame: UIScreen.main.bounds)
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil }
+            @MainActor func controllers(_ controller: UIViewController) -> [UIViewController] {
+                [controller] + controller.children.flatMap { controllers($0) }
+            }
+            @MainActor func shelfScrollView() -> UIScrollView? {
+                if mode == .grid { return controllers(host).compactMap { ($0 as? BookShelfGridController)?.collectionView }.first }
+                return controllers(host).compactMap { ($0 as? BookShelfListController)?.tableView }.first
+            }
+            try await waitForImportUI { shelfScrollView() != nil && (shelfScrollView()?.contentInset.bottom ?? 0) >= 20 }
+            host.view.layoutIfNeeded()
+            let viewport = try XCTUnwrap(shelfScrollView())
+            XCTAssertEqual(viewport.convert(viewport.bounds, to: window).maxY, window.bounds.maxY, accuracy: 1,
+                "真实滚动视口必须延伸到底部，不能只给截断区域补背景")
+            XCTAssertGreaterThanOrEqual(viewport.contentInset.bottom, 20)
+            XCTAssertEqual(viewport.verticalScrollIndicatorInsets.bottom, viewport.contentInset.bottom)
+        }
+    }
+
+    @MainActor
+    func testShelfSelectionLongPressHasPointThreeSecondThresholdWithoutMenuDelay() async throws {
+        let book = makeBookFixture().book
+        let controller = BookShelfGridController()
+        var selected: UUID?
+        controller.render(BookShelfGrid(books: [book], positionContext: "all", onBeginSelection: { selected = $0 }))
+        let collection = try XCTUnwrap(controller.collectionView)
+        let press = try XCTUnwrap(collection.gestureRecognizers?.compactMap { $0 as? BookShelfSelectionPressRecognizer }.first)
+        XCTAssertEqual(press.minimumPressDuration, 0.3, accuracy: 0.001)
+        XCTAssertFalse(press.delaysTouchesBegan)
+        XCTAssertFalse(press.delaysTouchesEnded)
+        XCTAssertFalse(press.canBePrevented(by: UILongPressGestureRecognizer()), "不能再等系统菜单长按结束才进入多选")
+        XCTAssertNil(selected)
     }
 
     @MainActor
@@ -1833,6 +1886,26 @@ final class ReaderV2CoreTests: XCTestCase {
         UIView.performWithoutAnimation { controller.render(onRename: { _ in }, onDelete: { _ in }) }
         XCTAssertEqual(table.insertAnimations, [expected, expected])
         XCTAssertEqual(table.deleteAnimations, [expected, expected])
+        XCTAssertEqual(table.numberOfRows(inSection: 1), 1)
+    }
+
+    @MainActor
+    func testDeletingFirstOfSeveralGroupsNeverUsesUpwardRowAnimation() async throws {
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let first = try await repository.createGroup(name: "第一行")
+        _ = try await repository.createGroup(name: "第二行")
+        let model = LibraryGroupsModel(repository: repository, onGroupsChanged: { _ in })
+        await model.load()
+        let controller = LibraryGroupsTableController(model: model)
+        let table = GroupAnimationTestTable(frame: .zero, style: .insetGrouped)
+        controller.tableView = table
+        controller.render(onRename: { _ in }, onDelete: { _ in })
+        model.delete(first)
+        await model.waitForPendingWrites()
+        UIView.performWithoutAnimation { controller.render(onRename: { _ in }, onDelete: { _ in }) }
+        let expected: UITableView.RowAnimation = UIAccessibility.isReduceMotionEnabled ? .none : .fade
+        XCTAssertEqual(table.deleteAnimations.last, expected)
+        XCTAssertFalse(table.deleteAnimations.contains(.top))
         XCTAssertEqual(table.numberOfRows(inSection: 1), 1)
     }
 
@@ -3445,6 +3518,33 @@ final class ReaderV2CoreTests: XCTestCase {
         await fulfillment(of: [completed], timeout: 2)
         XCTAssertEqual(events, ["保存:新标签", "清理"])
         XCTAssertEqual(draft, "")
+    }
+
+    @MainActor
+    func testEmptyTagsPageKeepsWordCloudCardInsteadOfReplacingEntirePage() async throws {
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let host = UIHostingController(rootView: LibraryTagsPage(repository: repository, sortOrder: .importedAt, onOpenBook: { _ in }))
+        let navigation = UINavigationController(rootViewController: host)
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        @MainActor func clouds(_ view: UIView) -> [TagWordCloudUIKitView] {
+            (view as? TagWordCloudUIKitView).map { [$0] } ?? view.subviews.flatMap { clouds($0) }
+        }
+        try await waitForImportUI { clouds(host.view).first?.bounds.height == 200 }
+        let cloud = try XCTUnwrap(clouds(host.view).first)
+        XCTAssertTrue(cloud.subviews.compactMap { $0 as? UILabel }.isEmpty, "空标签提示覆盖在词云外层，词云本身依旧保留")
+        XCTAssertEqual(navigation.viewControllers.count, 1)
+        let frame = cloud.frame
+        let tag = BookTag(id: UUID(), name: "第一个标签", createdAt: Date())
+        cloud.configure(tagUsages: [BookTagUsage(tag: tag, bookCount: 0)], onSelect: { _ in })
+        cloud.layoutIfNeeded()
+        XCTAssertEqual(cloud.frame, frame, "词云增删只更新内部文字，不移动卡片")
+        cloud.configure(tagUsages: [], onSelect: { _ in })
+        cloud.layoutIfNeeded()
+        XCTAssertEqual(cloud.frame, frame)
+        XCTAssertTrue(cloud.subviews.compactMap { $0 as? UILabel }.isEmpty)
     }
 
     @MainActor

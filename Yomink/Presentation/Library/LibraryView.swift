@@ -30,6 +30,7 @@ struct LibraryView: View {
     @State private var readerNavigationSessionID = UUID()
     @State private var navigationBarHeight: CGFloat = 44
     @State private var measuredDrawerWidth: CGFloat = 0
+    @State private var shelfBottomSafeInset: CGFloat = 0
     @State private var batchShelfReloadTask: Task<Void, Never>?
 
     init() {
@@ -55,18 +56,24 @@ struct LibraryView: View {
                 let drawerWidth = drawerWidth(for: proxy.size)
                 let safeAreaInsets = proxy.safeAreaInsets
 
-                ZStack {
+                ZStack(alignment: .top) {
                     drawerRevealLayer(
                         width: drawerWidth,
                         safeAreaInsets: safeAreaInsets
                     )
 
                     mainSurface(width: drawerWidth)
+                        .frame(width: proxy.size.width, height: proxy.size.height + safeAreaInsets.bottom, alignment: .top)
                         .offset(x: frameOffset)
                         .animation(nil, value: frameOffset)
                 }
+                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
                 .background(LibraryPageStyle.background)
-                .onAppear { measuredDrawerWidth = drawerWidth }
+                .onAppear {
+                    measuredDrawerWidth = drawerWidth
+                    shelfBottomSafeInset = safeAreaInsets.bottom
+                }
+                .onChange(of: safeAreaInsets.bottom) { shelfBottomSafeInset = $0 }
                 .onChange(of: drawerWidth) { measuredDrawerWidth = $0 }
             }
             .navigationTitle("app.title")
@@ -253,8 +260,13 @@ struct LibraryView: View {
 
                 if viewModel.isSelecting && !isFavoritesScope {
                     selectionActionBar
+                        .padding(.bottom, shelfBottomSafeInset)
+                        .background(Color(.systemBackground))
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
+            // 外层已按真实底部安全区扩展视口，多选底栏独立为横条留出空间。
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: viewModel.isSelecting)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: hasBatchImportStatus)
             .disabled(viewModel.isImporting || isBatchCardVisible)
             .allowsHitTesting(!viewModel.isImporting && !isBatchCardVisible)
@@ -390,46 +402,47 @@ struct LibraryView: View {
         }
     }
 
-    @ViewBuilder
     private var libraryLeadingToolbarContent: some View {
-        if viewModel.isSelecting {
+        ZStack(alignment: .leading) {
+            Button { openDrawer(.left) } label: { Image(systemName: "folder") }
+                .accessibilityLabel(Text("library.sidebar.open"))
+                .opacity(viewModel.isSelecting ? 0 : 1)
+                .allowsHitTesting(!viewModel.isSelecting)
+                .accessibilityHidden(viewModel.isSelecting)
             Text(viewModel.selectionCountText)
                 .font(.subheadline.weight(.semibold))
-                .monospacedDigit()
-                .foregroundColor(.secondary)
-        } else {
-            Button {
-                openDrawer(.left)
-            } label: {
-                Image(systemName: "folder")
-            }
-            .accessibilityLabel(Text("library.sidebar.open"))
+                .monospacedDigit().foregroundColor(.secondary)
+                .opacity(viewModel.isSelecting ? 1 : 0)
+                .accessibilityHidden(!viewModel.isSelecting)
         }
+        .frame(minHeight: 44, alignment: .leading)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: viewModel.isSelecting)
     }
 
-    @ViewBuilder
     private var libraryTrailingToolbarContent: some View {
-        if viewModel.isSelecting {
-            Button { viewModel.exitSelection() } label: { Image(systemName: "xmark") }
-                .accessibilityLabel(Text("library.selection.exit"))
-        } else {
+        ZStack(alignment: .trailing) {
             HStack(spacing: 16) {
                 Button {
                     environment.cancelStartupReading()
                     activeRoute = .search
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                }
-                .accessibilityLabel(Text("library.search.open"))
-
-                Button {
-                    openDrawer(.right)
-                } label: {
-                    Image(systemName: "plus")
-                }
-                .accessibilityLabel(Text("library.add.open"))
+                } label: { Image(systemName: "magnifyingglass") }
+                    .accessibilityLabel(Text("library.search.open"))
+                Button { openDrawer(.right) } label: { Image(systemName: "plus") }
+                    .accessibilityLabel(Text("library.add.open"))
             }
+            .opacity(viewModel.isSelecting ? 0 : 1)
+            .allowsHitTesting(!viewModel.isSelecting)
+            .accessibilityHidden(viewModel.isSelecting)
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { viewModel.exitSelection() }
+            } label: { Image(systemName: "xmark") }
+                .accessibilityLabel(Text("library.selection.exit"))
+                .opacity(viewModel.isSelecting ? 1 : 0)
+                .allowsHitTesting(viewModel.isSelecting)
+                .accessibilityHidden(!viewModel.isSelecting)
         }
+        .frame(minHeight: 44, alignment: .trailing)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: viewModel.isSelecting)
     }
 
     private var isLibraryInteractive: Bool {
@@ -841,7 +854,8 @@ struct LibraryView: View {
                 environment.cancelStartupReading()
                 if let repository = currentRepository { viewModel.toggleBookPin(book, repository: repository) }
             },
-            positionContext: selectedScope.settingsKey
+            positionContext: selectedScope.settingsKey,
+            bottomContentInset: viewModel.isSelecting ? 0 : shelfBottomSafeInset
         )
     }
 
@@ -854,7 +868,8 @@ struct LibraryView: View {
             onDetails: { book in
                 environment.cancelStartupReading()
                 activeSheet = .favoriteDetail(book)
-            }, onCancelFavorite: cancelFavorite)
+            }, onCancelFavorite: cancelFavorite,
+            bottomContentInset: viewModel.isSelecting ? 0 : shelfBottomSafeInset)
             .background(LibraryPageStyle.background.ignoresSafeArea(.container, edges: .bottom))
     }
 
@@ -1141,7 +1156,9 @@ struct LibraryView: View {
 
     private func beginBookSelection(with id: UUID) {
         environment.cancelStartupReading()
-        viewModel.beginSelection(with: id)
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+            viewModel.beginSelection(with: id)
+        }
     }
 
     private func handleBookTap(_ book: Book) {
