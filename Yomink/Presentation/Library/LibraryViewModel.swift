@@ -23,6 +23,7 @@ final class LibraryViewModel: ObservableObject {
     @Published var importPreview: ImportBookPreview?
     @Published private(set) var importTargetGroupID: UUID?
     @Published private(set) var batchImportProgress: ImportBatchProgress?
+    @Published private(set) var batchImportFileName: String?
     @Published private(set) var isBatchImporting = false
     @Published private(set) var isBatchImportPaused = false
     @Published private(set) var showsBatchImportCard = false
@@ -34,6 +35,7 @@ final class LibraryViewModel: ObservableObject {
     private var batchShelfPublishTask: Task<Void, Never>?
     private var batchJob: LibraryBatchImportJob?
     private var batchPauseRequested = false
+    private var discardsBatchImportResult = false
     private var batchBackgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var batchBackgroundSessionID: UUID?
     private var batchNeedsShelfRefresh = false
@@ -461,7 +463,7 @@ final class LibraryViewModel: ObservableObject {
     }
 
     func presentBatchImportCard() {
-        guard isBatchImporting || batchImportOutcome != nil else { return }
+        guard batchImportProgress != nil || batchImportOutcome != nil else { return }
         showsBatchImportCard = true
     }
 
@@ -506,6 +508,12 @@ final class LibraryViewModel: ObservableObject {
         guard isBatchImporting, !isCancellingImport else { return }
         isCancellingImport = true
         batchPauseRequested = false
+        // 扫描还未进入逐本导入，取消后直接放弃，不留下取消汇总或顶部状态条。
+        discardsBatchImportResult = batchImportProgress?.phase == .scanning
+        if discardsBatchImportResult {
+            showsBatchImportCard = false
+            batchImportProgress = nil
+        }
         if let task = batchImportTask { task.cancel() }
         else if let job = batchJob {
             batchImportTask = Task {
@@ -523,7 +531,9 @@ final class LibraryViewModel: ObservableObject {
         isCancellingImport = false
         isBatchImportPaused = false
         batchPauseRequested = false
+        discardsBatchImportResult = false
         batchImportOutcome = nil
+        batchImportFileName = nil
         showsBatchImportCard = true
         batchImportProgress = ImportBatchProgress(phase: .scanning, processedCount: 0, totalCount: 0, currentFileName: nil)
         let job = LibraryBatchImportJob(directoryAccess: directoryAccess, service: importService,
@@ -544,6 +554,9 @@ final class LibraryViewModel: ObservableObject {
                     await MainActor.run {
                         guard self.batchJob?.id == job.id, !self.isCancellingImport else { return }
                         let previousCount = self.batchImportProgress?.importedCount ?? 0
+                        // 单本记账回调不带文件名，保留本批最近的书名，避免顶部闪回“正在导入”。
+                        if progress.phase == .scanning { self.batchImportFileName = nil }
+                        else if let name = progress.currentFileName { self.batchImportFileName = name }
                         self.batchImportProgress = progress
                         if progress.importedCount > previousCount {
                             self.batchNeedsShelfRefresh = true
@@ -559,7 +572,7 @@ final class LibraryViewModel: ObservableObject {
                 endBatchBackgroundTask()
                 if batchPauseRequested, !isCancellingImport {
                     isBatchImportPaused = true
-                    batchImportProgress = ImportBatchProgress(phase: .importing, processedCount: saved.processedCount,
+                    batchImportProgress = ImportBatchProgress(phase: saved.urls == nil ? .scanning : .importing, processedCount: saved.processedCount,
                         totalCount: saved.summary.totalCount, currentFileName: nil, importedCount: saved.summary.importedCount)
                     if isApplicationActive { resumeBatchImportIfNeeded() }
                 } else {
@@ -584,6 +597,13 @@ final class LibraryViewModel: ObservableObject {
         isCancellingImport = false
         batchPauseRequested = false
         batchImportProgress = nil
+        batchImportFileName = nil
+        if discardsBatchImportResult {
+            discardsBatchImportResult = false
+            batchImportOutcome = nil
+            showsBatchImportCard = false
+            return
+        }
         batchImportOutcome = outcome
         showsBatchImportCard = showsBatchImportCard && isShelfVisible
         // 正在查看的卡片原地显示汇总；后台完成只留下可主动展开的结果。
@@ -716,7 +736,6 @@ struct LibraryBatchImportOutcome {
         if let errorMessage { messages.append(errorMessage) }
         messages.append(String(format: NSLocalizedString("import.batch.result.summary", comment: ""),
             summary.totalCount, summary.importedCount, summary.duplicateCount, summary.failedCount))
-        if summary.totalCount == 0, !wasCancelled, errorMessage == nil { messages.append(NSLocalizedString("import.batch.result.empty", comment: "")) }
         return messages.joined(separator: "\n\n")
     }
 }

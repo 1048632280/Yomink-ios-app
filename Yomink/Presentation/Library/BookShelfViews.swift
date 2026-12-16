@@ -402,7 +402,7 @@ struct BookShelfList: UIViewControllerRepresentable {
 }
 
 @MainActor
-final class BookShelfListController: UITableViewController {
+class BookShelfListController: UITableViewController {
     private var model: BookShelfList?
     private var booksByID: [UUID: Book] = [:]
     private var source: UITableViewDiffableDataSource<Int, UUID>!
@@ -713,7 +713,7 @@ struct BookShelfGrid: UIViewControllerRepresentable {
 }
 
 @MainActor
-final class BookShelfGridController: UICollectionViewController, UICollectionViewDelegateFlowLayout {
+class BookShelfGridController: UICollectionViewController, UICollectionViewDelegateFlowLayout {
     private var model: BookShelfGrid?
     private var source: UICollectionViewDiffableDataSource<Int, UUID>!
     private var renderedBooks: [Book] = []

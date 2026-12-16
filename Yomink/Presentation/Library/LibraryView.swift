@@ -1003,7 +1003,7 @@ struct LibraryView: View {
 
     private var isBatchCardVisible: Bool { isShelfAtFront && viewModel.showsBatchImportCard }
 
-    private var hasBatchImportStatus: Bool { viewModel.isBatchImporting || viewModel.batchImportOutcome != nil }
+    private var hasBatchImportStatus: Bool { viewModel.batchImportProgress != nil || viewModel.batchImportOutcome != nil }
 
     private var batchImportStatusText: String {
         if viewModel.isCancellingImport { return NSLocalizedString("import.batch.cancelling", comment: "") }
@@ -1015,6 +1015,8 @@ struct LibraryView: View {
     private var batchImportStatusBar: some View {
         HStack(spacing: 12) {
             if let progress = viewModel.batchImportProgress {
+                let text = viewModel.isCancellingImport || viewModel.isBatchImportPaused || progress.phase == .scanning
+                    ? batchImportStatusText : (viewModel.batchImportFileName ?? "")
                 Button(action: expandBatchImportCard) {
                     HStack(spacing: 12) {
                         Group {
@@ -1028,11 +1030,9 @@ struct LibraryView: View {
                             HStack(spacing: 6) {
                                 if let count = viewModel.importProgressCountText {
                                     Text(count).monospacedDigit().fixedSize()
-                                    Text("·").accessibilityHidden(true)
+                                    if !text.isEmpty { Text("·").accessibilityHidden(true) }
                                 }
-                                Text(viewModel.isCancellingImport || viewModel.isBatchImportPaused
-                                    ? batchImportStatusText : (progress.currentFileName ?? batchImportStatusText))
-                                    .lineLimit(1).truncationMode(.tail)
+                                if !text.isEmpty { Text(text).lineLimit(1).truncationMode(.tail) }
                             }
                             if progress.phase != .scanning, progress.totalCount > 0 {
                                 ProgressView(value: Double(progress.processedCount), total: Double(progress.totalCount))

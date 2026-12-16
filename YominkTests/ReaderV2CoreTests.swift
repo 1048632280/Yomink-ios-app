@@ -324,9 +324,9 @@ final class ReaderV2CoreTests: XCTestCase {
         let third = Book(id: UUID(), title: "第三本", author: nil, intro: nil, fileName: "third.txt",
             fileSize: 10, encoding: "utf-8", wordCount: 10, importedAt: Date(), lastReadAt: nil,
             groupID: nil, progressPercentage: 0, contentHash: nil, sourcePath: "third.txt")
-        let controller = BookShelfListController()
-        let interactionTable = ShelfInteractionTestTable(frame: .zero, style: .plain)
-        controller.tableView = interactionTable
+        let controller = ShelfInteractionTestListController()
+        controller.loadViewIfNeeded()
+        let interactionTable = try XCTUnwrap(controller.tableView as? ShelfInteractionTestTable)
         var opened: [UUID] = []
         func render(_ books: [Book], busy: Bool = false, context: String = "all") {
             controller.render(BookShelfList(books: books, isSelecting: false, selectedIDs: [], isBusy: busy,
@@ -386,10 +386,9 @@ final class ReaderV2CoreTests: XCTestCase {
 
     @MainActor
     func testNativeGridDefersInsertionsDuringScrollAndKeepsLatestContext() async throws {
-        let controller = BookShelfGridController()
-        let interactionCollection = ShelfGridInteractionTestCollection(frame: .zero,
-            collectionViewLayout: controller.collectionViewLayout)
-        controller.collectionView = interactionCollection
+        let controller = ShelfInteractionTestGridController()
+        controller.loadViewIfNeeded()
+        let interactionCollection = try XCTUnwrap(controller.collectionView as? ShelfGridInteractionTestCollection)
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 700))
         window.rootViewController = controller
         window.makeKeyAndVisible()
@@ -445,9 +444,9 @@ final class ReaderV2CoreTests: XCTestCase {
     func testGridPendingUpdateRecoversOnAppearanceScrollToTopAndHonorsLatestContext() async throws {
         let first = makeBookFixture().book
         let second = makeBookFixture().book
-        let controller = BookShelfGridController()
-        let collection = ShelfGridInteractionTestCollection(frame: .zero, collectionViewLayout: controller.collectionViewLayout)
-        controller.collectionView = collection
+        let controller = ShelfInteractionTestGridController()
+        controller.loadViewIfNeeded()
+        let collection = try XCTUnwrap(controller.collectionView as? ShelfGridInteractionTestCollection)
         controller.render(BookShelfGrid(books: [first], positionContext: "all"))
         let source = try XCTUnwrap(collection.dataSource as? UICollectionViewDiffableDataSource<Int, UUID>)
         try await waitForImportUI { source.snapshot().itemIdentifiers == [first.id] }
@@ -531,7 +530,7 @@ final class ReaderV2CoreTests: XCTestCase {
                 options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: try XCTUnwrap(title.font)], context: nil).height)
             XCTAssertGreaterThanOrEqual(title.bounds.height, twoLines, "真实中文两行不能只按西文 lineHeight 验证")
             let progressHeight = ceil(("中" as NSString).boundingRect(
-                with: CGSize(width: .greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
+                with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: try XCTUnwrap(progress.font)], context: nil).height)
             XCTAssertGreaterThanOrEqual(progress.bounds.height, progressHeight)
             let titleTop = title.frame.minY
@@ -4081,12 +4080,53 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertFalse(cancelled.summaryMessage.hasPrefix("\n"))
     }
 
-    func testOnlySuccessfullyScannedEmptyFolderShowsEmptyMessage() {
+    func testEmptyBatchOnlyShowsStandardSummary() {
         let empty = ImportBatchSummary(totalCount: 0, importedBooks: [], duplicateBooks: [], failures: [])
-        let message = NSLocalizedString("import.batch.result.empty", comment: "")
-        XCTAssertTrue(LibraryBatchImportOutcome(summary: empty).summaryMessage.contains(message))
-        XCTAssertFalse(LibraryBatchImportOutcome(summary: empty, wasCancelled: true).summaryMessage.contains(message))
-        XCTAssertFalse(LibraryBatchImportOutcome(summary: empty, errorMessage: "无法读取目录").summaryMessage.contains(message))
+        let summary = String(format: NSLocalizedString("import.batch.result.summary", comment: ""), 0, 0, 0, 0)
+        XCTAssertEqual(LibraryBatchImportOutcome(summary: empty).summaryMessage, summary)
+        XCTAssertEqual(LibraryBatchImportOutcome(summary: empty, wasCancelled: true).summaryMessage, summary)
+        XCTAssertEqual(LibraryBatchImportOutcome(summary: empty, errorMessage: "无法读取目录").summaryMessage,
+            "无法读取目录\n\n" + summary)
+    }
+
+    @MainActor
+    func testCancelDuringScanDiscardsAllImportUIAndAllowsNextBatch() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        let folder = fixture.fileStore.applicationSupportURL.appendingPathComponent("CancelledScan", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("第一章\n取消扫描后不应开始导入的正文".utf8).write(to: folder.appendingPathComponent("正文.txt"))
+        let model = LibraryViewModel()
+        var completed = 0
+        var completedFileNames: [String] = []
+        let subscription = model.$batchImportProgress.sink { progress in
+            if let progress, progress.phase == .importing, progress.processedCount > 0, progress.currentFileName == nil {
+                if let name = model.batchImportFileName { completedFileNames.append(name) }
+                else { XCTFail("单本处理结束时应保留顶部书名，不能闪回状态提示") }
+            }
+        }
+        defer { subscription.cancel() }
+        model.handleBatchImportResult(.success([folder]), importService: service, targetGroupID: nil) { completed += 1 }
+        XCTAssertEqual(model.batchImportProgress?.phase, .scanning)
+        model.cancelBatchImport()
+        XCTAssertFalse(model.showsBatchImportCard)
+        XCTAssertNil(model.batchImportProgress, "立即移除顶部状态条")
+        model.presentBatchImportCard()
+        XCTAssertFalse(model.showsBatchImportCard, "取消扫描后不能被延迟点击重新弹出")
+        try await waitForImportUI { !model.isBatchImporting }
+        XCTAssertNil(model.batchImportOutcome)
+        XCTAssertNil(model.importErrorMessage)
+        XCTAssertEqual(completed, 0)
+        XCTAssertEqual(model.batchRefreshRevision, 0)
+        let books = try await repository.fetchBooks(scope: .all, sortOrder: .importedAt)
+        XCTAssertTrue(books.isEmpty)
+        model.handleBatchImportResult(.success([folder]), importService: service, targetGroupID: nil) { completed += 1 }
+        try await waitForImportUI { !model.isBatchImporting }
+        XCTAssertEqual(model.batchImportOutcome?.summary.importedCount, 1)
+        XCTAssertEqual(completed, 1)
+        XCTAssertEqual(completedFileNames, ["正文.txt"])
+        XCTAssertNil(model.batchImportFileName, "整批结束后清理书名，不能串到下一批")
     }
 
     @MainActor
@@ -11693,6 +11733,23 @@ private final class SeparateSystemGesturePolicyTestController: UIViewController 
     override var childForHomeIndicatorAutoHidden: UIViewController? { homeChild }
     override var childForScreenEdgesDeferringSystemGestures: UIViewController? { nil }
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .bottom }
+}
+
+// 在正常 loadView 生命周期中注入交互视图，让 viewDidLoad 为同一个视图初始化数据源。
+@MainActor
+private final class ShelfInteractionTestListController: BookShelfListController {
+    override func loadView() {
+        super.loadView()
+        tableView = ShelfInteractionTestTable(frame: .zero, style: .plain)
+    }
+}
+
+@MainActor
+private final class ShelfInteractionTestGridController: BookShelfGridController {
+    override func loadView() {
+        super.loadView()
+        collectionView = ShelfGridInteractionTestCollection(frame: .zero, collectionViewLayout: collectionViewLayout)
+    }
 }
 
 @MainActor

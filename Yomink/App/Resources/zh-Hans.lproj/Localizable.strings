@@ -343,7 +343,6 @@
 "import.batch.count.unit" = "本";
 "import.batch.result.title" = "批量导入完成";
 "import.batch.result.summary" = "共找到 %d 本 TXT，成功导入 %d 本，重复跳过 %d 本，失败 %d 本。";
-"import.batch.result.empty" = "这个文件夹里没有找到可导入的 TXT 文件。";
 "import.batch.result.failures" = "失败文件：";
 "import.error.title" = "导入失败";
 "import.error.unsupportedFileType" = "请选择 TXT 文本文件。";
