@@ -614,6 +614,43 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testGridRenameRelayoutsRowsAndDeletingLastRowKeepsRealFallbackSize() async throws {
+        var books = (0..<4).map { index in
+            Book(id: UUID(), title: "短名", author: nil, intro: nil, fileName: "\(index).txt",
+                fileSize: 10, encoding: "utf-8", wordCount: 10, importedAt: Date(), lastReadAt: nil,
+                groupID: nil, progressPercentage: 0, contentHash: nil, sourcePath: "\(index).txt")
+        }
+        let controller = BookShelfGridController()
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 700))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let collection = try XCTUnwrap(controller.collectionView)
+        controller.render(BookShelfGrid(books: books, positionContext: "all"))
+        try await waitForImportUI { collection.numberOfItems(inSection: 0) == 4 }
+        collection.layoutIfNeeded()
+        let first = IndexPath(item: 0, section: 0)
+        let shortHeight = try XCTUnwrap(collection.layoutAttributesForItem(at: first)).frame.height
+        books[0].title = String(repeating: "改名后需要显示两行中文", count: 4)
+        controller.render(BookShelfGrid(books: books, positionContext: "all"))
+        try await waitForImportUI {
+            collection.layoutIfNeeded()
+            return (collection.layoutAttributesForItem(at: first)?.frame.height ?? 0) > shortHeight + 1
+        }
+        let source = try XCTUnwrap(collection.dataSource as? UICollectionViewDiffableDataSource<Int, UUID>)
+        XCTAssertEqual(source.snapshot().itemIdentifiers, books.map(\.id), "同一快照改名也必须重算格高")
+        let layout = try XCTUnwrap(collection.collectionViewLayout as? UICollectionViewFlowLayout)
+        let metrics = BookShelfGridTextMetrics(width: layout.itemSize.width - 12, traits: controller.traitCollection)
+        XCTAssertGreaterThan(layout.itemSize.height, metrics.maximumTitleHeight + metrics.progressHeight)
+        controller.render(BookShelfGrid(books: Array(books.prefix(3)), positionContext: "all"))
+        try await waitForImportUI { collection.numberOfItems(inSection: 0) == 3 }
+        let departingSize = controller.collectionView(collection, layout: layout,
+            sizeForItemAt: IndexPath(item: 3, section: 0))
+        XCTAssertEqual(departingSize.height, layout.itemSize.height)
+        XCTAssertGreaterThan(departingSize.height, shortHeight, "删除末行时兜底仍是完整两行标题的格高")
+    }
+
+    @MainActor
     func testShelfScrollViewportReachesScreenBottomAndProtectsLastRow() async throws {
         for mode in [LibrarySettings.ViewMode.grid, .list] {
             let fixture = try makeFileBackedBookFixture()
@@ -3593,6 +3630,41 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testTagInitialLoadingOnlyShowsSpinnerAndKeepsErrorAndEmptyStatesSeparate() async throws {
+        let controller = LibraryTagsTableController()
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        @MainActor func render(loaded: Bool, loading: Bool, error: String? = nil) {
+            controller.render(LibraryTagsTable(tagUsages: [], hasLoadedData: loaded, isLoading: loading,
+                isSaving: false, loadError: error, onSelect: { _ in }, onCreate: {}, onRename: { _ in },
+                onDelete: { _ in }, onRetry: {}))
+            controller.tableView.layoutIfNeeded()
+        }
+        @MainActor func descendants(_ view: UIView) -> [UIView] {
+            [view] + view.subviews.flatMap { descendants($0) }
+        }
+        render(loaded: false, loading: true)
+        try await waitForImportUI { controller.tableView.cellForRow(at: IndexPath(row: 0, section: 0)) != nil }
+        let stack = try XCTUnwrap(descendants(controller.view).compactMap { $0 as? UIStackView }.first)
+        let visible = stack.arrangedSubviews.filter { !$0.isHidden }
+        let spinner = try XCTUnwrap(visible.first as? UIActivityIndicatorView)
+        XCTAssertEqual(visible.count, 1)
+        XCTAssertTrue(spinner.isAnimating)
+        let label = try XCTUnwrap(stack.arrangedSubviews.compactMap { $0 as? UILabel }.first)
+        XCTAssertNotEqual(label.text, NSLocalizedString("import.progress.message", comment: ""))
+        render(loaded: false, loading: false, error: "无法读取标签")
+        XCTAssertFalse(label.isHidden)
+        XCTAssertEqual(label.text, "无法读取标签")
+        XCTAssertFalse(spinner.isAnimating)
+        render(loaded: true, loading: false)
+        XCTAssertEqual(label.text, NSLocalizedString("tags.empty.message", comment: ""))
+        XCTAssertFalse(label.isHidden)
+        XCTAssertFalse(spinner.isAnimating)
+    }
+
+    @MainActor
     func testNativeTagRowsAndCloudKeepCardInPlaceAcrossFirstInsertAndLastDelete() async throws {
         let controller = LibraryTagsTableController()
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
@@ -4117,14 +4189,14 @@ final class ReaderV2CoreTests: XCTestCase {
         try await waitForImportUI { !model.isBatchImporting }
         XCTAssertNil(model.batchImportOutcome)
         XCTAssertNil(model.importErrorMessage)
-        XCTAssertEqual(completed, 0)
-        XCTAssertEqual(model.batchRefreshRevision, 0)
+        XCTAssertEqual(completed, 1, "即使没有结果，取消清理结束也必须完成外层回调")
+        XCTAssertGreaterThan(model.batchRefreshRevision, 0)
         let books = try await repository.fetchBooks(scope: .all, sortOrder: .importedAt)
         XCTAssertTrue(books.isEmpty)
         model.handleBatchImportResult(.success([folder]), importService: service, targetGroupID: nil) { completed += 1 }
         try await waitForImportUI { !model.isBatchImporting }
         XCTAssertEqual(model.batchImportOutcome?.summary.importedCount, 1)
-        XCTAssertEqual(completed, 1)
+        XCTAssertEqual(completed, 2)
         XCTAssertEqual(completedFileNames, ["正文.txt"])
         XCTAssertNil(model.batchImportFileName, "整批结束后清理书名，不能串到下一批")
     }
