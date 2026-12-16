@@ -95,3 +95,18 @@ actor ImportBatchCheckpoint {
         return summary.importedCount
     }
 }
+
+/// 在系统文件选择器交付目录时立即持有权限，直到整批结束或取消后最后一个任务释放。
+final class ImportDirectoryAccess: Sendable {
+    let url: URL
+    private let isAccessing: Bool
+
+    init(url: URL) {
+        self.url = url
+        isAccessing = url.startAccessingSecurityScopedResource()
+    }
+
+    deinit {
+        if isAccessing { url.stopAccessingSecurityScopedResource() }
+    }
+}

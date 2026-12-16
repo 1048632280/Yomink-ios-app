@@ -207,6 +207,8 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(pinned, [first.id], "重排后仍操作捕获的书籍")
         first.pinnedAt = Date()
         render([first, second])
+        let source = try XCTUnwrap(table.dataSource as? UITableViewDiffableDataSource<Int, UUID>)
+        try await waitForImportUI { source.snapshot().itemIdentifiers == [first.id, second.id] }
         let unpinConfig = try XCTUnwrap(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: path))
         let unpin = unpinConfig.actions[1]
         XCTAssertEqual(unpin.title, NSLocalizedString("library.unpin", comment: ""))
@@ -3504,7 +3506,7 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(rowTop(), scanningTop, accuracy: 1, "扫描与导入状态条高度一致")
         model.presentBatchImportCard()
         try await waitForImportUI { alert(in: root)?.message?.contains("New.txt") == true }
-        XCTAssertNil(alert(in: root)?.title)
+        XCTAssertEqual(alert(in: root)?.title, NSLocalizedString("import.batch.alert.title", comment: ""))
         XCTAssertEqual(alert(in: root)?.message, "New.txt\n1/1", "正文仅两行，不能插入空行或正在导入字样")
         XCTAssertEqual(rowTop(), reservedTop, accuracy: 1)
         await insertGate.release()
@@ -3541,8 +3543,15 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(lines.first).hasSuffix("…"))
         XCTAssertTrue(name.hasPrefix(String(try XCTUnwrap(lines.first).dropLast())), "省略不能拆分组合字形")
         XCTAssertEqual(lines.last, "12/80")
-        XCTAssertNil(alert.title)
+        XCTAssertEqual(alert.title, NSLocalizedString("import.batch.alert.title", comment: ""))
         XCTAssertEqual(alert.actions.first?.title, NSLocalizedString("common.cancel", comment: ""))
+        let downloading = LibraryImportAlertPresenter(isPresented: true,
+            progress: ImportBatchProgress(phase: .downloading, processedCount: 11, totalCount: 80, currentFileName: name),
+            countText: "12/80", statusText: "正在从 iCloud 下载", isCancelling: false, outcome: nil,
+            onCancel: {}, onMinimize: {}, onDone: {})
+        coordinator.parent = downloading
+        coordinator.synchronize(from: host)
+        XCTAssertEqual(alert.message, lines.joined(separator: "\n"), "下载和导入统一使用书名与计数两行")
     }
 
     @MainActor
@@ -3616,6 +3625,48 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertTrue(model.showsBatchImportCard)
         model.setShelfVisible(false)
         XCTAssertFalse(model.showsBatchImportCard, "真正导航离开书架才收起")
+    }
+
+    @MainActor
+    func testBatchCancellationLeavesCommittedBookVisibleOnLiveShelf() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let repository = ModuleReviewRepository(base: base, importInsertGate: gate, gatedImportFileName: "1.txt")
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository, importService: service)
+        let environment = AppEnvironment(bootstrapState: .ready(services), makeServices: { services })
+        let model = LibraryViewModel()
+        let root = UIHostingController(rootView: LibraryView(viewModel: model).environmentObject(environment))
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer { model.cancelBatchImport(); root.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
+        try await waitForImportUI { model.hasLoadedInitialData }
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        let folder = fixture.fileStore.applicationSupportURL.appendingPathComponent("PartialBatch", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for index in 0..<2 {
+            try Data("第一章\n真实书架部分成功回归 \(index)".utf8).write(to: folder.appendingPathComponent("\(index).txt"))
+        }
+        model.handleBatchImportResult(.success([folder]), importService: service, targetGroupID: nil) {}
+        model.minimizeBatchImport()
+        try await waitForReviewGate(gate)
+        try await waitForImportUI { model.books.count == 1 }
+        let imported = try XCTUnwrap(model.books.first)
+        XCTAssertEqual(imported.fileName, "0.txt")
+        model.cancelBatchImport()
+        await gate.release()
+        try await waitForImportUI { !model.isBatchImporting && model.books.count == 1 }
+        XCTAssertEqual(model.books.first?.id, imported.id)
+        XCTAssertEqual(model.batchImportOutcome?.summary.importedCount, 1)
+        XCTAssertEqual(model.batchImportOutcome?.summary.failedCount, 0)
+        XCTAssertTrue(model.batchImportOutcome?.wasCancelled == true)
+        let persisted = try await base.fetchBooks(scope: .ungrouped, sortOrder: .importedAt)
+        XCTAssertEqual(persisted.map(\.id), [imported.id])
+        let text = try String(contentsOf: fixture.fileStore.url(forRelativePath: imported.sourcePath), encoding: .utf8)
+        XCTAssertTrue(text.contains("真实书架部分成功回归 0"))
     }
 
     @MainActor

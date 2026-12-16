@@ -684,7 +684,7 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
                 alert.title = outcome.title
                 alert.message = outcome.summaryMessage
             } else {
-                alert.title = nil
+                alert.title = NSLocalizedString("import.batch.alert.title", comment: "")
                 if parent.progress?.phase == .scanning { lastFileName = nil }
                 if let name = parent.progress?.currentFileName { lastFileName = name }
                 var lines: [String] = []
@@ -694,7 +694,7 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
                 if parent.isCancelling || parent.isPaused || parent.progress?.phase == .scanning {
                     lines.append(parent.statusText)
                 } else if let count = parent.countText {
-                    lines.append(parent.progress?.phase == .downloading ? "\(parent.statusText) \(count)" : count)
+                    lines.append(count)
                 } else { lines.append(parent.statusText) }
                 alert.message = lines.joined(separator: "\n")
                 alert.actions.first?.isEnabled = !parent.isCancelling

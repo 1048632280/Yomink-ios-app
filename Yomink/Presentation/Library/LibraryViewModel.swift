@@ -238,8 +238,10 @@ final class LibraryViewModel: ObservableObject {
             guard let url = urls.first else {
                 return
             }
+            // 在 picker 回调结束前取得访问范围，不能等待后台任务调度后再申请。
+            let directoryAccess = ImportDirectoryAccess(url: url)
             startBatchImport(
-                in: url,
+                directoryAccess: directoryAccess,
                 importService: importService,
                 targetGroupID: targetGroupID,
                 onCompleted: onCompleted
@@ -500,7 +502,7 @@ final class LibraryViewModel: ObservableObject {
     }
 
     private func startBatchImport(
-        in directoryURL: URL, importService: ImportService, targetGroupID: UUID?, onCompleted: @escaping () -> Void
+        directoryAccess: ImportDirectoryAccess, importService: ImportService, targetGroupID: UUID?, onCompleted: @escaping () -> Void
     ) {
         guard !isBatchImporting else { return }
         isBatchImporting = true
@@ -511,7 +513,7 @@ final class LibraryViewModel: ObservableObject {
         showsBatchImportCard = true
         lastBatchRefreshImportedCount = 0
         batchImportProgress = ImportBatchProgress(phase: .scanning, processedCount: 0, totalCount: 0, currentFileName: nil)
-        let job = LibraryBatchImportJob(directoryURL: directoryURL, service: importService,
+        let job = LibraryBatchImportJob(directoryAccess: directoryAccess, service: importService,
             targetGroupID: targetGroupID, onCompleted: onCompleted)
         batchJob = job
         batchRefreshTask = Task { [weak self] in
@@ -530,7 +532,7 @@ final class LibraryViewModel: ObservableObject {
         beginBatchBackgroundTask()
         batchImportTask = Task(priority: .utility) {
             do {
-                let summary = try await job.service.importBooks(in: job.directoryURL,
+                let summary = try await job.service.importBooks(in: job.directoryAccess.url,
                     targetGroupID: job.targetGroupID, checkpoint: job.checkpoint) { progress in
                     await MainActor.run {
                         guard self.batchJob?.id == job.id, !self.isCancellingImport else { return }
@@ -667,7 +669,7 @@ final class LibraryViewModel: ObservableObject {
 private struct LibraryBatchImportJob {
     let id = UUID()
     let checkpoint = ImportBatchCheckpoint()
-    let directoryURL: URL
+    let directoryAccess: ImportDirectoryAccess
     let service: ImportService
     let targetGroupID: UUID?
     let onCompleted: () -> Void

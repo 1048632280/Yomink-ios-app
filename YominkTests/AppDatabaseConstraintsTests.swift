@@ -1595,6 +1595,44 @@ final class ImportServiceDuplicateTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.fileExists(atPath: store.url(forRelativePath: try XCTUnwrap(books.first).sourcePath).path))
     }
 
+    func testCloudPlaceholderQueueReadsLogicalTextAndCancellationKeepsCommittedBookOnReopen() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try AppFileStore.preview(rootURL: root)
+        let repository = GRDBLibraryRepository(database: try AppDatabase(fileStore: store))
+        let service = ImportService(fileStore: store, libraryRepository: repository)
+        let folder = root.appendingPathComponent("Cloud", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let placeholders = (0..<2).map { folder.appendingPathComponent(".\($0).txt.icloud") }
+        for index in 0..<2 {
+            try Data("第一章\n云端下载完成后的真实正文 \(index)".utf8).write(to: folder.appendingPathComponent("\(index).txt"))
+            try Data().write(to: placeholders[index])
+            XCTAssertEqual(ImportService.readableSourceURL(placeholders[index]), folder.appendingPathComponent("\(index).txt"))
+        }
+        let checkpoint = ImportBatchCheckpoint()
+        await checkpoint.initialize(placeholders)
+        let task = Task {
+            try await service.importBooks(in: folder, checkpoint: checkpoint) { progress in
+                if progress.processedCount == 1, progress.currentFileName == nil {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+            }
+        }
+        do { _ = try await task.value; XCTFail("应停止剩余导入") }
+        catch { XCTAssertTrue(error is CancellationError) }
+        let saved = await checkpoint.snapshot()
+        XCTAssertEqual(saved.summary.importedCount, 1)
+        XCTAssertEqual(saved.summary.failedCount, 0, "不能把空占位文件当正文并记为空文件失败")
+        let reopened = GRDBLibraryRepository(database: try AppDatabase(fileStore: store))
+        let books = try await reopened.fetchBooks(scope: .all, sortOrder: .importedAt)
+        XCTAssertEqual(books.count, 1, "取消后重新打开数据库仍应保留之前提交的书")
+        let book = try XCTUnwrap(books.first)
+        XCTAssertEqual(book.fileName, "0.txt")
+        let persistedText = try String(contentsOf: store.url(forRelativePath: book.sourcePath), encoding: .utf8)
+        XCTAssertEqual(persistedText, "第一章\n云端下载完成后的真实正文 0")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 4, "取消不能删除源文件或占位记录")
+    }
+
     func testBatchCheckpointResumesWithoutRescanningOrLosingCancelledResults() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1766,9 +1804,11 @@ final class ImportServiceDuplicateTests: XCTestCase {
             options: .atomic
         )
         try Data("Chapter 1\nCloud".utf8).write(
-            to: importDirectoryURL.appendingPathComponent(".Cloud.txt.icloud"),
+            to: importDirectoryURL.appendingPathComponent("Cloud.txt"),
             options: .atomic
         )
+        // 占位文件没有正文，同一逻辑文件与占位文件同时出现时只导入一次。
+        try Data().write(to: importDirectoryURL.appendingPathComponent(".Cloud.txt.icloud"))
         try Data(" \n\t ".utf8).write(
             to: importDirectoryURL.appendingPathComponent("Empty.txt"),
             options: .atomic

@@ -145,16 +145,28 @@ final class ImportService {
         try await contentHashIndex.prepare()
         for index in saved.nextIndex..<urls.count {
             try Task.checkCancellation()
-            let sourceURL = urls[index]
+            let selectedURL = urls[index]
+            let sourceURL = Self.readableSourceURL(selectedURL)
             var result: ImportResult?
             var failure: ImportBatchFailure?
             do {
-                let needsDownload = !(try await ubiquitousDownloadState(sourceURL)).isAvailable
+                if selectedURL != sourceURL {
+                    // 逻辑文件尚未下载时，resourceValues 也可能报不存在；先按逻辑 URL 请求下载。
+                    await progress?(ImportBatchProgress(phase: .downloading, processedCount: index,
+                        totalCount: urls.count, currentFileName: Self.sourceFileName(from: sourceURL),
+                        importedCount: importedCount))
+                    try await Self.runInBackground {
+                        if !FileManager.default.fileExists(atPath: sourceURL.path) {
+                            try FileManager.default.startDownloadingUbiquitousItem(at: sourceURL)
+                        }
+                    }
+                }
+                let needsDownload = !(try await ubiquitousDownloadState(sourceURL, waitsForCloudFile: selectedURL != sourceURL)).isAvailable
                 if needsDownload {
                     await progress?(ImportBatchProgress(phase: .downloading, processedCount: index,
                         totalCount: urls.count, currentFileName: Self.sourceFileName(from: sourceURL),
                         importedCount: importedCount))
-                    try await waitForUbiquitousDownload(sourceURL)
+                    try await waitForUbiquitousDownload(sourceURL, wasPlaceholder: selectedURL != sourceURL)
                 }
                 try Task.checkCancellation()
                 await progress?(ImportBatchProgress(phase: .importing, processedCount: index,
@@ -213,7 +225,7 @@ final class ImportService {
                 throw ImportError.cannotReadFile
             }
 
-            var sourceURLs: [URL] = []
+            var sourceURLs: [URL: URL] = [:]
             for case let fileURL as URL in enumerator {
                 try Task.checkCancellation()
 
@@ -228,10 +240,14 @@ final class ImportService {
                     continue
                 }
 
-                sourceURLs.append(fileURL)
+                // iCloud 的隐藏占位文件只描述云端对象，正文必须通过逻辑 URL 下载并协调读取。
+                let logicalURL = Self.readableSourceURL(fileURL)
+                if sourceURLs[logicalURL] == nil || fileURL.pathExtension.lowercased() == "txt" {
+                    sourceURLs[logicalURL] = fileURL
+                }
             }
 
-            return sourceURLs.sorted { lhs, rhs in
+            return sourceURLs.values.sorted { lhs, rhs in
                 lhs.path.localizedStandardCompare(rhs.path) == .orderedAscending
             }
         }
@@ -432,16 +448,28 @@ final class ImportService {
         var percentDownloaded: Double? = nil
     }
 
-    private func ubiquitousDownloadState(_ sourceURL: URL) async throws -> UbiquitousDownloadState {
+    private func ubiquitousDownloadState(_ sourceURL: URL, waitsForCloudFile: Bool = false) async throws -> UbiquitousDownloadState {
         try await Self.runInBackground(priority: .utility) {
             let accessGranted = sourceURL.startAccessingSecurityScopedResource()
             defer { if accessGranted { sourceURL.stopAccessingSecurityScopedResource() } }
             var freshURL = sourceURL
             freshURL.removeAllCachedResourceValues()
+            let identity: URLResourceValues
+            do { identity = try freshURL.resourceValues(forKeys: [.isUbiquitousItemKey]) }
+            catch {
+                let fileError = error as NSError
+                // 已识别的云端占位文件尚未物化时继续等待，其他读取错误仍及时报告。
+                if waitsForCloudFile, fileError.domain == NSCocoaErrorDomain,
+                   fileError.code == NSFileReadNoSuchFileError || fileError.code == NSFileNoSuchFileError {
+                    return UbiquitousDownloadState(isAvailable: false)
+                }
+                throw error
+            }
+            guard identity.isUbiquitousItem == true else { return UbiquitousDownloadState(isAvailable: true) }
             let values = try freshURL.resourceValues(forKeys: [
-                .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey, .ubiquitousItemDownloadingErrorKey
+                .ubiquitousItemDownloadingStatusKey, .ubiquitousItemDownloadingErrorKey
             ])
-            if values.isUbiquitousItem != true || Self.isUbiquitousItemAvailable(values.ubiquitousItemDownloadingStatus) {
+            if Self.isUbiquitousItemAvailable(values.ubiquitousItemDownloadingStatus) {
                 return UbiquitousDownloadState(isAvailable: true)
             }
             if let error = values.allValues[.ubiquitousItemDownloadingErrorKey] as? Error { throw error }
@@ -471,14 +499,16 @@ final class ImportService {
         }
     }
 
-    private func waitForUbiquitousDownload(_ sourceURL: URL) async throws {
+    private func waitForUbiquitousDownload(_ sourceURL: URL, wasPlaceholder: Bool = false) async throws {
         let accessGranted = sourceURL.startAccessingSecurityScopedResource()
         defer { if accessGranted { sourceURL.stopAccessingSecurityScopedResource() } }
-        try await Self.runInBackground { try Self.requestUbiquitousDownloadIfNeeded(sourceURL) }
+        if !wasPlaceholder {
+            try await Self.runInBackground { try Self.requestUbiquitousDownloadIfNeeded(sourceURL) }
+        }
         let monitor = await UbiquitousDownloadProgressMonitor(sourceURL: sourceURL)
         do {
             try await Self.waitForDownloadProgress {
-                var state = try await self.ubiquitousDownloadState(sourceURL)
+                var state = try await self.ubiquitousDownloadState(sourceURL, waitsForCloudFile: wasPlaceholder)
                 if !state.isAvailable { state.percentDownloaded = await monitor.percentDownloaded() }
                 return state
             }
@@ -505,16 +535,9 @@ final class ImportService {
     }
 
     private static func requestUbiquitousDownloadIfNeeded(_ sourceURL: URL) throws {
-        let initialValues = try sourceURL.resourceValues(
-            forKeys: [
-                .isUbiquitousItemKey,
-                .ubiquitousItemDownloadingStatusKey
-            ]
-        )
-        guard initialValues.isUbiquitousItem == true else {
-            return
-        }
-
+        let identity = try sourceURL.resourceValues(forKeys: [.isUbiquitousItemKey])
+        guard identity.isUbiquitousItem == true else { return }
+        let initialValues = try sourceURL.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey])
         if isUbiquitousItemAvailable(initialValues.ubiquitousItemDownloadingStatus) {
             return
         }
@@ -555,6 +578,14 @@ final class ImportService {
             }
             return Self.sha256Hex(for: data)
         }
+    }
+
+    static func readableSourceURL(_ url: URL) -> URL {
+        guard url.pathExtension.lowercased() == "icloud",
+              url.deletingPathExtension().pathExtension.lowercased() == "txt" else { return url }
+        var name = url.deletingPathExtension().lastPathComponent
+        if name.hasPrefix(".") { name.removeFirst() }
+        return url.deletingLastPathComponent().appendingPathComponent(name)
     }
 
     private static func isSupportedTextFile(_ url: URL) -> Bool {
