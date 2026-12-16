@@ -47,6 +47,7 @@
 		C0DE60000000000000001501 /* ReaderPageCurlContainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000001500 /* ReaderPageCurlContainer.swift */; };
 		C0DE60000000000000001601 /* ReaderScrollPageCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000001600 /* ReaderScrollPageCell.swift */; };
 		C0DE60000000000000001701 /* ReaderScrollContainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000001700 /* ReaderScrollContainer.swift */; };
+		24760429F1D162C25BA8D524 /* ReaderScrollContainer+TableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C34CAD7E8B21952EB8E9B754 /* ReaderScrollContainer+TableView.swift */; };
 		C0DE60000000000000001801 /* ReaderThemeManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000001800 /* ReaderThemeManager.swift */; };
 		C0DE60000000000000001901 /* ReaderV2MenuView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000001900 /* ReaderV2MenuView.swift */; };
 		E12B7E15426247F39B5CE1EB /* ReaderV2MenuView+Layout.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE614DED5BF3FD08A05EF2E1 /* ReaderV2MenuView+Layout.swift */; };
@@ -187,6 +188,7 @@
 		C0DE60000000000000001500 /* ReaderPageCurlContainer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Containers/ReaderPageCurlContainer.swift; sourceTree = "<group>"; };
 		C0DE60000000000000001600 /* ReaderScrollPageCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Containers/ReaderScrollPageCell.swift; sourceTree = "<group>"; };
 		C0DE60000000000000001700 /* ReaderScrollContainer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Containers/ReaderScrollContainer.swift; sourceTree = "<group>"; };
+		C34CAD7E8B21952EB8E9B754 /* ReaderScrollContainer+TableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Containers/ReaderScrollContainer+TableView.swift"; sourceTree = "<group>"; };
 		C0DE60000000000000001800 /* ReaderThemeManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme/ReaderThemeManager.swift; sourceTree = "<group>"; };
 		C0DE60000000000000001900 /* ReaderV2MenuView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Chrome/ReaderV2MenuView.swift; sourceTree = "<group>"; };
 		CE614DED5BF3FD08A05EF2E1 /* ReaderV2MenuView+Layout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Chrome/ReaderV2MenuView+Layout.swift"; sourceTree = "<group>"; };
@@ -540,6 +542,7 @@
 				C0DE60000000000000001500 /* ReaderPageCurlContainer.swift */,
 				C0DE60000000000000001600 /* ReaderScrollPageCell.swift */,
 				C0DE60000000000000001700 /* ReaderScrollContainer.swift */,
+				C34CAD7E8B21952EB8E9B754 /* ReaderScrollContainer+TableView.swift */,
 				C0DE60000000000000001F00 /* ReaderV2Slider.swift */,
 				C0DE60000000000000001900 /* ReaderV2MenuView.swift */,
 				CE614DED5BF3FD08A05EF2E1 /* ReaderV2MenuView+Layout.swift */,
@@ -813,6 +816,7 @@
 				C0DE60000000000000001501 /* ReaderPageCurlContainer.swift in Sources */,
 				C0DE60000000000000001601 /* ReaderScrollPageCell.swift in Sources */,
 				C0DE60000000000000001701 /* ReaderScrollContainer.swift in Sources */,
+				24760429F1D162C25BA8D524 /* ReaderScrollContainer+TableView.swift in Sources */,
 				C0DE60000000000000001801 /* ReaderThemeManager.swift in Sources */,
 				C0DE60000000000000001901 /* ReaderV2MenuView.swift in Sources */,
 				E12B7E15426247F39B5CE1EB /* ReaderV2MenuView+Layout.swift in Sources */,
