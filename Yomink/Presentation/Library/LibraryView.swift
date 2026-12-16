@@ -31,6 +31,8 @@ struct LibraryView: View {
     @State private var readerNavigationSessionID = UUID()
     @State private var navigationBarHeight: CGFloat = 44
     @State private var measuredDrawerWidth: CGFloat = 0
+    @State private var gridPosition = BookShelfGridPosition()
+    @State private var batchShelfReloadTask: Task<Void, Never>?
 
     init() {
         navigationDate = Date.init
@@ -142,9 +144,8 @@ struct LibraryView: View {
             if isApplicationActive { viewModel.resumeBatchImportIfNeeded() }
             else if UIApplication.shared.applicationState == .background { viewModel.batchImportDidEnterBackground() }
         }
-        .onDisappear { viewModel.setShelfVisible(false) }
         .onChange(of: isShelfAtFront) { viewModel.setShelfVisible($0) }
-        .onChange(of: viewModel.batchRefreshRevision) { _ in reloadBooksIfReady() }
+        .onChange(of: viewModel.batchRefreshRevision) { _ in reloadBooksIfReady(preservingPosition: true) }
         // AppDelegate 窗口使用 UIKit 生命周期；不能依赖 SwiftUI Scene 的默认环境值。
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             isApplicationActive = true
@@ -158,6 +159,11 @@ struct LibraryView: View {
             viewModel.batchImportDidEnterBackground()
         }
         .onChange(of: viewModel.settings.appearance) { environment.setAppearance($0) }
+        .onChange(of: selectedScope) { _ in
+            batchShelfReloadTask?.cancel()
+            batchShelfReloadTask = nil
+            gridPosition.cancelPendingRestore()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .localTextBookImported)) { _ in
             viewModel.exitSelection()
             if selectedScope == .ungrouped {
@@ -243,7 +249,7 @@ struct LibraryView: View {
                 .ignoresSafeArea()
 
             VStack(spacing: 0) {
-                if viewModel.isBatchImporting || viewModel.batchImportOutcome != nil {
+                if !viewModel.isImporting && !isBatchCardVisible && (viewModel.isBatchImporting || viewModel.batchImportOutcome != nil) {
                     batchImportStatusBar
                 }
                 contentView
@@ -257,11 +263,26 @@ struct LibraryView: View {
             .allowsHitTesting(!viewModel.isImporting && !isBatchCardVisible)
             .accessibilityHidden(viewModel.isImporting || isBatchCardVisible)
 
-            if viewModel.isImporting || isBatchCardVisible {
-                importingOverlay
+            if viewModel.isImporting {
+                ZStack {
+                    Color.black.opacity(0.2).ignoresSafeArea().contentShape(Rectangle()).onTapGesture {}
+                    ProgressView("import.progress.message").padding(20)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
             }
         }
         .background {
+            LibraryImportAlertPresenter(
+                isPresented: isBatchCardVisible,
+                progress: viewModel.batchImportProgress,
+                countText: viewModel.importProgressCountText,
+                statusText: batchImportStatusText,
+                isCancelling: viewModel.isCancellingImport,
+                outcome: viewModel.batchImportOutcome,
+                onCancel: viewModel.cancelBatchImport,
+                onMinimize: viewModel.minimizeBatchImport,
+                onDone: viewModel.dismissBatchImportOutcome
+            ).frame(width: 0, height: 0)
             DocumentPickerPresenter(
                 isPresented: $isImportPickerPresented,
                 allowedContentTypes: [Self.txtContentType],
@@ -819,62 +840,76 @@ struct LibraryView: View {
             onPin: { book in
                 environment.cancelStartupReading()
                 if let repository = currentRepository { viewModel.toggleBookPin(book, repository: repository) }
-            }
+            },
+            positionContext: selectedScope.settingsKey
         )
     }
 
     private var bookGridView: some View {
-        ScrollView {
-            LazyVGrid(
-                columns: Self.bookGridColumns,
-                spacing: BookGridStyle.rowSpacing
-            ) {
-                ForEach(viewModel.books) { book in
-                    if isFavoritesScope {
-                        BookShelfItemButton(
-                            isSelected: false,
-                            content: {
-                                BookGridItemView(
-                                    book: book,
-                                    isSelecting: false,
-                                    isSelected: false
+        ScrollViewReader { reader in
+            ScrollView {
+                LazyVGrid(
+                    columns: Self.bookGridColumns,
+                    spacing: BookGridStyle.rowSpacing
+                ) {
+                    ForEach(viewModel.books) { book in
+                        Group {
+                            if isFavoritesScope {
+                                BookShelfItemButton(
+                                    isSelected: false,
+                                    content: {
+                                        BookGridItemView(
+                                            book: book,
+                                            isSelecting: false,
+                                            isSelected: false
+                                        )
+                                    },
+                                    action: {
+                                        handleBookTap(book)
+                                    }
                                 )
-                            },
-                            action: {
-                                handleBookTap(book)
-                            }
-                        )
-                        .contextMenu {
-                            favoriteBookContextMenu(for: book)
-                        }
-                        .buttonStyle(.plain)
-                    } else {
-                        BookShelfItemButton(
-                            isSelected: viewModel.selectedBookIDs.contains(book.id),
-                            content: {
-                                BookGridItemView(
-                                    book: book,
-                                    isSelecting: viewModel.isSelecting,
+                                .contextMenu {
+                                    favoriteBookContextMenu(for: book)
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                BookShelfItemButton(
                                     isSelected: viewModel.selectedBookIDs.contains(book.id),
-                                    hasSelection: !viewModel.selectedBookIDs.isEmpty
+                                    content: {
+                                        BookGridItemView(
+                                            book: book,
+                                            isSelecting: viewModel.isSelecting,
+                                            isSelected: viewModel.selectedBookIDs.contains(book.id),
+                                            hasSelection: !viewModel.selectedBookIDs.isEmpty
+                                        )
+                                    },
+                                    action: {
+                                        handleBookTap(book)
+                                    },
+                                    longPressAction: viewModel.isSelecting || viewModel.isBusy ? nil : {
+                                        beginBookSelection(with: book.id)
+                                    }
                                 )
-                            },
-                            action: {
-                                handleBookTap(book)
-                            },
-                            longPressAction: viewModel.isSelecting || viewModel.isBusy ? nil : {
-                                beginBookSelection(with: book.id)
+                                .buttonStyle(.plain)
                             }
-                        )
-                        .buttonStyle(.plain)
+                        }
+                        .id(book.id)
+                        .background(BookShelfGridItemMarker(bookID: book.id, position: gridPosition))
                     }
                 }
+                .animation(reduceMotion || gridPosition.hasPendingRestore ? nil : BookShelfInteraction.reorderAnimation, value: viewModel.books)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 24)
             }
-            .animation(reduceMotion ? nil : BookShelfInteraction.reorderAnimation, value: viewModel.books)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 24)
+            .background(LibraryPageStyle.background)
+            .onChange(of: viewModel.books) { books in
+                guard gridPosition.canRestore else { gridPosition.cancelPendingRestore(); return }
+                guard let id = gridPosition.pendingBookID else { return }
+                guard books.contains(where: { $0.id == id }) else { gridPosition.cancelPendingRestore(); return }
+                reader.scrollTo(id, anchor: .top)
+                DispatchQueue.main.async { gridPosition.restoreAfterUpdate() }
+            }
         }
-        .background(LibraryPageStyle.background)
     }
 
     private var hasMoveTarget: Bool {
@@ -1020,11 +1055,15 @@ struct LibraryView: View {
             if let progress = viewModel.batchImportProgress {
                 Button(action: expandBatchImportCard) {
                     HStack(spacing: 12) {
+                        Group {
+                            if viewModel.isBatchImportPaused {
+                                Image(systemName: "pause.circle").foregroundColor(.secondary)
+                            } else {
+                                ProgressView().controlSize(.small)
+                            }
+                        }.frame(width: 20).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 5) {
                             HStack(spacing: 6) {
-                                if !viewModel.isBatchImportPaused {
-                                    ProgressView().controlSize(.small).accessibilityHidden(true)
-                                }
                                 if let count = viewModel.importProgressCountText {
                                     Text(count).monospacedDigit().fixedSize()
                                     Text("·").accessibilityHidden(true)
@@ -1088,97 +1127,6 @@ struct LibraryView: View {
         viewModel.presentBatchImportCard()
     }
 
-    private var importingOverlay: some View {
-        ZStack {
-            Color.black.opacity(0.2).ignoresSafeArea().contentShape(Rectangle())
-                // 遮罩只接收触摸，收起操作统一通过卡片按钮完成。
-                .onTapGesture {}
-            VStack(spacing: 0) {
-                if viewModel.isImporting {
-                    VStack(spacing: 12) {
-                        ProgressView()
-                        Text("import.progress.message").font(.subheadline).foregroundColor(.secondary)
-                    }.padding(20)
-                } else if viewModel.isBatchImporting {
-                    VStack(spacing: 10) {
-                        Text(verbatim: viewModel.batchImportProgress?.currentFileName ?? " ")
-                            .font(.footnote).foregroundColor(.secondary)
-                            .lineLimit(1).truncationMode(.tail).frame(height: 18)
-                        if let progress = viewModel.batchImportProgress, progress.totalCount > 0 {
-                            ProgressView(value: Double(progress.processedCount), total: Double(progress.totalCount))
-                        } else { ProgressView() }
-                        if viewModel.isCancellingImport || viewModel.isBatchImportPaused {
-                            Text(batchImportStatusText).font(.subheadline).foregroundColor(.secondary)
-                        } else { importProgressStatusRow }
-                    }.padding(20)
-                    Divider()
-                    HStack(spacing: 0) {
-                        Button {
-                            viewModel.cancelBatchImport()
-                        } label: {
-                            Text(LocalizedStringKey(viewModel.isCancellingImport ? "import.batch.cancelling" : "common.cancel"))
-                                .frame(maxWidth: .infinity, minHeight: 46)
-                                .contentShape(Rectangle())
-                        }
-                        .foregroundColor(.red).disabled(viewModel.isCancellingImport)
-                        Divider().frame(height: 46)
-                        Button { viewModel.minimizeBatchImport() } label: {
-                            Text("import.batch.background")
-                                .font(.body.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 46)
-                                .contentShape(Rectangle())
-                        }
-                    }.buttonStyle(.plain)
-                } else if let outcome = viewModel.batchImportOutcome {
-                    VStack(spacing: 12) {
-                        Label(outcome.title, systemImage: outcome.hasWarning ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-                            .font(.headline)
-                        ScrollView {
-                            Text(outcome.message).font(.subheadline)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }.frame(maxHeight: 260)
-                    }.padding(20)
-                    Divider()
-                    Button { viewModel.dismissBatchImportOutcome() } label: {
-                        Text("common.done").font(.body.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 46).contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                }
-            }
-            .frame(width: 280)
-            .background(.regularMaterial)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .accessibilityIdentifier("batch-import-card")
-            .accessibilityElement(children: .contain)
-        }
-    }
-
-    @ViewBuilder
-    private var importProgressStatusRow: some View {
-        if let countText = viewModel.importProgressCountText {
-            HStack(spacing: 4) {
-                Text(verbatim: viewModel.importProgressStatusText)
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.86)
-                FixedWidthImportBatchCountText(text: countText)
-
-                Text("import.batch.count.unit")
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-            }
-            .frame(width: 240, height: 22, alignment: .center)
-        } else {
-            Text(verbatim: viewModel.importProgressStatusText)
-                .font(.subheadline)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-                .lineLimit(1)
-                .frame(width: 240, height: 22)
-        }
-    }
-
     private var bootstrapTaskID: String {
         switch environment.bootstrapState {
         case .bootstrapping:
@@ -1210,14 +1158,26 @@ struct LibraryView: View {
         closeImportRoute()
     }
 
-    private func reloadBooksIfReady() {
-        if case let .ready(services) = environment.bootstrapState {
-            Task {
-                await viewModel.loadBooks(
-                    repository: services.libraryRepository,
-                    scope: selectedScope
-                )
+    private func reloadBooksIfReady(preservingPosition: Bool = false) {
+        guard case let .ready(services) = environment.bootstrapState else { return }
+        if preservingPosition {
+            batchShelfReloadTask?.cancel()
+            batchShelfReloadTask = Task {
+                // 网格正在拖动或惯性滚动时先合并刷新，不能用 scrollTo 打断手势。
+                while gridPosition.isUserScrolling {
+                    do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
+                }
+                guard !Task.isCancelled else { return }
+                gridPosition.cancelPendingRestore()
+                gridPosition.captureBeforeUpdate()
+                let previousBooks = viewModel.books
+                await viewModel.loadBooks(repository: services.libraryRepository, scope: selectedScope)
+                guard !Task.isCancelled else { return }
+                if viewModel.books == previousBooks { gridPosition.cancelPendingRestore() }
+                batchShelfReloadTask = nil
             }
+        } else {
+            Task { await viewModel.loadBooks(repository: services.libraryRepository, scope: selectedScope) }
         }
     }
 

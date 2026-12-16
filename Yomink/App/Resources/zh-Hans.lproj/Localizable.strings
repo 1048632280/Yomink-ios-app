@@ -347,8 +347,6 @@
 "import.batch.result.summary" = "共找到 %d 本 TXT，成功导入 %d 本，重复跳过 %d 本，失败 %d 本。";
 "import.batch.result.empty" = "这个文件夹里没有找到可导入的 TXT 文件。";
 "import.batch.result.failures" = "失败文件：";
-"import.batch.result.failureLine" = "%@：%@";
-"import.batch.result.moreFailures" = "还有 %d 个失败文件未显示。";
 "import.error.title" = "导入失败";
 "import.error.unsupportedFileType" = "请选择 TXT 文本文件。";
 "import.error.unsupportedEncoding" = "暂不支持这个文件的编码。请使用 UTF-8、带 BOM 的 UTF-16、GB18030（含 GBK / GB2312）或 Big5 TXT。";
@@ -427,3 +425,7 @@
 "import.batch.result.kept" = "已完成导入的书籍已保留。";
 "import.batch.result.compact" = "成功 %d · 重复 %d · 失败 %d";
 "import.batch.details" = "详情";
+"import.batch.alert.title" = "批量导入";
+"import.batch.viewDetails" = "查看详情";
+"import.batch.detailsTitle" = "导入详情";
+"import.batch.noFailures" = "没有导入失败的书籍";

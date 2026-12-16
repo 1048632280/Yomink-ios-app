@@ -226,6 +226,87 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testShelfInsertionKeepsVisibleBookAndCurrentSortOrder() async throws {
+        let books = (0..<30).map { index in
+            Book(id: UUID(), title: "原有书籍 \(index)", author: nil, intro: nil,
+                fileName: "\(index).txt", fileSize: 10, encoding: "utf-8", wordCount: 10,
+                importedAt: Date(timeIntervalSince1970: Double(index)), lastReadAt: nil,
+                groupID: nil, progressPercentage: 0, contentHash: nil, sourcePath: "test.txt")
+        }
+        let controller = BookShelfListController()
+        func render(_ books: [Book], context: String = "all") {
+            controller.render(BookShelfList(books: books, isSelecting: false, selectedIDs: [],
+                isBusy: false, allowsSelection: true, isFavorites: false,
+                rowContent: { AnyView(Text($0.title).frame(height: 72)) }, onOpen: { _ in },
+                onToggleSelection: { _ in }, onBeginSelection: { _ in }, onDelete: { _ in },
+                onPin: { _ in }, positionContext: context))
+        }
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        render(books)
+        let table = try XCTUnwrap(controller.tableView)
+        try await waitForImportUI { table.numberOfRows(inSection: 0) == books.count }
+        table.layoutIfNeeded()
+        table.setContentOffset(CGPoint(x: 0, y: table.rectForRow(at: IndexPath(row: 8, section: 0)).minY + 13), animated: false)
+        table.layoutIfNeeded()
+        let anchorPath = try XCTUnwrap(table.indexPathsForVisibleRows?.sorted().first)
+        let anchorBook = books[anchorPath.row]
+        let originalY = table.rectForRow(at: anchorPath).minY - table.contentOffset.y
+        let inserted = Array(books.suffix(3)).map { old in
+            Book(id: UUID(), title: "新书 " + old.title, author: nil, intro: nil, fileName: old.fileName,
+                fileSize: 10, encoding: "utf-8", wordCount: 10, importedAt: Date(), lastReadAt: nil,
+                groupID: nil, progressPercentage: 0, contentHash: nil, sourcePath: "new.txt")
+        }
+        let sorted = inserted + books
+        render(sorted)
+        let index = try XCTUnwrap(sorted.firstIndex { $0.id == anchorBook.id })
+        try await waitForImportUI {
+            table.layoutIfNeeded()
+            return table.numberOfRows(inSection: 0) == sorted.count
+                && abs(table.rectForRow(at: IndexPath(row: index, section: 0)).minY - table.contentOffset.y - originalY) < 1
+        }
+        let source = try XCTUnwrap(table.dataSource as? UITableViewDiffableDataSource<Int, UUID>)
+        XCTAssertEqual(source.snapshot().itemIdentifiers, sorted.map(\.id), "保持视口不能改变排序结果")
+        table.setContentOffset(.zero, animated: false)
+        var newest = makeBookFixture().book
+        newest.title = "最新导入"
+        render([newest] + sorted)
+        // 顶部看到新书，不自动滚过刚导入的内容。
+        XCTAssertEqual(table.contentOffset.y, 0, accuracy: 1)
+    }
+
+    @MainActor
+    func testGridImportAnchorPreservesPartialRowAndLeavesTopAtTop() throws {
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let host = UIViewController()
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let scroll = UIScrollView(frame: host.view.bounds)
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.contentSize = CGSize(width: 390, height: 3_000)
+        host.view.addSubview(scroll)
+        let position = BookShelfGridPosition()
+        let id = UUID()
+        let marker = UIView(frame: CGRect(x: 20, y: 700, width: 110, height: 180))
+        scroll.addSubview(marker)
+        position.register(marker, id: id)
+        scroll.setContentOffset(CGPoint(x: 0, y: 723), animated: false)
+        position.captureBeforeUpdate()
+        XCTAssertEqual(position.pendingBookID, id)
+        marker.frame.origin.y += 420
+        scroll.contentSize.height += 420
+        position.restoreAfterUpdate()
+        XCTAssertEqual(marker.frame.minY - scroll.contentOffset.y, -23, accuracy: 0.5)
+        XCTAssertFalse(position.hasPendingRestore)
+        scroll.contentOffset = .zero
+        position.captureBeforeUpdate()
+        XCTAssertNil(position.pendingBookID, "顶部用户应看到新书")
+    }
+
+    @MainActor
     func testShelfSelectionBarResizesViewportAndLastRowCanScrollAboveIt() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
@@ -3302,11 +3383,11 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testBatchCardUsesUIKitLifecycleBlocksShelfAndKeepsStatusHeightThroughCompletion() async throws {
+    func testBatchNativeAlertHidesStatusAndKeepsBackgroundStatusHeightThroughCompletion() async throws {
         let fixture = try makeFileBackedBookFixture()
         let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
-        let source = fixture.fileStore.contentURL(for: fixture.book.id)
-        _ = try await ImportService(fileStore: fixture.fileStore, libraryRepository: base).importBook(from: source)
+        _ = try await ImportService(fileStore: fixture.fileStore, libraryRepository: base)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let hashGate = ModuleReviewGate()
         let insertGate = ModuleReviewGate()
         addTeardownBlock { await hashGate.release(); await insertGate.release() }
@@ -3316,14 +3397,17 @@ final class ReaderV2CoreTests: XCTestCase {
         let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository, importService: service)
         let environment = AppEnvironment(bootstrapState: .ready(services), makeServices: { services })
         let model = LibraryViewModel()
-        // 模拟 AppDelegate 宿主没有 SwiftUI Scene 的情形，卡片不能被环境中的后台值挡住。
         let root = UIHostingController(rootView: LibraryView(viewModel: model).environmentObject(environment)
             .environment(\.scenePhase, .background).environment(\.dynamicTypeSize, .large))
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = root
         window.makeKeyAndVisible()
-        defer { model.cancelBatchImport(); window.isHidden = true; window.rootViewController = nil }
+        defer { model.cancelBatchImport(); root.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
         func views(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { views($0) } }
+        func alert(in controller: UIViewController) -> UIAlertController? {
+            if let found = controller.presentedViewController as? UIAlertController { return found }
+            return controller.children.compactMap { alert(in: $0) }.first
+        }
         try await waitForImportUI { model.hasLoadedInitialData && views(root.view).contains { $0 is UITableView } }
         NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         let shelf = try XCTUnwrap(views(root.view).compactMap { $0 as? UITableView }.first)
@@ -3334,55 +3418,75 @@ final class ReaderV2CoreTests: XCTestCase {
             shelf.layoutIfNeeded()
             return shelf.convert(shelf.rectForRow(at: first), to: window).minY
         }
-        func shelfReceivesTouch() -> Bool {
-            _ = rowTop()
-            let row = shelf.rectForRow(at: first)
-            let point = shelf.convert(CGPoint(x: row.midX, y: row.midY), to: root.view)
-            guard let target = root.view.hitTest(point, with: nil) else { return false }
-            return target === shelf || target.isDescendant(of: shelf)
-        }
-        try await waitForImportUI { shelfReceivesTouch() }
         let baselineTop = rowTop()
         let folder = fixture.fileStore.applicationSupportURL.appendingPathComponent("BatchInput", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try Data("第一章\n卡片与原生生命周期回归正文。".utf8).write(to: folder.appendingPathComponent("New.txt"))
+        try Data("第一章\n真正原生的导入弹窗。".utf8).write(to: folder.appendingPathComponent("New.txt"))
         model.handleBatchImportResult(.success([folder]), importService: service, targetGroupID: nil) {}
         try await waitForReviewGate(hashGate)
-        try await waitForImportUI { !shelfReceivesTouch() }
-        XCTAssertTrue(model.showsBatchImportCard, "开始导入必须显示卡片，不能只有顶栏状态条")
+        try await waitForImportUI { alert(in: root) != nil && alert(in: root)?.isBeingPresented == false }
+        let progressAlert = try XCTUnwrap(alert(in: root))
+        XCTAssertEqual(progressAlert.preferredStyle, .alert)
+        XCTAssertEqual(progressAlert.actions.map(\.title), [NSLocalizedString("common.cancel", comment: ""), NSLocalizedString("import.batch.background", comment: "")])
+        XCTAssertEqual(rowTop(), baselineTop, accuracy: 1, "弹窗显示时不在背后挂载进度条")
         model.minimizeBatchImport()
-        try await waitForImportUI { shelfReceivesTouch() }
+        try await waitForImportUI { alert(in: root) == nil }
         let scanningTop = rowTop()
         XCTAssertEqual(scanningTop - baselineTop, 44, accuracy: 1)
-        model.presentBatchImportCard()
-        try await waitForImportUI { !shelfReceivesTouch() }
         await hashGate.release()
         try await waitForReviewGate(insertGate)
-        XCTAssertEqual(model.importProgressCountText, "1/1")
-        model.minimizeBatchImport()
-        try await waitForImportUI { shelfReceivesTouch() }
-        XCTAssertEqual(rowTop(), scanningTop, accuracy: 1, "扫描切为导入不能改变顶栏高度")
+        XCTAssertEqual(rowTop(), scanningTop, accuracy: 1, "扫描与导入状态条高度一致")
         model.presentBatchImportCard()
-        try await waitForImportUI { !shelfReceivesTouch() }
-        await insertGate.release()
-        try await waitForImportUI { !model.isBatchImporting }
-        XCTAssertTrue(model.showsBatchImportCard, "正在查看的进度卡片应原地切为完成态")
-        XCTAssertEqual(model.batchImportOutcome?.summary.importedCount, 1)
-        XCTAssertFalse(shelfReceivesTouch(), "结果卡片的遮罩也必须阻止书架触摸")
-        model.minimizeBatchImport()
-        try await waitForImportUI { shelfReceivesTouch() }
-        XCTAssertEqual(rowTop(), scanningTop, accuracy: 1, "完成态与导入态使用同一高度")
-        model.presentBatchImportCard()
-        try await waitForImportUI { !shelfReceivesTouch() }
-        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
-        try await waitForImportUI { !model.showsBatchImportCard }
-        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
-        model.presentBatchImportCard()
-        try await waitForImportUI { !shelfReceivesTouch() }
-        model.dismissBatchImportOutcome()
-        try await waitForImportUI { shelfReceivesTouch() }
-        XCTAssertNil(model.batchImportOutcome)
+        try await waitForImportUI { alert(in: root)?.message?.contains("New.txt") == true }
         XCTAssertEqual(rowTop(), baselineTop, accuracy: 1)
+        await insertGate.release()
+        try await waitForImportUI {
+            alert(in: root)?.actions.map(\.title) == [NSLocalizedString("common.done", comment: ""), NSLocalizedString("import.batch.viewDetails", comment: "")]
+        }
+        XCTAssertTrue(model.showsBatchImportCard)
+        XCTAssertEqual(rowTop(), baselineTop, accuracy: 1)
+        model.minimizeBatchImport()
+        try await waitForImportUI { alert(in: root) == nil }
+        XCTAssertEqual(rowTop(), scanningTop, accuracy: 1, "完成态与导入态状态条高度一致")
+        model.dismissBatchImportOutcome()
+        try await waitForImportUI { abs(rowTop() - baselineTop) < 1 }
+    }
+
+    @MainActor
+    func testNativeImportSummaryOpensScrollableDetailsWithEveryFailedName() async throws {
+        let failures = (0..<60).map { ImportBatchFailure(fileName: "失败书籍 \($0).txt", errorDescription: "无需显示的原因 \($0)") }
+        let outcome = LibraryBatchImportOutcome(summary: ImportBatchSummary(totalCount: 60,
+            importedBooks: [], duplicateBooks: [], failures: failures))
+        let host = UIViewController()
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        let presenter = LibraryImportAlertPresenter(isPresented: true, progress: nil, countText: nil,
+            statusText: "", isCancelling: false, outcome: outcome, onCancel: {}, onMinimize: {}, onDone: {})
+        let coordinator = LibraryImportAlertPresenter.Coordinator(parent: presenter)
+        defer { coordinator.tearDown(); window.isHidden = true; window.rootViewController = nil }
+        coordinator.synchronize(from: host)
+        try await waitForImportUI { host.presentedViewController is UIAlertController && host.presentedViewController?.isBeingPresented == false }
+        let alert = try XCTUnwrap(host.presentedViewController as? UIAlertController)
+        XCTAssertEqual(alert.preferredStyle, .alert)
+        XCTAssertFalse(alert.message?.contains("失败书籍") == true, "摘要保持简洁，文件名放在详情中")
+        XCTAssertEqual(alert.actions.map(\.title), [NSLocalizedString("common.done", comment: ""), NSLocalizedString("import.batch.viewDetails", comment: "")])
+        coordinator.showDetails(from: host)
+        try await waitForImportUI { (host.presentedViewController as? UINavigationController)?.topViewController is LibraryImportDetailsController }
+        let navigation = try XCTUnwrap(host.presentedViewController as? UINavigationController)
+        let details = try XCTUnwrap(navigation.topViewController as? LibraryImportDetailsController)
+        details.view.layoutIfNeeded()
+        XCTAssertEqual(details.tableView.numberOfRows(inSection: 1), 60)
+        for index in failures.indices {
+            let cell = details.tableView(details.tableView, cellForRowAt: IndexPath(row: index, section: 1))
+            let content = try XCTUnwrap(cell.contentConfiguration as? UIListContentConfiguration)
+            XCTAssertEqual(content.text, failures[index].fileName)
+            XCTAssertEqual(content.textProperties.numberOfLines, 0)
+            XCTAssertFalse(content.text?.contains("无需显示的原因") == true)
+        }
+        details.tableView.scrollToRow(at: IndexPath(row: 59, section: 1), at: .bottom, animated: false)
+        details.tableView.layoutIfNeeded()
+        XCTAssertTrue(details.tableView.indexPathsForVisibleRows?.contains(IndexPath(row: 59, section: 1)) == true)
     }
 
     @MainActor

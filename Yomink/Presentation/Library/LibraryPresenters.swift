@@ -494,3 +494,252 @@ struct ActivityPresenter: UIViewControllerRepresentable {
     ) {
     }
 }
+
+/// 只使用系统公开的弹窗与模态呈现，不手工拼接 Alert 的背景或按钮。
+struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
+    let isPresented: Bool
+    let progress: ImportBatchProgress?
+    let countText: String?
+    let statusText: String
+    let isCancelling: Bool
+    let outcome: LibraryBatchImportOutcome?
+    let onCancel: () -> Void
+    let onMinimize: () -> Void
+    let onDone: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeUIViewController(context: Context) -> Controller {
+        let controller = Controller()
+        controller.onReady = { [weak coordinator = context.coordinator, weak controller] in
+            guard let controller else { return }
+            coordinator?.schedule(from: controller)
+        }
+        return controller
+    }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        context.coordinator.parent = self
+        context.coordinator.schedule(from: controller)
+    }
+
+    static func dismantleUIViewController(_ controller: Controller, coordinator: Coordinator) {
+        controller.onReady = nil
+        coordinator.tearDown()
+    }
+
+    final class Controller: UIViewController {
+        var onReady: (() -> Void)?
+        override func loadView() {
+            view = UIView()
+            view.backgroundColor = .clear
+        }
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            onReady?()
+        }
+    }
+
+    final class Coordinator: NSObject, UIAdaptivePresentationControllerDelegate {
+        var parent: LibraryImportAlertPresenter
+        private var presented: UIViewController?
+        private var kind: Kind?
+        private var showsDetails = false
+        private var isDismissing = false
+        private var awaitsActionDismissal = false
+        private var isScheduled = false
+        private var isTornDown = false
+        private enum Kind { case progress, summary, details }
+
+        init(parent: LibraryImportAlertPresenter) { self.parent = parent }
+
+        func schedule(from controller: UIViewController) {
+            guard !isScheduled, !isTornDown else { return }
+            isScheduled = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self, weak controller] in
+                guard let self else { return }
+                self.isScheduled = false
+                if let controller { self.synchronize(from: controller) }
+            }
+        }
+
+        func synchronize(from controller: UIViewController) {
+            guard !isTornDown, !isDismissing else { return }
+            if awaitsActionDismissal {
+                // UIAlertAction 会自动收起弹窗，必须等系统转场结束再展开详情，不能重复 dismiss。
+                if let presented, presented.presentingViewController != nil || presented.isBeingDismissed {
+                    schedule(from: controller)
+                    return
+                }
+                presented = nil
+                kind = nil
+                awaitsActionDismissal = false
+            }
+            if !parent.isPresented { showsDetails = false }
+            let desired: Kind = parent.outcome == nil ? .progress : (showsDetails ? .details : .summary)
+            if let presented {
+                if presented.isBeingPresented || presented.isBeingDismissed {
+                    schedule(from: controller)
+                    return
+                }
+                if presented.presentingViewController == nil {
+                    self.presented = nil
+                    kind = nil
+                    schedule(from: controller)
+                    return
+                }
+                if !parent.isPresented || desired != kind {
+                    isDismissing = true
+                    presented.dismiss(animated: true) { [weak self, weak controller] in
+                        guard let self else { return }
+                        self.presented = nil
+                        self.kind = nil
+                        self.isDismissing = false
+                        if let controller { self.synchronize(from: controller) }
+                    }
+                } else if let alert = presented as? UIAlertController {
+                    update(alert)
+                }
+                return
+            }
+            guard parent.isPresented else { return }
+            guard controller.viewIfLoaded?.window != nil, controller.transitionCoordinator == nil else {
+                schedule(from: controller)
+                return
+            }
+            // 文件选择器的收起由 UIKit 完成，不能在它的转场中叠加导入弹窗。
+            var ancestor: UIViewController? = controller
+            while let current = ancestor {
+                if current.presentedViewController != nil || current.isBeingDismissed {
+                    schedule(from: controller)
+                    return
+                }
+                ancestor = current.parent
+            }
+            let target: UIViewController
+            if desired == .details, let outcome = parent.outcome {
+                let details = LibraryImportDetailsController(outcome: outcome)
+                details.onDone = { [weak self] in self?.parent.onMinimize() }
+                let navigation = UINavigationController(rootViewController: details)
+                navigation.modalPresentationStyle = .pageSheet
+                navigation.sheetPresentationController?.detents = [.large()]
+                target = navigation
+            } else {
+                let alert = UIAlertController(title: nil, message: nil, preferredStyle: .alert)
+                if desired == .progress {
+                    let cancel = UIAlertAction(title: NSLocalizedString("common.cancel", comment: ""), style: .cancel) { [weak self, weak controller] _ in
+                        if let self, let controller { self.waitForActionDismissal(from: controller) }
+                        self?.parent.onCancel()
+                        self?.parent.onMinimize()
+                    }
+                    let minimize = UIAlertAction(title: NSLocalizedString("import.batch.background", comment: ""), style: .default) { [weak self, weak controller] _ in
+                        if let self, let controller { self.waitForActionDismissal(from: controller) }
+                        self?.parent.onMinimize()
+                    }
+                    alert.addAction(cancel)
+                    alert.addAction(minimize)
+                    alert.preferredAction = minimize
+                } else if desired == .summary {
+                    alert.addAction(UIAlertAction(title: NSLocalizedString("common.done", comment: ""), style: .cancel) { [weak self, weak controller] _ in
+                        if let self, let controller { self.waitForActionDismissal(from: controller) }
+                        self?.parent.onDone()
+                    })
+                    let details = UIAlertAction(title: NSLocalizedString("import.batch.viewDetails", comment: ""), style: .default) { [weak self, weak controller] _ in
+                        guard let self, let controller else { return }
+                        self.waitForActionDismissal(from: controller)
+                        self.showDetails(from: controller)
+                    }
+                    alert.addAction(details)
+                }
+                update(alert)
+                target = alert
+            }
+            presented = target
+            kind = desired
+            controller.present(target, animated: true)
+            target.presentationController?.delegate = self
+            schedule(from: controller)
+        }
+
+        func showDetails(from controller: UIViewController) {
+            guard parent.outcome != nil else { return }
+            showsDetails = true
+            schedule(from: controller)
+        }
+
+        private func waitForActionDismissal(from controller: UIViewController) {
+            awaitsActionDismissal = true
+            schedule(from: controller)
+        }
+
+        private func update(_ alert: UIAlertController) {
+            if let outcome = parent.outcome {
+                alert.title = outcome.title
+                alert.message = outcome.summaryMessage
+            } else {
+                alert.title = NSLocalizedString("import.batch.alert.title", comment: "")
+                var lines: [String] = []
+                if let name = parent.progress?.currentFileName { lines.append(name) }
+                lines.append(parent.statusText)
+                if let count = parent.countText { lines.append(count) }
+                alert.message = lines.joined(separator: "\n\n")
+                alert.actions.first?.isEnabled = !parent.isCancelling
+            }
+        }
+
+        func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+            presented = nil
+            kind = nil
+            showsDetails = false
+            parent.onMinimize()
+        }
+
+        func tearDown() {
+            isTornDown = true
+            presented?.dismiss(animated: false)
+            presented = nil
+        }
+    }
+}
+
+/// 全部失败文件使用系统表格展示，长名称换行，长列表由系统处理滚动。
+final class LibraryImportDetailsController: UITableViewController {
+    let outcome: LibraryBatchImportOutcome
+    var onDone: (() -> Void)?
+
+    init(outcome: LibraryBatchImportOutcome) {
+        self.outcome = outcome
+        super.init(style: .insetGrouped)
+    }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = NSLocalizedString("import.batch.detailsTitle", comment: "")
+        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(done))
+        tableView.allowsSelection = false
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 60
+        tableView.accessibilityIdentifier = "batch-import-failures"
+    }
+
+    override func numberOfSections(in tableView: UITableView) -> Int { 2 }
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        section == 0 ? 1 : max(outcome.summary.failedCount, 1)
+    }
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        section == 1 ? NSLocalizedString("import.batch.result.failures", comment: "") : nil
+    }
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "detail") ?? UITableViewCell(style: .default, reuseIdentifier: "detail")
+        var content = cell.defaultContentConfiguration()
+        if indexPath.section == 0 { content.text = outcome.summaryMessage }
+        else if outcome.summary.failures.indices.contains(indexPath.row) { content.text = outcome.summary.failures[indexPath.row].fileName }
+        else { content.text = NSLocalizedString("import.batch.noFailures", comment: "") }
+        content.textProperties.numberOfLines = 0
+        cell.contentConfiguration = content
+        return cell
+    }
+    @objc private func done() { onDone?() }
+}

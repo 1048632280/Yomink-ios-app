@@ -658,51 +658,6 @@ final class LibraryViewModel: ObservableObject {
     }
 }
 
-private struct ImportBatchResultMessage {
-    let summary: ImportBatchSummary
-
-    var message: String {
-        var lines = [
-            String(
-                format: NSLocalizedString("import.batch.result.summary", comment: ""),
-                summary.totalCount,
-                summary.importedCount,
-                summary.duplicateCount,
-                summary.failedCount
-            )
-        ]
-
-        if summary.totalCount == 0 {
-            lines.append(NSLocalizedString("import.batch.result.empty", comment: ""))
-        }
-
-        if !summary.failures.isEmpty {
-            let visibleFailures = summary.failures.prefix(5).map { failure in
-                String(
-                    format: NSLocalizedString("import.batch.result.failureLine", comment: ""),
-                    failure.fileName,
-                    failure.errorDescription
-                )
-            }
-            lines.append("")
-            lines.append(NSLocalizedString("import.batch.result.failures", comment: ""))
-            lines.append(contentsOf: visibleFailures)
-
-            let remainingCount = summary.failures.count - visibleFailures.count
-            if remainingCount > 0 {
-                lines.append(
-                    String(
-                        format: NSLocalizedString("import.batch.result.moreFailures", comment: ""),
-                        remainingCount
-                    )
-                )
-            }
-        }
-
-        return lines.joined(separator: "\n")
-    }
-}
-
 private struct LibraryBatchImportJob {
     let id = UUID()
     let checkpoint = ImportBatchCheckpoint()
@@ -724,11 +679,13 @@ struct LibraryBatchImportOutcome {
             (errorMessage == nil ? "import.batch.result.title" : "import.error.title"), comment: "")
     }
 
-    var message: String {
+    var summaryMessage: String {
         var messages: [String] = []
         if wasCancelled { messages.append(NSLocalizedString("import.batch.result.kept", comment: "")) }
         if let errorMessage { messages.append(errorMessage) }
-        messages.append(ImportBatchResultMessage(summary: summary).message)
+        messages.append(String(format: NSLocalizedString("import.batch.result.summary", comment: ""),
+            summary.totalCount, summary.importedCount, summary.duplicateCount, summary.failedCount))
+        if summary.totalCount == 0 { messages.append(NSLocalizedString("import.batch.result.empty", comment: "")) }
         return messages.joined(separator: "\n\n")
     }
 }

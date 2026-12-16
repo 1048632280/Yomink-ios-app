@@ -339,30 +339,6 @@ enum BookCoverStyle {
     static let progressText = Color(.systemGray)
 }
 
-struct FixedWidthImportBatchCountText: View {
-    private let text: String
-
-    init(text: String) {
-        self.text = text
-    }
-
-    var body: some View {
-        ZStack(alignment: .center) {
-            Text(verbatim: "999/999")
-                .font(.subheadline.monospacedDigit())
-                .hidden()
-
-            Text(verbatim: text)
-                .font(.subheadline.monospacedDigit())
-                .foregroundColor(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .fixedSize(horizontal: true, vertical: false)
-        .frame(height: 22, alignment: .center)
-    }
-}
-
 private extension String {
     var firstBookCoverCharacter: Character? {
         trimmingCharacters(in: .whitespacesAndNewlines)
@@ -389,6 +365,7 @@ struct BookShelfList: UIViewControllerRepresentable {
     let onBeginSelection: (UUID) -> Void
     let onDelete: (UUID) -> Void
     let onPin: (Book) -> Void
+    var positionContext = ""
 
     func makeUIViewController(context: Context) -> BookShelfListController { BookShelfListController() }
     func updateUIViewController(_ controller: BookShelfListController, context: Context) { controller.render(self) }
@@ -447,8 +424,21 @@ final class BookShelfListController: UITableViewController {
             let retained = Set(source.snapshot().itemIdentifiers)
             let changed = next.books.filter { retained.contains($0.id) && previousBooks[$0.id] != $0 }.map(\.id)
             snapshot.reconfigureItems(changed)
-            source.apply(snapshot, animatingDifferences: previous != nil && !UIAccessibility.isReduceMotionEnabled) { [weak self] in
-                self?.synchronizeSelection()
+            let previousIDs = previous?.books.map(\.id) ?? []
+            let nextIDs = next.books.map(\.id)
+            let isInsertion = !previousIDs.isEmpty && nextIDs.count > previousIDs.count
+                && nextIDs.filter { retained.contains($0) } == previousIDs
+            let anchor = isInsertion && previous?.positionContext == next.positionContext ? visibleBookAnchor() : nil
+            source.apply(snapshot, animatingDifferences: !isInsertion && previous != nil && !UIAccessibility.isReduceMotionEnabled) { [weak self] in
+                guard let self else { return }
+                if let anchor, let path = self.source.indexPath(for: anchor.id) {
+                    self.tableView.layoutIfNeeded()
+                    let y = self.tableView.rectForRow(at: path).minY - anchor.offset
+                    let minY = -self.tableView.adjustedContentInset.top
+                    let maxY = max(minY, self.tableView.contentSize.height - self.tableView.bounds.height + self.tableView.adjustedContentInset.bottom)
+                    self.tableView.setContentOffset(CGPoint(x: self.tableView.contentOffset.x, y: min(maxY, max(minY, y))), animated: false)
+                }
+                self.synchronizeSelection()
             }
         }
         if previous?.isSelecting != next.isSelecting, tableView.isEditing != next.isSelecting {
@@ -461,6 +451,14 @@ final class BookShelfListController: UITableViewController {
             }
         }
         synchronizeSelection()
+    }
+
+    private func visibleBookAnchor() -> (id: UUID, offset: CGFloat)? {
+        // 顶部用户应直接看到新书；已经向下浏览时保持同一本书在屏幕中的位置。
+        guard tableView.contentOffset.y > -tableView.adjustedContentInset.top + 1,
+              let path = tableView.indexPathsForVisibleRows?.sorted().first,
+              let id = source.itemIdentifier(for: path) else { return nil }
+        return (id, tableView.rectForRow(at: path).minY - tableView.contentOffset.y)
     }
 
     private func configure(_ cell: UITableViewCell, id: UUID) {
@@ -610,5 +608,82 @@ private final class BookShelfHostingCell: UITableViewCell {
             host?.view.removeFromSuperview()
             host?.removeFromParent()
         }
+    }
+}
+
+/// 网格只保留视口锚点，书籍仍使用仓储返回的当前排序；不在显示层追加临时顺序。
+@MainActor
+final class BookShelfGridPosition {
+    private final class Marker {
+        weak var view: UIView?
+        init(_ view: UIView) { self.view = view }
+    }
+    private var markers: [UUID: Marker] = [:]
+    private weak var scrollView: UIScrollView?
+    private var anchor: (id: UUID, offset: CGFloat)?
+    var pendingBookID: UUID? { anchor?.id }
+    var hasPendingRestore: Bool { anchor != nil }
+    var isUserScrolling: Bool { scrollView.map { $0.window != nil && ($0.isTracking || $0.isDecelerating) } ?? false }
+    var canRestore: Bool { scrollView != nil && !isUserScrolling }
+
+    func register(_ view: UIView, id: UUID) {
+        guard view.window != nil else {
+            if markers[id]?.view === view { markers.removeValue(forKey: id) }
+            return
+        }
+        markers[id] = Marker(view)
+        var ancestor = view.superview
+        while let current = ancestor {
+            if let scroll = current as? UIScrollView { scrollView = scroll; break }
+            ancestor = current.superview
+        }
+    }
+
+    func captureBeforeUpdate() {
+        guard anchor == nil, let scrollView, scrollView.window != nil,
+              scrollView.contentOffset.y > -scrollView.adjustedContentInset.top + 1,
+              !scrollView.isTracking, !scrollView.isDecelerating else { return }
+        markers = markers.filter { $0.value.view != nil }
+        let visible = markers.compactMap { id, marker -> (UUID, CGRect)? in
+            guard let view = marker.view, view.window != nil else { return nil }
+            let frame = view.convert(view.bounds, to: scrollView)
+            return frame.intersects(scrollView.bounds) ? (id, frame) : nil
+        }.sorted { lhs, rhs in
+            abs(lhs.1.minY - rhs.1.minY) > 1 ? lhs.1.minY < rhs.1.minY : lhs.1.minX < rhs.1.minX
+        }
+        if let first = visible.first { anchor = (first.0, first.1.minY - scrollView.contentOffset.y) }
+    }
+
+    func restoreAfterUpdate() {
+        defer { anchor = nil }
+        guard let anchor, let scrollView, !scrollView.isTracking, !scrollView.isDecelerating,
+              let view = markers[anchor.id]?.view, view.window != nil else { return }
+        scrollView.layoutIfNeeded()
+        let y = view.convert(view.bounds, to: scrollView).minY - anchor.offset
+        let minY = -scrollView.adjustedContentInset.top
+        let maxY = max(minY, scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom)
+        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: min(maxY, max(minY, y))), animated: false)
+    }
+
+    func cancelPendingRestore() { anchor = nil }
+}
+
+struct BookShelfGridItemMarker: UIViewRepresentable {
+    let bookID: UUID
+    let position: BookShelfGridPosition
+    func makeUIView(context: Context) -> MarkerView { MarkerView() }
+    func updateUIView(_ view: MarkerView, context: Context) {
+        view.onAttached = { [weak view] in
+            if let view { position.register(view, id: bookID) }
+        }
+        view.onAttached?()
+    }
+    final class MarkerView: UIView {
+        var onAttached: (() -> Void)?
+        override init(frame: CGRect) { super.init(frame: frame); isUserInteractionEnabled = false }
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+        override func didMoveToWindow() { super.didMoveToWindow(); onAttached?() }
+        override func layoutSubviews() { super.layoutSubviews(); onAttached?() }
     }
 }
