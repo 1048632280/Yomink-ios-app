@@ -32,6 +32,12 @@
 		C0DE60000000000000000C01 /* TextReadView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000000C00 /* TextReadView.swift */; };
 		C0DE60000000000000000D01 /* ReaderPageViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000000D00 /* ReaderPageViewController.swift */; };
 		C0DE60000000000000000E01 /* ReaderV2ViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000000E00 /* ReaderV2ViewController.swift */; };
+		DD1442B09CF7E02A2941EFFD /* ReaderV2ViewController+Persistence.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24EDA06BD1E38B2F35B2BFB2 /* ReaderV2ViewController+Persistence.swift */; };
+		ACC91C2A174B36ACE1ACC4C8 /* ReaderV2ViewController+Pagination.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C87773C6311C0820D9742BB /* ReaderV2ViewController+Pagination.swift */; };
+		82775C1C9971C730656BB20A /* ReaderV2ViewController+Navigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94F2613AC344601874B62A3D /* ReaderV2ViewController+Navigation.swift */; };
+		498A0781404CF4B7F7D1C746 /* ReaderV2ViewController+MenuAndSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE18B3A69371682D55DBD553 /* ReaderV2ViewController+MenuAndSettings.swift */; };
+		1124127FDF8AEAA2D6BF8477 /* ReaderV2ViewController+Gestures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49D80920F175C5EFE96C4CC9 /* ReaderV2ViewController+Gestures.swift */; };
+		A95CC2838C072F0E902E45FA /* ReaderV2ViewController+AutoRead.swift in Sources */ = {isa = PBXBuildFile; fileRef = 008EFAA83C9677CDF841A73C /* ReaderV2ViewController+AutoRead.swift */; };
 		C0DE60000000000000000F01 /* ReaderV2HostView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000000F00 /* ReaderV2HostView.swift */; };
 		C0DE60000000000000001001 /* ReaderRecordBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000001000 /* ReaderRecordBridge.swift */; };
 		C0DE60000000000000001101 /* ReaderFontManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000001100 /* ReaderFontManager.swift */; };
@@ -152,6 +158,12 @@
 		C0DE60000000000000000C00 /* TextReadView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Rendering/TextReadView.swift; sourceTree = "<group>"; };
 		C0DE60000000000000000D00 /* ReaderPageViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Rendering/ReaderPageViewController.swift; sourceTree = "<group>"; };
 		C0DE60000000000000000E00 /* ReaderV2ViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Chrome/ReaderV2ViewController.swift; sourceTree = "<group>"; };
+		24EDA06BD1E38B2F35B2BFB2 /* ReaderV2ViewController+Persistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Chrome/ReaderV2ViewController+Persistence.swift"; sourceTree = "<group>"; };
+		3C87773C6311C0820D9742BB /* ReaderV2ViewController+Pagination.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Chrome/ReaderV2ViewController+Pagination.swift"; sourceTree = "<group>"; };
+		94F2613AC344601874B62A3D /* ReaderV2ViewController+Navigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Chrome/ReaderV2ViewController+Navigation.swift"; sourceTree = "<group>"; };
+		CE18B3A69371682D55DBD553 /* ReaderV2ViewController+MenuAndSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Chrome/ReaderV2ViewController+MenuAndSettings.swift"; sourceTree = "<group>"; };
+		49D80920F175C5EFE96C4CC9 /* ReaderV2ViewController+Gestures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Chrome/ReaderV2ViewController+Gestures.swift"; sourceTree = "<group>"; };
+		008EFAA83C9677CDF841A73C /* ReaderV2ViewController+AutoRead.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Chrome/ReaderV2ViewController+AutoRead.swift"; sourceTree = "<group>"; };
 		C0DE60000000000000000F00 /* ReaderV2HostView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Integration/ReaderV2HostView.swift; sourceTree = "<group>"; };
 		C0DE60000000000000001000 /* ReaderRecordBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Bridge/ReaderRecordBridge.swift; sourceTree = "<group>"; };
 		C0DE60000000000000001100 /* ReaderFontManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/ReaderFontManager.swift; sourceTree = "<group>"; };
@@ -503,6 +515,12 @@
 				C0DE60000000000000001A00 /* ReaderV2SettingsPanelView.swift */,
 				C0DE60000000000000001D00 /* ReaderV2AutoReadPanelView.swift */,
 				C0DE60000000000000000E00 /* ReaderV2ViewController.swift */,
+				24EDA06BD1E38B2F35B2BFB2 /* ReaderV2ViewController+Persistence.swift */,
+				3C87773C6311C0820D9742BB /* ReaderV2ViewController+Pagination.swift */,
+				94F2613AC344601874B62A3D /* ReaderV2ViewController+Navigation.swift */,
+				CE18B3A69371682D55DBD553 /* ReaderV2ViewController+MenuAndSettings.swift */,
+				49D80920F175C5EFE96C4CC9 /* ReaderV2ViewController+Gestures.swift */,
+				008EFAA83C9677CDF841A73C /* ReaderV2ViewController+AutoRead.swift */,
 				C0DE60000000000000000F00 /* ReaderV2HostView.swift */,
 			);
 			path = ReaderV2;
@@ -732,6 +750,12 @@
 				C0DE60000000000000000C01 /* TextReadView.swift in Sources */,
 				C0DE60000000000000000D01 /* ReaderPageViewController.swift in Sources */,
 				C0DE60000000000000000E01 /* ReaderV2ViewController.swift in Sources */,
+				DD1442B09CF7E02A2941EFFD /* ReaderV2ViewController+Persistence.swift in Sources */,
+				ACC91C2A174B36ACE1ACC4C8 /* ReaderV2ViewController+Pagination.swift in Sources */,
+				82775C1C9971C730656BB20A /* ReaderV2ViewController+Navigation.swift in Sources */,
+				498A0781404CF4B7F7D1C746 /* ReaderV2ViewController+MenuAndSettings.swift in Sources */,
+				1124127FDF8AEAA2D6BF8477 /* ReaderV2ViewController+Gestures.swift in Sources */,
+				A95CC2838C072F0E902E45FA /* ReaderV2ViewController+AutoRead.swift in Sources */,
 				56FB3E4164E44D139E0D16BB /* ChapterTextReader.swift in Sources */,
 				901E3383F40040B2A781AED4 /* ReaderChapterPreloader.swift in Sources */,
 				302C2D1C6220457484448F65 /* RandomBookPickerModel.swift in Sources */,
