@@ -567,16 +567,11 @@ struct LibraryTagsTable: UIViewControllerRepresentable {
 @MainActor
 final class LibraryTagsTableController: UITableViewController {
     private enum Row: Hashable { case cloud, tag(UUID) }
-    private final class TagsDataSource: UITableViewDiffableDataSource<Int, Row> {
-        override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-            section == 1 ? NSLocalizedString("tags.all.title", comment: "") : nil
-        }
-    }
     private var model: LibraryTagsTable?
     private var renderedUsages: [BookTagUsage] = []
-    private var source: TagsDataSource!
+    private var source: UITableViewDiffableDataSource<Int, Row>!
     private var isApplying = false
-    private var headerAlpha: CGFloat = 0
+    private let tagsHeader = LibraryTagsSectionHeader()
     private let cloudCell = UITableViewCell(style: .default, reuseIdentifier: nil)
     private let cloud = TagWordCloudUIKitView()
     private let emptyStack = UIStackView()
@@ -636,7 +631,7 @@ final class LibraryTagsTableController: UITableViewController {
         ])
         cloud.emptyContentView = emptyContainer
         cloud.accessibilityIdentifier = "tags-cloud-card"
-        source = TagsDataSource(tableView: tableView) { [weak self] table, path, row in
+        source = UITableViewDiffableDataSource<Int, Row>(tableView: tableView) { [weak self] table, path, row in
             guard let self else { return nil }
             switch row {
             case .cloud: return self.cloudCell
@@ -652,13 +647,13 @@ final class LibraryTagsTableController: UITableViewController {
     func render(_ next: LibraryTagsTable) {
         loadViewIfNeeded()
         model = next
-        let isInitialLoading = !next.hasLoadedData && next.loadError == nil
+        let showsLoading = !next.hasLoadedData && (next.isLoading || next.loadError == nil)
         createButton.isEnabled = !next.isSaving
-        createButton.isHidden = !next.hasLoadedData
-        retryButton.isHidden = next.loadError == nil
-        emptyIcon.isHidden = isInitialLoading
-        emptyLabel.isHidden = isInitialLoading
-        spinner.isHidden = !isInitialLoading && !(next.hasLoadedData == false && next.isLoading)
+        createButton.isHidden = !next.hasLoadedData || next.loadError != nil
+        retryButton.isHidden = next.loadError == nil || next.isLoading
+        emptyIcon.isHidden = !next.hasLoadedData || next.loadError != nil
+        emptyLabel.isHidden = showsLoading
+        spinner.isHidden = !showsLoading
         if spinner.isHidden { spinner.stopAnimating() } else { spinner.startAnimating() }
         emptyLabel.text = next.loadError ?? NSLocalizedString("tags.empty.message", comment: "")
         cloud.configure(tagUsages: next.tagUsages, onSelect: { [weak self] usage in self?.model?.onSelect(usage) })
@@ -682,12 +677,8 @@ final class LibraryTagsTableController: UITableViewController {
         let animates = !source.snapshot().sectionIdentifiers.isEmpty && !UIAccessibility.isReduceMotionEnabled && view.window != nil
         renderedUsages = model.tagUsages
         isApplying = true
-        // 标题与行同步淡化，不能等删行动画结束后再补一轮淡出。
-        headerAlpha = renderedUsages.isEmpty ? 0 : 1
-        if let header = tableView.headerView(forSection: 1) {
-            UIView.animate(withDuration: animates ? 0.18 : 0, delay: 0,
-                options: [.beginFromCurrentState, .allowUserInteraction]) { header.alpha = self.headerAlpha }
-        }
+        // 内部文字与删行同时淡出，不能控制会被 UITableView 转场重置的外层 alpha。
+        tagsHeader.setTitleVisible(!renderedUsages.isEmpty, animated: animates)
         source.apply(snapshot, animatingDifferences: animates) { [weak self] in
             guard let self else { return }
             self.isApplying = false
@@ -695,8 +686,16 @@ final class LibraryTagsTableController: UITableViewController {
         }
     }
 
-    override func tableView(_ tableView: UITableView, willDisplayHeaderView view: UIView, forSection section: Int) {
-        if section == 1 { view.alpha = headerAlpha }
+    override func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
+        section == 1 ? tagsHeader : nil
+    }
+
+    override func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
+        section == 1 ? UITableView.automaticDimension : CGFloat.leastNormalMagnitude
+    }
+
+    override func tableView(_ tableView: UITableView, estimatedHeightForHeaderInSection section: Int) -> CGFloat {
+        section == 1 ? 38 : CGFloat.leastNormalMagnitude
     }
     private func configure(_ cell: UITableViewCell, id: UUID) {
         guard let usage = renderedUsages.first(where: { $0.id == id }) else { return }
@@ -739,4 +738,38 @@ final class LibraryTagsTableController: UITableViewController {
     }
     @objc private func createTag() { if model?.isSaving == false { model?.onCreate() } }
     @objc private func retry() { model?.onRetry() }
+}
+
+/// 系统负责分区的布局，标题内部透明度由自己管理，避免删行重置外层视图状态。
+@MainActor
+final class LibraryTagsSectionHeader: UITableViewHeaderFooterView {
+    let titleLabel = UILabel()
+
+    init() {
+        super.init(reuseIdentifier: nil)
+        titleLabel.text = NSLocalizedString("tags.all.title", comment: "")
+        titleLabel.font = .preferredFont(forTextStyle: .footnote)
+        titleLabel.adjustsFontForContentSizeCategory = true
+        titleLabel.textColor = .secondaryLabel
+        titleLabel.accessibilityTraits.insert(.header)
+        titleLabel.numberOfLines = 0
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(titleLabel)
+        NSLayoutConstraint.activate([
+            titleLabel.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
+            titleLabel.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
+            titleLabel.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 16),
+            titleLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8)
+        ])
+        setTitleVisible(false, animated: false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func setTitleVisible(_ visible: Bool, animated: Bool) {
+        accessibilityElementsHidden = !visible
+        UIView.animate(withDuration: animated ? 0.18 : 0, delay: 0,
+            options: [.beginFromCurrentState, .allowUserInteraction]) { self.titleLabel.alpha = visible ? 1 : 0 }
+    }
 }

@@ -130,6 +130,7 @@ struct LibraryGroupsPage: View {
     @State private var groupNameEditor: GroupNameEditor?
     @State private var groupPendingDeletion: BookGroup?
     @State private var nameDraft = ""
+    @State private var nameEditorID = UUID()
 
     private enum GroupAlert: Identifiable {
         case delete(BookGroup)
@@ -155,13 +156,14 @@ struct LibraryGroupsPage: View {
             LibraryGroupsTable(model: model,
                 onRename: { group in
                     nameDraft = group.name
+                    nameEditorID = UUID()
                     groupNameEditor = .rename(group)
                 }, onDelete: { groupPendingDeletion = $0 })
             if let editor = groupNameEditor {
                 LibraryTextPrompt(titleKey: editor.title, messageKey: "groups.name.message", text: $nameDraft,
                     placeholder: NSLocalizedString("groups.name.placeholder", comment: ""),
                     confirmAction: saveGroup, cancelAction: cancelNameEditor)
-                    .frame(width: 0, height: 0)
+                    .id(nameEditorID).frame(width: 0, height: 0)
             }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -170,6 +172,7 @@ struct LibraryGroupsPage: View {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button {
                     nameDraft = ""
+                    nameEditorID = UUID()
                     groupNameEditor = .new
                 } label: {
                     Label("groups.new", systemImage: "plus")

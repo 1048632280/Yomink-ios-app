@@ -614,6 +614,33 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testGridKeepsThreeColumnsAtPhoneWidthsIncluding430Points() async throws {
+        let books = (0..<6).map { index in
+            Book(id: UUID(), title: "书名", author: nil, intro: nil, fileName: "\(index).txt",
+                fileSize: 10, encoding: "utf-8", wordCount: 10, importedAt: Date(), lastReadAt: nil,
+                groupID: nil, progressPercentage: 0, contentHash: nil, sourcePath: "\(index).txt")
+        }
+        for width in [CGFloat(375), 390, 414, 428, 430] {
+            let controller = BookShelfGridController()
+            let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: width, height: 844))
+            window.rootViewController = controller
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil }
+            controller.render(BookShelfGrid(books: books, positionContext: "all"))
+            let collection = try XCTUnwrap(controller.collectionView)
+            try await waitForImportUI { collection.numberOfItems(inSection: 0) == 6 }
+            collection.layoutIfNeeded()
+            let frames = try (0..<4).map {
+                try XCTUnwrap(collection.layoutAttributesForItem(at: IndexPath(item: $0, section: 0))).frame
+            }
+            XCTAssertEqual(frames[0].minY, frames[1].minY, accuracy: 0.1)
+            XCTAssertEqual(frames[0].minY, frames[2].minY, accuracy: 0.1, "\(width)pt 必须保持三列")
+            XCTAssertGreaterThan(frames[3].minY, frames[0].maxY)
+            XCTAssertLessThanOrEqual(frames[2].maxX, collection.bounds.width - 20 + 0.01)
+        }
+    }
+
+    @MainActor
     func testGridRenameRelayoutsRowsAndDeletingLastRowKeepsRealFallbackSize() async throws {
         var books = (0..<4).map { index in
             Book(id: UUID(), title: "短名", author: nil, intro: nil, fileName: "\(index).txt",
@@ -3658,6 +3685,10 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertFalse(label.isHidden)
         XCTAssertEqual(label.text, "无法读取标签")
         XCTAssertFalse(spinner.isAnimating)
+        XCTAssertTrue(stack.arrangedSubviews.compactMap { $0 as? UIImageView }.allSatisfy(\.isHidden))
+        render(loaded: false, loading: true, error: "无法读取标签")
+        XCTAssertEqual(stack.arrangedSubviews.filter { !$0.isHidden }, [spinner], "重试期间只显示转圈")
+        XCTAssertTrue(spinner.isAnimating)
         render(loaded: true, loading: false)
         XCTAssertEqual(label.text, NSLocalizedString("tags.empty.message", comment: ""))
         XCTAssertFalse(label.isHidden)
@@ -3694,9 +3725,25 @@ final class ReaderV2CoreTests: XCTestCase {
         let settled = expectation(description: "等待标签行淡入完成")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { settled.fulfill() }
         await fulfillment(of: [settled], timeout: 2)
-        let header = try XCTUnwrap(table.headerView(forSection: 1))
+        let header = try XCTUnwrap(table.headerView(forSection: 1) as? LibraryTagsSectionHeader)
+        XCTAssertEqual(header.titleLabel.alpha, 1)
+        XCTAssertFalse(header.accessibilityElementsHidden)
         render([])
-        XCTAssertEqual(header.alpha, 0, "标题须在删除开始时淡出，不能等行删除完成后再开始")
+        XCTAssertEqual(header.titleLabel.alpha, 0, "标题须在删除开始时淡出，不能等行删除完成后再开始")
+        XCTAssertTrue(header.accessibilityElementsHidden)
+        try await waitForImportUI { table.numberOfRows(inSection: 1) == 0 }
+        let faded = expectation(description: "检查系统删行结束后标题保持隐藏")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { faded.fulfill() }
+        await fulfillment(of: [faded], timeout: 2)
+        table.layoutIfNeeded()
+        let emptyHeader = try XCTUnwrap(table.headerView(forSection: 1) as? LibraryTagsSectionHeader)
+        XCTAssertEqual(emptyHeader.titleLabel.alpha, 0, "不能仅在删除开始时短暂写入 alpha")
+        XCTAssertTrue(emptyHeader.accessibilityElementsHidden)
+        render([usage])
+        try await waitForImportUI { table.numberOfRows(inSection: 1) == 1 }
+        XCTAssertEqual(header.titleLabel.alpha, 1)
+        XCTAssertFalse(header.accessibilityElementsHidden)
+        render([])
         try await waitForImportUI { table.numberOfRows(inSection: 1) == 0 }
         XCTAssertTrue(table.cellForRow(at: IndexPath(row: 0, section: 0)) === cloudCell)
         XCTAssertEqual(cloud.frame, frame)

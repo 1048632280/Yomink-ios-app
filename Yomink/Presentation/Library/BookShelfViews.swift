@@ -409,6 +409,7 @@ class BookShelfListController: UITableViewController {
     private var selectionPress: UILongPressGestureRecognizer?
     private var isSwiping = false
     private var pendingSwipeAction: (() -> Void)?
+    private var scrollInteractionGeneration = 0
     private var renderedBooks: [Book] = []
     private var renderedContext: String?
     private var isApplyingBooks = false
@@ -488,6 +489,8 @@ class BookShelfListController: UITableViewController {
         snapshot.appendItems(nextIDs)
         snapshot.reconfigureItems(next.books.filter { retained.contains($0.id) && previousBooks[$0.id] != $0 }.map(\.id))
         let context = next.positionContext
+        let interaction = scrollInteractionGeneration
+        let viewportSize = tableView.bounds.size
         let animates = renderedContext != nil && !isInsertion && !UIAccessibility.isReduceMotionEnabled
         booksByID = Dictionary(uniqueKeysWithValues: next.books.map { ($0.id, $0) })
         renderedBooks = next.books
@@ -498,6 +501,7 @@ class BookShelfListController: UITableViewController {
             self.isApplyingBooks = false
             // 快照提交期间若用户开始新手势或切组，不再用旧锚点设置偏移。
             if !self.isInteracting, self.model?.positionContext == context,
+               self.scrollInteractionGeneration == interaction, self.tableView.bounds.size == viewportSize,
                let anchor, let path = self.source.indexPath(for: anchor.id) {
                 self.tableView.layoutIfNeeded()
                 let y = self.tableView.rectForRow(at: path).minY - anchor.offset
@@ -518,6 +522,15 @@ class BookShelfListController: UITableViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         scheduleBookUpdate()
+    }
+
+    override func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        scrollInteractionGeneration += 1
+    }
+
+    override func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+        scrollInteractionGeneration += 1
+        return true
     }
 
     override func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
@@ -772,7 +785,12 @@ class BookShelfGridController: UICollectionViewController, UICollectionViewDeleg
 
     private func updateItemSize() {
         guard isViewLoaded, collectionView.bounds.width > 0 else { return }
-        let width = (collectionView.bounds.width - 40 - 2 * BookGridStyle.columnSpacing) / 3
+        let scale = view.window?.screen.scale ?? UIScreen.main.scale
+        let available = collectionView.bounds.width - 40
+        let spacing = BookGridStyle.columnSpacing
+        var width = floor((available - 2 * spacing) / 3 * scale) / scale
+        // 3× 屏上像素取整后仍可能累加超界，必要时再让出一个物理像素。
+        if width + spacing + width + spacing + width > available { width -= 1 / scale }
         guard width > 0 else { return }
         if gridLayout.itemSize.width != width || layoutCategory != traitCollection.preferredContentSizeCategory {
             layoutCategory = traitCollection.preferredContentSizeCategory
