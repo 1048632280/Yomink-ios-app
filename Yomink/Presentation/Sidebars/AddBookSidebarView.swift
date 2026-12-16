@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 struct AddBookSidebarView: View {
     let isFolderImportEnabled: Bool

@@ -1,6 +1,5 @@
-﻿import SwiftUI
+import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 struct LibraryView: View {
     @EnvironmentObject var environment: AppEnvironment

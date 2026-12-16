@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 struct LibrarySidebarView: View {
     let groups: [BookGroup]

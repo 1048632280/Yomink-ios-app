@@ -1,4 +1,3 @@
-import SwiftUI
 import UIKit
 
 final class ReaderBookCoverView: UIView {

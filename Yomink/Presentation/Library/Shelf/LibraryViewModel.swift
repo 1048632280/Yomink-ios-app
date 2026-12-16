@@ -1,4 +1,4 @@
-﻿import SwiftUI
+import SwiftUI
 import UIKit
 
 @MainActor
@@ -442,13 +442,10 @@ final class LibraryViewModel: ObservableObject {
         Task {
             do {
                 importPreview = try await importService.previewImport(from: url)
-                try Task.checkCancellation()
             } catch {
-                if !Task.isCancelled {
-                    showError(error, title: "import.error.title")
-                    importTargetGroupID = nil
-                    onFailure()
-                }
+                showError(error, title: "import.error.title")
+                importTargetGroupID = nil
+                onFailure()
             }
             isImporting = false
         }

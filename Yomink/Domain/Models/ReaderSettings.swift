@@ -1,5 +1,4 @@
 import Foundation
-import UIKit
 
 struct ReaderSettings: Codable, Equatable, Sendable {
     enum PageMode: String, Codable, CaseIterable, Sendable {

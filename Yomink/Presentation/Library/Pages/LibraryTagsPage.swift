@@ -1,6 +1,5 @@
 import Foundation
 import SwiftUI
-import UIKit
 
 struct LibraryTagsPage: View {
     let repository: any LibraryRepository
