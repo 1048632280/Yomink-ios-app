@@ -437,91 +437,7 @@ final class ImportService {
         }
     }
 
-    struct UbiquitousDownloadState: Sendable {
-        var isAvailable: Bool
-        var percentDownloaded: Double? = nil
-        var downloadingError: NSError? = nil
-    }
-
-    private func ubiquitousDownloadState(_ sourceURL: URL, waitsForCloudFile: Bool = false) async throws -> UbiquitousDownloadState {
-        try await Self.runInBackground(priority: .utility) {
-            let accessGranted = sourceURL.startAccessingSecurityScopedResource()
-            defer { if accessGranted { sourceURL.stopAccessingSecurityScopedResource() } }
-            var freshURL = sourceURL
-            freshURL.removeAllCachedResourceValues()
-            let identity: URLResourceValues
-            do { identity = try freshURL.resourceValues(forKeys: [.isUbiquitousItemKey]) }
-            catch {
-                let fileError = error as NSError
-                // 已识别的云端占位文件尚未物化时继续等待，其他读取错误仍及时报告。
-                if waitsForCloudFile, fileError.domain == NSCocoaErrorDomain,
-                   fileError.code == NSFileReadNoSuchFileError || fileError.code == NSFileNoSuchFileError {
-                    return UbiquitousDownloadState(isAvailable: false)
-                }
-                throw error
-            }
-            guard identity.isUbiquitousItem == true else { return UbiquitousDownloadState(isAvailable: true) }
-            let values = try freshURL.resourceValues(forKeys: [
-                .ubiquitousItemDownloadingStatusKey, .ubiquitousItemDownloadingErrorKey
-            ])
-            if Self.isUbiquitousItemAvailable(values.ubiquitousItemDownloadingStatus) {
-                return UbiquitousDownloadState(isAvailable: true)
-            }
-            let error = values.allValues[.ubiquitousItemDownloadingErrorKey] as? NSError
-            return UbiquitousDownloadState(isAvailable: false, downloadingError: error)
-        }
-    }
-
-    // 无进展超过上限才结束；有真实下载进度时继续等待，取消仍立即向整批上传播。
-    static func waitForDownloadProgress(
-        timeout: TimeInterval = 30, pollInterval: TimeInterval = 0.25,
-        previousDownloadError: NSError? = nil,
-        state: () async throws -> UbiquitousDownloadState
-    ) async throws {
-        var ignoredDownloadError = previousDownloadError
-        var lastProgress = 0.0
-        var lastProgressAt = ProcessInfo.processInfo.systemUptime
-        while true {
-            try Task.checkCancellation()
-            let current = try await state()
-            try Task.checkCancellation()
-            if current.isAvailable { return }
-            // 上次下载的错误只在它仍被元数据缓存时忽略；清除后同样的错误再次出现也属于本次失败。
-            if let error = current.downloadingError {
-                if !error.isEqual(ignoredDownloadError) { throw error }
-            } else { ignoredDownloadError = nil }
-            let now = ProcessInfo.processInfo.systemUptime
-            if let progress = current.percentDownloaded, progress.isFinite, progress > lastProgress {
-                lastProgress = progress
-                lastProgressAt = now
-            }
-            if now - lastProgressAt >= timeout { throw ImportError.downloadTimedOut }
-            try await Task.sleep(nanoseconds: UInt64(pollInterval * 1_000_000_000))
-        }
-    }
-
-    private func waitForUbiquitousDownload(_ sourceURL: URL, wasPlaceholder: Bool = false) async throws {
-        let accessGranted = sourceURL.startAccessingSecurityScopedResource()
-        defer { if accessGranted { sourceURL.stopAccessingSecurityScopedResource() } }
-        let previousError = try await ubiquitousDownloadState(sourceURL, waitsForCloudFile: wasPlaceholder).downloadingError
-        try await Self.runInBackground {
-            try Self.requestUbiquitousDownloadIfNeeded(sourceURL, waitsForCloudFile: wasPlaceholder)
-        }
-        let monitor = await UbiquitousDownloadProgressMonitor(sourceURL: sourceURL)
-        do {
-            try await Self.waitForDownloadProgress(previousDownloadError: previousError) {
-                var state = try await self.ubiquitousDownloadState(sourceURL, waitsForCloudFile: wasPlaceholder)
-                if !state.isAvailable { state.percentDownloaded = await monitor.percentDownloaded() }
-                return state
-            }
-            await monitor.stop()
-        } catch {
-            await monitor.stop()
-            throw error
-        }
-    }
-
-    private static func runInBackground<Value: Sendable>(
+    static func runInBackground<Value: Sendable>(
         priority: TaskPriority? = nil,
         onCancel: @escaping @Sendable () -> Void = {},
         _ operation: @escaping @Sendable () throws -> Value
@@ -534,33 +450,6 @@ final class ImportService {
             do { return try await worker.value }
             catch { try Task.checkCancellation(); throw error }
         }, onCancel: { worker.cancel(); onCancel() })
-    }
-
-    private static func requestUbiquitousDownloadIfNeeded(_ sourceURL: URL, waitsForCloudFile: Bool = false) throws {
-        var freshURL = sourceURL
-        freshURL.removeAllCachedResourceValues()
-        let identity: URLResourceValues
-        do { identity = try freshURL.resourceValues(forKeys: [.isUbiquitousItemKey]) }
-        catch {
-            let fileError = error as NSError
-            guard waitsForCloudFile, fileError.domain == NSCocoaErrorDomain,
-                  fileError.code == NSFileReadNoSuchFileError || fileError.code == NSFileNoSuchFileError else { throw error }
-            try FileManager.default.startDownloadingUbiquitousItem(at: sourceURL)
-            return
-        }
-        guard identity.isUbiquitousItem == true else { return }
-        let initialValues = try freshURL.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey])
-        if isUbiquitousItemAvailable(initialValues.ubiquitousItemDownloadingStatus) {
-            return
-        }
-
-        try FileManager.default.startDownloadingUbiquitousItem(at: sourceURL)
-    }
-
-    private static func isUbiquitousItemAvailable(
-        _ status: URLUbiquitousItemDownloadingStatus?
-    ) -> Bool {
-        status == .current || status == .downloaded
     }
 
     private static func readDataCoordinated(from sourceURL: URL, coordinator: NSFileCoordinator) throws -> Data {
@@ -783,36 +672,9 @@ private actor ImportContentHashIndex {
 }
 
 // 元数据查询在主运行循环工作，单个等待结束或取消后立即停止，不遗留后台下载任务。
-@MainActor
-private final class UbiquitousDownloadProgressMonitor {
-    private let query = NSMetadataQuery()
-    private let sourcePath: String
 
-    init(sourceURL: URL) {
-        sourcePath = sourceURL.resolvingSymlinksInPath().standardizedFileURL.path
-        query.searchScopes = [NSMetadataQueryUbiquitousDocumentsScope, NSMetadataQueryUbiquitousDataScope,
-            NSMetadataQueryAccessibleUbiquitousExternalDocumentsScope]
-        query.predicate = NSPredicate(format: "%K == %@", NSMetadataItemFSNameKey, sourceURL.lastPathComponent)
-        query.start()
-    }
 
-    func percentDownloaded() -> Double? {
-        query.disableUpdates()
-        defer { query.enableUpdates() }
-        for case let item as NSMetadataItem in query.results {
-            guard let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL,
-                  url.resolvingSymlinksInPath().standardizedFileURL.path == sourcePath else { continue }
-            return (item.value(forAttribute: NSMetadataUbiquitousItemPercentDownloadedKey) as? NSNumber)?.doubleValue
-        }
-        return nil
-    }
 
-    func stop() { query.stop() }
-}
-
-private enum ImportExecutionContext {
-    @TaskLocal static var priority: TaskPriority = .userInitiated
-}
 
 /// 取消只结束当前等待者，锁内只交换结果，恢复 continuation 放到锁外执行。
 private final class ImportHashPreparationWaiter: @unchecked Sendable {
@@ -845,69 +707,3 @@ private final class ImportHashPreparationWaiter: @unchecked Sendable {
 }
 
 /// 本地文件先消费，最多三本云端文件并发准备；每次只调用一个导入操作，不缓存正文数据。
-enum ImportBatchPipeline {
-    private struct PreparedFile: Sendable {
-        let index: Int
-        var failure: String? = nil
-    }
-
-    static func run(
-        pendingIndexes: [Int],
-        isAvailable: (Int) async throws -> Bool,
-        download: @escaping @Sendable (Int) async throws -> Void,
-        importFile: (Int, String?) async throws -> Void,
-        waitingForDownload: (Int) async -> Void
-    ) async throws {
-        try await withThrowingTaskGroup(of: PreparedFile.self) { group in
-            defer { group.cancelAll() }
-            var cursor = 0
-            var active = Set<Int>()
-            let prepare: @Sendable (Int) async throws -> PreparedFile = { index in
-                do {
-                    try Task.checkCancellation()
-                    try await download(index)
-                    try Task.checkCancellation()
-                    return PreparedFile(index: index)
-                } catch {
-                    try Task.checkCancellation()
-                    return PreparedFile(index: index, failure: error.localizedDescription)
-                }
-            }
-            var cloud: [Int] = []
-            // 边检查边导入/预取，不再等整个目录的云端元数据预检完成。
-            for index in pendingIndexes {
-                try Task.checkCancellation()
-                let available: Bool
-                do { available = try await isAvailable(index) }
-                catch {
-                    try Task.checkCancellation()
-                    try await importFile(index, error.localizedDescription)
-                    continue
-                }
-                if available {
-                    try await importFile(index, nil)
-                } else if active.count < 3 {
-                    active.insert(index)
-                    group.addTask(priority: .utility) { try await prepare(index) }
-                    if active.count == 1 { await waitingForDownload(index) }
-                } else {
-                    cloud.append(index)
-                }
-            }
-            while !active.isEmpty {
-                try Task.checkCancellation()
-                if let index = active.min() { await waitingForDownload(index) }
-                guard let file = try await group.next() else { break }
-                active.remove(file.index)
-                if cursor < cloud.count {
-                    let index = cloud[cursor]
-                    active.insert(index)
-                    group.addTask(priority: .utility) { try await prepare(index) }
-                    cursor += 1
-                }
-                try Task.checkCancellation()
-                try await importFile(file.index, file.failure)
-            }
-        }
-    }
-}
