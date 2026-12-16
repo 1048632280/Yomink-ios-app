@@ -937,7 +937,8 @@ struct LibraryView: View {
         .font(.body)
         .buttonStyle(.plain)
         .tint(.accentColor)
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, minHeight: 54)
+        .fixedSize(horizontal: false, vertical: true)
         .background(Color(.systemBackground).ignoresSafeArea(.container, edges: .bottom))
         .overlay(alignment: .top) {
             Rectangle()
@@ -1202,7 +1203,7 @@ struct LibraryView: View {
             Label {
                 Text("library.favorite.cancel")
             } icon: {
-                Image(systemName: "star.slash")
+                Image(systemName: "heart.slash")
             }
         }
     }

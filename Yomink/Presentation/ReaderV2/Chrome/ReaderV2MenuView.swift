@@ -44,6 +44,8 @@ final class ReaderV2MenuView: UIView {
     private(set) var isTopBarVisible = false
     private var isBottomBarVisible = false
     private var isFloatingActionStackVisible = false
+    private var isFavorite = false
+    private var isBookmarked = false
 
     var onClose: (() -> Void)?
     var onCatalog: (() -> Void)?
@@ -166,8 +168,10 @@ final class ReaderV2MenuView: UIView {
     }
 
     func updateFavorite(isFavorite: Bool) {
-        let imageName = isFavorite ? "star.fill" : "star"
+        self.isFavorite = isFavorite
+        let imageName = isFavorite ? "heart.fill" : "heart"
         favoriteButton.setImage(UIImage(systemName: imageName), for: .normal)
+        favoriteButton.tintColor = isFavorite ? MenuStyle.favoriteActiveColor : MenuStyle.topBarIconColor
         favoriteButton.accessibilityLabel = NSLocalizedString(
             isFavorite ? "reader.favorite.remove" : "reader.favorite.add",
             comment: ""
@@ -180,8 +184,10 @@ final class ReaderV2MenuView: UIView {
     }
 
     func updateBookmark(isBookmarked: Bool) {
+        self.isBookmarked = isBookmarked
         let imageName = isBookmarked ? "bookmark.fill" : "bookmark"
         bookmarkButton.setImage(UIImage(systemName: imageName), for: .normal)
+        bookmarkButton.tintColor = isBookmarked ? MenuStyle.bookmarkActiveColor : MenuStyle.topBarIconColor
         bookmarkButton.accessibilityLabel = NSLocalizedString(
             isBookmarked ? "reader.bookmark.remove" : "reader.bookmark.add",
             comment: ""
@@ -214,14 +220,9 @@ final class ReaderV2MenuView: UIView {
 
         titleLabel.textColor = MenuStyle.secondaryTextColor
 
-        [
-            closeButton,
-            favoriteButton,
-            bookmarkButton,
-            moreButton
-        ].forEach { button in
-            button.tintColor = MenuStyle.primaryTextColor
-        }
+        closeButton.tintColor = MenuStyle.topBarIconColor
+        favoriteButton.tintColor = isFavorite ? MenuStyle.favoriteActiveColor : MenuStyle.topBarIconColor
+        bookmarkButton.tintColor = isBookmarked ? MenuStyle.bookmarkActiveColor : MenuStyle.topBarIconColor
 
         [
             previousChapterButton,
@@ -259,7 +260,7 @@ final class ReaderV2MenuView: UIView {
             button.setTitleColor(.white, for: .highlighted)
         }
 
-        moreButton.tintColor = isMoreMenuVisible ? .white : MenuStyle.primaryTextColor
+        moreButton.tintColor = isMoreMenuVisible ? .white : MenuStyle.topBarIconColor
     }
 
     func setMenuVisible(
@@ -323,14 +324,14 @@ final class ReaderV2MenuView: UIView {
     ) {
         guard visible != isMoreMenuVisible || moreMenuContainer.isHidden == visible else {
             moreButton.isSelected = visible
-            moreButton.tintColor = visible ? .white : MenuStyle.primaryTextColor
+            moreButton.tintColor = visible ? .white : MenuStyle.topBarIconColor
             return
         }
 
         isMoreMenuVisible = visible
         moreMenuContainer.isUserInteractionEnabled = visible
         moreButton.isSelected = visible
-        moreButton.tintColor = visible ? .white : MenuStyle.primaryTextColor
+        moreButton.tintColor = visible ? .white : MenuStyle.topBarIconColor
 
         if visible {
             moreMenuContainer.isHidden = false
@@ -426,6 +427,9 @@ final class ReaderV2MenuView: UIView {
     }
 
     private func configureTopBar() {
+        [closeButton, favoriteButton, bookmarkButton, moreButton].forEach {
+            $0.setPreferredSymbolConfiguration(MenuStyle.topBarSymbolConfiguration, forImageIn: .normal)
+        }
         closeButton.setImage(UIImage(systemName: "chevron.left"), for: .normal)
         closeButton.accessibilityLabel = NSLocalizedString("reader.close", comment: "")
         closeButton.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
@@ -454,7 +458,7 @@ final class ReaderV2MenuView: UIView {
         let actionStack = UIStackView(arrangedSubviews: [favoriteButton, bookmarkButton, moreButton])
         actionStack.axis = .horizontal
         actionStack.alignment = .center
-        actionStack.spacing = 4
+        actionStack.spacing = 0
         actionStack.translatesAutoresizingMaskIntoConstraints = false
 
         topBar.contentView.addSubview(closeButton)
@@ -470,7 +474,7 @@ final class ReaderV2MenuView: UIView {
                 constant: Layout.topBarContentHeight
             ),
 
-            closeButton.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 6),
+            closeButton.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 2),
             closeButton.bottomAnchor.constraint(
                 equalTo: topBar.contentView.bottomAnchor,
                 constant: -Layout.topBarButtonBottomInset
@@ -482,7 +486,7 @@ final class ReaderV2MenuView: UIView {
             titleLabel.leadingAnchor.constraint(equalTo: closeButton.trailingAnchor, constant: 4),
 
             actionStack.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 8),
-            actionStack.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            actionStack.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -6),
             actionStack.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
 
             favoriteButton.widthAnchor.constraint(equalToConstant: 44),
@@ -1066,6 +1070,10 @@ private extension ReaderV2MenuView {
     }
 
     enum MenuStyle {
+        static let topBarSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 17.5, weight: .light)
+        static let topBarIconColor = UIColor(white: 0.68, alpha: 1)
+        static let favoriteActiveColor = UIColor(red: 0.878, green: 0.424, blue: 0.396, alpha: 1)
+        static let bookmarkActiveColor = UIColor(red: 0.404, green: 0.690, blue: 0.769, alpha: 1)
         static let barBackgroundColor = UIColor(red: 0.165, green: 0.165, blue: 0.165, alpha: 1)
         static let progressRowBackgroundColor = UIColor(red: 0.216, green: 0.216, blue: 0.216, alpha: 1)
         static let separatorColor = UIColor(red: 0.125, green: 0.125, blue: 0.125, alpha: 1)

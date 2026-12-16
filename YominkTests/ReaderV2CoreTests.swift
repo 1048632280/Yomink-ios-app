@@ -296,7 +296,7 @@ final class ReaderV2CoreTests: XCTestCase {
                 fileSize: 10, encoding: "utf-8", wordCount: 10, importedAt: Date(), lastReadAt: nil,
                 groupID: nil, progressPercentage: 0, contentHash: nil, sourcePath: "new.txt")
         }
-        let sorted = Array(books.prefix(2)) + inserted + books.dropFirst(2)
+        let sorted = Array(books.prefix(2)) + inserted + Array(books.dropFirst(2))
         render(sorted)
         try await waitForImportUI { table.numberOfRows(inSection: 0) == sorted.count }
         let source = try XCTUnwrap(table.dataSource as? UITableViewDiffableDataSource<Int, UUID>)
@@ -304,8 +304,8 @@ final class ReaderV2CoreTests: XCTestCase {
         table.setContentOffset(.zero, animated: false)
         var newest = makeBookFixture().book
         newest.title = "最新导入"
-        render(Array(sorted.prefix(2)) + [newest] + sorted.dropFirst(2))
-        XCTAssertEqual(source.snapshot().itemIdentifiers.prefix(2), books.prefix(2).map(\.id)[...], "置顶书始终留在新导入书之前")
+        render(Array(sorted.prefix(2)) + [newest] + Array(sorted.dropFirst(2)))
+        XCTAssertEqual(Array(source.snapshot().itemIdentifiers.prefix(2)), books.prefix(2).map { $0.id }, "置顶书始终留在新导入书之前")
         // 顶部保持正常滚动位置，不自动滚过新书。
         XCTAssertEqual(table.contentOffset.y, 0, accuracy: 1)
     }
@@ -745,7 +745,13 @@ final class ReaderV2CoreTests: XCTestCase {
         let press = ReaderSelectionLongPressTestGesture()
         press.testPoint = CGPoint(x: 30, y: table.rectForRow(at: IndexPath(row: 0, section: 0)).midY)
         shelf.perform(NSSelectorFromString("beginSelection:"), with: press)
-        try await waitForImportUI { table.isEditing && table.bounds.height < originalHeight - 40 }
+        try await waitForImportUI {
+            root.view.layoutIfNeeded()
+            guard table.isEditing, table.bounds.height <= originalHeight - 54 else { return false }
+            let viewport = table.convert(table.bounds, to: window)
+            let safeBottom = root.view.convert(root.view.safeAreaLayoutGuide.layoutFrame, to: window).maxY
+            return viewport.maxY + 54 <= safeBottom + 1
+        }
         root.view.layoutIfNeeded()
         XCTAssertGreaterThanOrEqual(originalHeight - table.bounds.height, 54)
         let last = IndexPath(row: 15, section: 0)
@@ -3628,8 +3634,19 @@ final class ReaderV2CoreTests: XCTestCase {
         @MainActor func clouds(_ view: UIView) -> [TagWordCloudUIKitView] {
             (view as? TagWordCloudUIKitView).map { [$0] } ?? view.subviews.flatMap { clouds($0) }
         }
-        try await waitForImportUI { clouds(host.view).first?.bounds.height == 200 }
+        try await waitForImportUI {
+            navigation.view.layoutIfNeeded()
+            host.view.layoutIfNeeded()
+            guard let cloud = clouds(host.view).first else { return false }
+            return abs(cloud.bounds.height - 200) < 0.5 && cloud.bounds.width > 0
+        }
         let cloud = try XCTUnwrap(clouds(host.view).first)
+        @MainActor func descendantsForTags(_ view: UIView) -> [UIView] {
+            [view] + view.subviews.flatMap { descendantsForTags($0) }
+        }
+        let table = try XCTUnwrap(descendantsForTags(host.view).compactMap { $0 as? UITableView }.first)
+        XCTAssertGreaterThan(table.rectForRow(at: IndexPath(row: 0, section: 0)).minY, 1,
+            "词云卡片上方保留系统分组列表的默认留白")
         XCTAssertTrue(cloud.subviews.compactMap { $0 as? UILabel }.isEmpty, "空标签提示保留在词云内部，空态不创建文字标签")
         XCTAssertEqual(navigation.viewControllers.count, 1)
         let frame = cloud.frame
@@ -5132,9 +5149,18 @@ final class ReaderV2CoreTests: XCTestCase {
                 let parent = UIViewController()
                 let child = UIViewController()
                 parent.addChild(child)
+                parent.view.addSubview(child.view)
+                child.didMove(toParent: parent)
+                let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+                window.rootViewController = parent
+                window.makeKeyAndVisible()
+                defer { window.isHidden = true; window.rootViewController = nil }
                 parent.setOverrideTraitCollection(traits, forChild: child)
                 child.view.addSubview(bar)
+                parent.view.layoutIfNeeded()
                 bar.layoutIfNeeded()
+                XCTAssertEqual(bar.traitCollection.userInterfaceStyle, style)
+                XCTAssertEqual(bar.traitCollection.accessibilityContrast, contrast)
                 let fieldImage = try XCTUnwrap(bar.searchFieldBackgroundImage(for: .normal))
                 XCTAssertEqual(fieldImage.size.height, SearchFieldStyle.height,
                     "搜索框背景图必须保留完整输入高度，不能使用过矮的方形切片")
@@ -9830,6 +9856,42 @@ final class ReaderV2CoreTests: XCTestCase {
             for button in buttons where button.delta * direction > 0 { XCTAssertFalse(button.isEnabled) }
         }
         XCTAssertFalse(panel.fontValueButton.accessibilityHint?.isEmpty ?? true)
+    }
+
+    @MainActor
+    func testReaderTopBarKeepsFavoriteAndBookmarkColorsAcrossStyleAndMoreMenuChanges() throws {
+        let menu = ReaderV2MenuView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let inactiveColor = menu.closeButton.tintColor
+        XCTAssertNotNil(menu.favoriteButton.image(for: .normal))
+        menu.updateFavorite(isFavorite: true)
+        menu.updateBookmark(isBookmarked: true)
+        let favoriteColor = menu.favoriteButton.tintColor
+        let bookmarkColor = menu.bookmarkButton.tintColor
+        XCTAssertNotEqual(favoriteColor, inactiveColor)
+        XCTAssertNotEqual(bookmarkColor, inactiveColor)
+        XCTAssertNotEqual(favoriteColor, bookmarkColor)
+        menu.applyMenuStyle()
+        XCTAssertEqual(menu.favoriteButton.tintColor, favoriteColor)
+        XCTAssertEqual(menu.bookmarkButton.tintColor, bookmarkColor)
+        menu.setMoreMenuVisible(true, animated: false)
+        menu.applyMenuStyle()
+        XCTAssertEqual(menu.moreButton.tintColor, .white)
+        menu.setMoreMenuVisible(false, animated: false)
+        XCTAssertEqual(menu.moreButton.tintColor, inactiveColor)
+        menu.setMoreMenuVisible(false, animated: false)
+        XCTAssertEqual(menu.moreButton.tintColor, inactiveColor)
+        menu.updateFavorite(isFavorite: false)
+        menu.updateBookmark(isBookmarked: false)
+        menu.applyMenuStyle()
+        for button in [menu.closeButton, menu.favoriteButton, menu.bookmarkButton, menu.moreButton] {
+            XCTAssertEqual(button.tintColor, inactiveColor)
+            XCTAssertNotNil(button.preferredSymbolConfigurationForImage(in: .normal))
+        }
+        menu.setMenuVisible(true, animated: false)
+        menu.layoutIfNeeded()
+        XCTAssertEqual(menu.favoriteButton.bounds.size, CGSize(width: 44, height: 36))
+        XCTAssertEqual(menu.bookmarkButton.convert(menu.bookmarkButton.bounds, to: menu).minX,
+            menu.favoriteButton.convert(menu.favoriteButton.bounds, to: menu).maxX, accuracy: 0.5)
     }
 
     @MainActor

@@ -690,13 +690,6 @@ final class LibraryTagsTableController: UITableViewController {
         section == 1 ? tagsHeader : nil
     }
 
-    override func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
-        section == 1 ? UITableView.automaticDimension : CGFloat.leastNormalMagnitude
-    }
-
-    override func tableView(_ tableView: UITableView, estimatedHeightForHeaderInSection section: Int) -> CGFloat {
-        section == 1 ? 38 : CGFloat.leastNormalMagnitude
-    }
     private func configure(_ cell: UITableViewCell, id: UUID) {
         guard let usage = renderedUsages.first(where: { $0.id == id }) else { return }
         var content = cell.defaultContentConfiguration()

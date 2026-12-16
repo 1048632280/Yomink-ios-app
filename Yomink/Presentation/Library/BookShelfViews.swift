@@ -577,7 +577,7 @@ class BookShelfListController: UITableViewController {
                 current.onDelete(id)
             }
         }
-        delete.image = UIImage(systemName: model.isFavorites ? "star.slash" : "trash")
+        delete.image = UIImage(systemName: model.isFavorites ? "heart.slash" : "trash")
         delete.backgroundColor = .systemRed
         let pin = UIContextualAction(style: .normal, title: NSLocalizedString(book.pinnedAt == nil ? "library.pin" : "library.unpin", comment: "")) { [weak self] _, _, completion in
             guard let self else { completion(false); return }
@@ -919,7 +919,7 @@ class BookShelfGridController: UICollectionViewController, UICollectionViewDeleg
             let details = UIAction(title: NSLocalizedString("library.bookDetail.view", comment: ""), image: UIImage(systemName: "info.circle")) { _ in
                 if let (model, book) = currentBook() { model.onDetails(book) }
             }
-            let cancel = UIAction(title: NSLocalizedString("library.favorite.cancel", comment: ""), image: UIImage(systemName: "star.slash"), attributes: .destructive) { _ in
+            let cancel = UIAction(title: NSLocalizedString("library.favorite.cancel", comment: ""), image: UIImage(systemName: "heart.slash"), attributes: .destructive) { _ in
                 if let (model, book) = currentBook() { model.onCancelFavorite(book) }
             }
             return UIMenu(children: [details, cancel])
