@@ -1070,10 +1070,10 @@ private extension ReaderV2MenuView {
     }
 
     enum MenuStyle {
-        static let topBarSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 17.5, weight: .light)
+        static let topBarSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 20, weight: .light)
         static let topBarIconColor = UIColor(white: 0.68, alpha: 1)
         static let favoriteActiveColor = UIColor(red: 0.878, green: 0.424, blue: 0.396, alpha: 1)
-        static let bookmarkActiveColor = UIColor(red: 0.404, green: 0.690, blue: 0.769, alpha: 1)
+        static let bookmarkActiveColor = UIColor(red: 216.0 / 255, green: 168.0 / 255, blue: 92.0 / 255, alpha: 1)
         static let barBackgroundColor = UIColor(red: 0.165, green: 0.165, blue: 0.165, alpha: 1)
         static let progressRowBackgroundColor = UIColor(red: 0.216, green: 0.216, blue: 0.216, alpha: 1)
         static let separatorColor = UIColor(red: 0.125, green: 0.125, blue: 0.125, alpha: 1)
