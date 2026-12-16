@@ -16,7 +16,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
     private let filterRules: [TextFilterRule]
     private let initialKeyword: String?
     private let onSelect: (ReaderContentTarget) -> Void
-    private let searchBar = UISearchBar(frame: .zero)
+    private let searchBar = ReaderSearchBar(frame: .zero)
     private let tableView = UITableView(frame: .zero, style: .plain)
     private let footerButton = UIButton(type: .system)
     private let footerHeight: CGFloat = 44
@@ -122,15 +122,6 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
 
         searchBar.delegate = self
         searchBar.placeholder = NSLocalizedString("reader.search.placeholder", comment: "")
-        searchBar.searchBarStyle = .minimal
-        searchBar.backgroundColor = .systemBackground
-        searchBar.barTintColor = .systemBackground
-        searchBar.backgroundImage = UIImage()
-        // 清除系统底图后统一使用原生搜索框灰色填充，页面底色仍为系统背景。
-        searchBar.setSearchFieldBackgroundImage(UIImage(), for: .normal)
-        searchBar.searchTextField.backgroundColor = .tertiarySystemFill
-        searchBar.searchTextField.layer.cornerRadius = 10
-        searchBar.searchTextField.clipsToBounds = true
         searchBar.translatesAutoresizingMaskIntoConstraints = false
 
         tableView.backgroundColor = .systemBackground

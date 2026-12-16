@@ -385,7 +385,7 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testNativeGridAppliesCompleteBatchesWhileAllowingScrollAndKeepsLatestContext() async throws {
+    func testNativeGridDefersInsertionsDuringScrollAndKeepsLatestContext() async throws {
         let controller = BookShelfGridController()
         let interactionCollection = ShelfGridInteractionTestCollection(frame: .zero,
             collectionViewLayout: controller.collectionViewLayout)
@@ -414,20 +414,63 @@ final class ReaderV2CoreTests: XCTestCase {
         render(books)
         XCTAssertTrue(collection.isScrollEnabled)
         XCTAssertTrue(collection.panGestureRecognizer.isEnabled)
-        // 在插入动画尚未结束时继续改变滚动位置，完成后不允许按旧偏移拉回。
+        // 等待新书提交期间继续滚动，停稳后必须使用最新的可见锚点。
         collection.setContentOffset(CGPoint(x: 0, y: 950), animated: false)
-        try await waitForImportUI { source.snapshot().itemIdentifiers == books.map(\.id) }
-        let settled = expectation(description: "等待串行集合视图动画完成")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { settled.fulfill() }
-        await fulfillment(of: [settled], timeout: 2)
-        XCTAssertEqual(collection.contentOffset.y, 950, accuracy: 1, "整批重排不能修改用户当前偏移")
-        XCTAssertTrue(collection.isTracking, "手势未结束时，插入动画也必须全部执行完成")
+        XCTAssertEqual(source.snapshot().itemIdentifiers, Array(books[6...]).map(\.id), "触摸追踪期间只合并模型，不刷新网格")
+        XCTAssertEqual(collection.contentOffset.y, 950, accuracy: 1)
         interactionCollection.simulatesTracking = false
+        interactionCollection.simulatesDecelerating = true
+        controller.scrollViewDidEndDragging(collection, willDecelerate: true)
+        XCTAssertEqual(source.snapshot().itemIdentifiers.count, 30, "惯性阶段继续等待")
+        collection.layoutIfNeeded()
+        let anchorPath = try XCTUnwrap(collection.indexPathsForVisibleItems.sorted().first)
+        let anchorID = try XCTUnwrap(source.itemIdentifier(for: anchorPath))
+        let oldOffset = try XCTUnwrap(collection.layoutAttributesForItem(at: anchorPath)).frame.minY - collection.contentOffset.y
+        interactionCollection.simulatesDecelerating = false
+        controller.scrollViewDidEndDecelerating(collection)
+        try await waitForImportUI { source.snapshot().itemIdentifiers == books.map(\.id) }
+        let newPath = try XCTUnwrap(source.indexPath(for: anchorID))
+        try await waitForImportUI {
+            guard let attributes = collection.layoutAttributesForItem(at: newPath) else { return false }
+            return abs(attributes.frame.minY - collection.contentOffset.y - oldOffset) < 1
+        }
         XCTAssertTrue(collection.isScrollEnabled)
         render(Array(books[1...]))
         render([books[0]], context: "new-group")
         try await waitForImportUI { source.snapshot().itemIdentifiers == [books[0].id] }
         XCTAssertEqual(collection.numberOfItems(inSection: 0), 1, "旧分组排队更新不得覆盖最新分组")
+    }
+
+    @MainActor
+    func testGridPendingUpdateRecoversOnAppearanceScrollToTopAndHonorsLatestContext() async throws {
+        let first = makeBookFixture().book
+        let second = makeBookFixture().book
+        let controller = BookShelfGridController()
+        let collection = ShelfGridInteractionTestCollection(frame: .zero, collectionViewLayout: controller.collectionViewLayout)
+        controller.collectionView = collection
+        controller.render(BookShelfGrid(books: [first], positionContext: "all"))
+        let source = try XCTUnwrap(collection.dataSource as? UICollectionViewDiffableDataSource<Int, UUID>)
+        try await waitForImportUI { source.snapshot().itemIdentifiers == [first.id] }
+        collection.simulatesTracking = true
+        controller.render(BookShelfGrid(books: [second, first], positionContext: "all"))
+        XCTAssertEqual(source.snapshot().itemIdentifiers, [first.id])
+        // 进入其他页面打断滚动，没有结束惯性的回调也应在返回时恢复。
+        collection.simulatesTracking = false
+        controller.viewDidAppear(false)
+        try await waitForImportUI { source.snapshot().itemIdentifiers == [second.id, first.id] }
+        collection.simulatesDecelerating = true
+        controller.render(BookShelfGrid(books: [first], positionContext: "all"))
+        XCTAssertEqual(source.snapshot().itemIdentifiers, [second.id, first.id])
+        collection.simulatesDecelerating = false
+        controller.scrollViewDidScrollToTop(collection)
+        try await waitForImportUI { source.snapshot().itemIdentifiers == [first.id] }
+        collection.simulatesTracking = true
+        controller.render(BookShelfGrid(books: [second, first], positionContext: "all"))
+        controller.render(BookShelfGrid(books: [second], positionContext: "other"))
+        try await waitForImportUI { source.snapshot().itemIdentifiers == [second.id] }
+        collection.simulatesTracking = false
+        controller.scrollViewDidEndDragging(collection, willDecelerate: false)
+        XCTAssertEqual(source.snapshot().itemIdentifiers, [second.id])
     }
 
     @MainActor
@@ -509,6 +552,9 @@ final class ReaderV2CoreTests: XCTestCase {
             XCTAssertLessThan(title.frame.height, twoLineHeight)
             XCTAssertEqual(progress.frame.minY - title.frame.maxY, 6, accuracy: 0.1)
             XCTAssertTrue(ring.isHidden, "复用到非多选态不能残留白底环")
+            XCTAssertEqual(cell.accessibilityValue, progress.text)
+            XCTAssertTrue(cell.containsBookContent(CGPoint(x: 10, y: progress.frame.midY)))
+            XCTAssertFalse(cell.containsBookContent(CGPoint(x: 10, y: progress.frame.maxY + 5)), "短标题下方同排补高区域不应点开书籍")
             XCTAssertTrue(child.children.isEmpty, "原生 cell 不能嵌套 UIHostingController")
             XCTAssertTrue(cell.gestureRecognizers?.isEmpty ?? true)
             book.pinnedAt = Date()
@@ -3534,7 +3580,7 @@ final class ReaderV2CoreTests: XCTestCase {
         }
         try await waitForImportUI { clouds(host.view).first?.bounds.height == 200 }
         let cloud = try XCTUnwrap(clouds(host.view).first)
-        XCTAssertTrue(cloud.subviews.compactMap { $0 as? UILabel }.isEmpty, "空标签提示覆盖在词云外层，词云本身依旧保留")
+        XCTAssertTrue(cloud.subviews.compactMap { $0 as? UILabel }.isEmpty, "空标签提示保留在词云内部，空态不创建文字标签")
         XCTAssertEqual(navigation.viewControllers.count, 1)
         let frame = cloud.frame
         let tag = BookTag(id: UUID(), name: "第一个标签", createdAt: Date())
@@ -3545,6 +3591,43 @@ final class ReaderV2CoreTests: XCTestCase {
         cloud.layoutIfNeeded()
         XCTAssertEqual(cloud.frame, frame)
         XCTAssertTrue(cloud.subviews.compactMap { $0 as? UILabel }.isEmpty)
+    }
+
+    @MainActor
+    func testNativeTagRowsAndCloudKeepCardInPlaceAcrossFirstInsertAndLastDelete() async throws {
+        let controller = LibraryTagsTableController()
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        @MainActor func render(_ usages: [BookTagUsage]) {
+            controller.render(LibraryTagsTable(tagUsages: usages, hasLoadedData: true, isLoading: false,
+                isSaving: false, loadError: nil, onSelect: { _ in }, onCreate: {}, onRename: { _ in },
+                onDelete: { _ in }, onRetry: {}))
+        }
+        render([])
+        let table = try XCTUnwrap(controller.tableView)
+        try await waitForImportUI { table.numberOfSections == 2 }
+        table.layoutIfNeeded()
+        let cloudCell = try XCTUnwrap(table.cellForRow(at: IndexPath(row: 0, section: 0)))
+        let cloud = try XCTUnwrap(cloudCell.contentView.subviews.compactMap { $0 as? TagWordCloudUIKitView }.first)
+        let frame = cloud.frame
+        let usage = BookTagUsage(tag: BookTag(id: UUID(), name: "第一个标签", createdAt: Date()), bookCount: 0)
+        render([usage])
+        let label = try XCTUnwrap(cloud.subviews.compactMap { $0 as? UILabel }.first)
+        XCTAssertEqual(label.frame.midX, cloud.bounds.midX, accuracy: 1)
+        XCTAssertEqual(label.frame.midY, cloud.bounds.midY, accuracy: 1)
+        XCTAssertFalse(label.layer.animationKeys()?.contains { $0.contains("position") || $0.contains("bounds") } == true,
+            "新文字不能从左上角做frame插值")
+        try await waitForImportUI { table.numberOfRows(inSection: 1) == 1 }
+        let settled = expectation(description: "等待标签行淡入完成")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { settled.fulfill() }
+        await fulfillment(of: [settled], timeout: 2)
+        render([])
+        try await waitForImportUI { table.numberOfRows(inSection: 1) == 0 }
+        XCTAssertTrue(table.cellForRow(at: IndexPath(row: 0, section: 0)) === cloudCell)
+        XCTAssertEqual(cloud.frame, frame)
+        XCTAssertFalse(cloud.emptyContentView?.isHidden ?? true)
     }
 
     @MainActor
@@ -4889,6 +4972,48 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testSearchFieldsShareOpaqueFillInLightDarkAndHighContrast() throws {
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            for contrast in [UIAccessibilityContrast.normal, .high] {
+                let traits = UITraitCollection(traitsFrom: [UITraitCollection(userInterfaceStyle: style),
+                    UITraitCollection(accessibilityContrast: contrast), UITraitCollection(displayScale: 2)])
+                let bar = ReaderSearchBar(frame: CGRect(x: 0, y: 0, width: 390, height: 52))
+                let parent = UIViewController()
+                let child = UIViewController()
+                parent.addChild(child)
+                parent.setOverrideTraitCollection(traits, forChild: child)
+                child.view.addSubview(bar)
+                bar.layoutIfNeeded()
+                let fieldImage = try XCTUnwrap(bar.searchFieldBackgroundImage(for: .normal))
+                let expected = SearchFieldStyle.fillColor.resolvedColor(with: traits)
+                XCTAssertEqual(expected.cgColor.alpha, 1)
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                let rendered = UIGraphicsImageRenderer(size: CGSize(width: 30, height: 30), format: format).image { _ in
+                    fieldImage.draw(in: CGRect(x: 0, y: 0, width: 30, height: 30))
+                }
+                let cgImage = try XCTUnwrap(rendered.cgImage)
+                var pixel = [UInt8](repeating: 0, count: 4)
+                try pixel.withUnsafeMutableBytes { bytes in
+                    let context = try XCTUnwrap(CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                    context.translateBy(x: -15, y: -15)
+                    context.draw(cgImage, in: CGRect(x: 0, y: 0, width: 30, height: 30))
+                }
+                var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+                expected.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+                XCTAssertEqual(CGFloat(pixel[0]) / 255, red, accuracy: 0.02)
+                XCTAssertEqual(CGFloat(pixel[1]) / 255, green, accuracy: 0.02)
+                XCTAssertEqual(CGFloat(pixel[2]) / 255, blue, accuracy: 0.02)
+                XCTAssertEqual(pixel[3], 255)
+                XCTAssertEqual(bar.searchTextField.backgroundColor, .clear)
+                XCTAssertNotNil(bar.searchFieldBackgroundImage(for: .selected))
+            }
+        }
+        XCTAssertEqual(NSLocalizedString("search.field.placeholder", comment: ""), "搜索书名")
+    }
+
+    @MainActor
     func testCatalogLastChapterStartsWithJumpTopAndCancelReturnsToCurrentChapter() async throws {
         let book = makeBookFixture().book
         let chapters = (0..<100).map { index in
@@ -4910,7 +5035,8 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertTrue(table.indexPathsForVisibleRows?.contains(IndexPath(row: 99, section: 0)) == true)
         XCTAssertEqual(controller.navigationItem.rightBarButtonItem?.title, NSLocalizedString("reader.catalog.jumpTop", comment: ""))
         let search = try XCTUnwrap(controller.view.subviews.flatMap(\.subviews).compactMap { $0 as? UISearchBar }.first)
-        XCTAssertEqual(search.searchTextField.backgroundColor, .tertiarySystemFill)
+        XCTAssertEqual(search.searchTextField.backgroundColor, .clear)
+        XCTAssertNotNil(search.searchFieldBackgroundImage(for: .normal))
         controller.searchBar(search, textDidChange: "第0章")
         try await waitForImportUI { table.numberOfRows(inSection: 0) == 1 }
         controller.searchBarCancelButtonClicked(search)
@@ -11568,7 +11694,9 @@ private final class ShelfInteractionTestTable: UITableView {
 @MainActor
 private final class ShelfGridInteractionTestCollection: UICollectionView {
     var simulatesTracking = false
+    var simulatesDecelerating = false
     override var isTracking: Bool { simulatesTracking || super.isTracking }
+    override var isDecelerating: Bool { simulatesDecelerating || super.isDecelerating }
 }
 
 @MainActor

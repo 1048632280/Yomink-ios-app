@@ -144,7 +144,7 @@ struct GlobalBookSearchView: View {
     @State private var searchFocusToken = 0
     @State private var focusTask: Task<Void, Never>?
     @State private var isVisible = false
-    @ScaledMetric(relativeTo: .body) private var searchBarHeight = SearchBarStyle.height
+    @ScaledMetric(relativeTo: .body) private var searchBarHeight = SearchFieldStyle.height
 
     init(repository: (any LibraryRepository)?, sortOrder: LibrarySettings.SortOrder, onOpenBook: @escaping (Book) -> Void) {
         _model = StateObject(wrappedValue: GlobalBookSearchModel(repository: repository, sortOrder: sortOrder))
@@ -199,8 +199,8 @@ struct GlobalBookSearchView: View {
         }
         .padding(.horizontal, 10)
         .frame(height: searchBarHeight)
-        .background(Color(.tertiarySystemFill))
-        .clipShape(RoundedRectangle(cornerRadius: SearchBarStyle.cornerRadius, style: .continuous))
+        .background(Color(SearchFieldStyle.fillColor))
+        .clipShape(RoundedRectangle(cornerRadius: SearchFieldStyle.cornerRadius, style: .continuous))
     }
 
     private var historySection: some View {
@@ -365,9 +365,4 @@ struct FocusableSearchTextField: UIViewRepresentable {
             }
         }
     }
-}
-
-private enum SearchBarStyle {
-    static let height: CGFloat = 36
-    static let cornerRadius: CGFloat = 10
 }

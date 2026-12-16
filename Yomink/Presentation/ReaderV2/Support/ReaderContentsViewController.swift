@@ -77,7 +77,7 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
     private let tableView = UITableView(frame: .zero, style: .plain)
     private let searchContainerView = UIView()
     private var tableTopConstraint: NSLayoutConstraint?
-    private let searchBar = UISearchBar(frame: .zero)
+    private let searchBar = ReaderSearchBar(frame: .zero)
     private lazy var emptyBookmarksLabel: UILabel = {
         let label = UILabel()
         label.text = NSLocalizedString("reader.bookmarks.empty", comment: "")
@@ -215,15 +215,6 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
 
         searchBar.delegate = self
         searchBar.placeholder = NSLocalizedString("reader.catalog.search.placeholder", comment: "")
-        searchBar.searchBarStyle = .minimal
-        searchBar.backgroundColor = .systemBackground
-        searchBar.barTintColor = .systemBackground
-        searchBar.backgroundImage = UIImage()
-        // 清除系统底图后统一使用原生搜索框灰色填充，页面底色仍为系统背景。
-        searchBar.setSearchFieldBackgroundImage(UIImage(), for: .normal)
-        searchBar.searchTextField.backgroundColor = .tertiarySystemFill
-        searchBar.searchTextField.layer.cornerRadius = 10
-        searchBar.searchTextField.clipsToBounds = true
         searchBar.autocapitalizationType = .none
         searchBar.autocorrectionType = .no
         searchBar.returnKeyType = .search

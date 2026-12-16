@@ -44,52 +44,11 @@ struct LibraryTagsPage: View {
     var body: some View {
         ZStack {
             LibraryPageStyle.background.ignoresSafeArea()
-            LibraryGroupedList {
-                if !hasLoadedData {
-                    Section {
-                        if let loadError {
-                            TagLoadFailureView(message: loadError, isLoading: isLoading) { Task { await reloadTags() } }
-                                .libraryGroupedRow()
-                        } else {
-                            ProgressView().frame(maxWidth: .infinity, minHeight: 120).libraryGroupedRow()
-                        }
-                    }
-                } else {
-                    // 词云卡片始终存在，空标签提示只覆盖在词云内部，不再替换整张卡片。
-                    Section {
-                        ZStack {
-                            TagWordCloudView(tagUsages: tagUsages) { selectedUsage = $0 }
-                            if tagUsages.isEmpty { emptyTagsView }
-                        }
-                        .frame(height: 200)
-                        .padding(.vertical, 8)
-                        .libraryGroupedRow()
-                        .accessibilityIdentifier("tags-cloud-card")
-                    }
-
-                    Section {
-                        ForEach(tagUsages) { usage in
-                            tagRow(usage)
-                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                    Button { if !isSaving { activeAlert = .delete(usage) } } label: {
-                                        Label("tags.delete.action", systemImage: "trash")
-                                    }.tint(.red).disabled(isSaving)
-                                    Button { beginRenaming(usage.tag) } label: {
-                                        Label("tags.rename", systemImage: "pencil")
-                                    }.tint(.orange).disabled(isSaving)
-                                }
-                                .libraryGroupedRow()
-                        }
-                    } header: {
-                        Text("tags.all.title").textCase(nil).opacity(tagUsages.isEmpty ? 0 : 1)
-                    }
-                }
-            }
-            // 禁止 List 自动给空分区和新行套上横向入场；词云自己处理内部交叉淡化。
-            .transaction { transaction in
-                transaction.animation = nil
-                transaction.disablesAnimations = true
-            }
+            LibraryTagsTable(tagUsages: tagUsages, hasLoadedData: hasLoadedData, isLoading: isLoading,
+                isSaving: isSaving, loadError: loadError, onSelect: { selectedUsage = $0 },
+                onCreate: beginCreatingTag, onRename: beginRenaming,
+                onDelete: { if !isSaving { activeAlert = .delete($0) } },
+                onRetry: { Task { await reloadTags() } })
             tagRouteLink
             if let nameEditor {
                 LibraryTextPrompt(
@@ -122,44 +81,12 @@ struct LibraryTagsPage: View {
         }
     }
 
-    private func tagRow(_ usage: BookTagUsage) -> some View {
-        // 可见内容独立于隐藏导航链接，避免 iOS 15 侧滑返回时链接标签变灰。
-        Button { selectedUsage = usage } label: {
-            HStack {
-                Text(verbatim: usage.tag.name).foregroundColor(.primary).lineLimit(1)
-                Spacer()
-                Text(verbatim: countText(for: usage.bookCount))
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(Color(uiColor: .tertiaryLabel))
-                    .accessibilityHidden(true)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var emptyTagsView: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "tag").font(.system(size: 36)).foregroundColor(.secondary)
-            Text("tags.empty.message").font(.subheadline).foregroundColor(.secondary)
-            Button("tags.new") { beginCreatingTag() }.buttonStyle(.borderedProminent).disabled(isSaving)
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
     private var tagRouteLink: some View {
         NavigationLink(isActive: Binding(get: { selectedUsage != nil }, set: { if !$0 { selectedUsage = nil } })) {
             if let selectedUsage {
                 TaggedBooksPage(tag: selectedUsage.tag, repository: repository, sortOrder: sortOrder, onOpenBook: onOpenBook)
             }
         } label: { EmptyView() }.hidden().frame(width: 0, height: 0)
-    }
-
-    private func countText(for count: Int) -> String {
-        String(format: NSLocalizedString("tags.count.format", comment: ""), count)
     }
 
     @MainActor private func reloadTags() async {

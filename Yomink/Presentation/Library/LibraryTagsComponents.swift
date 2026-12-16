@@ -88,27 +88,17 @@ struct TaggedBooksPage: View {
     }
 }
 
-struct TagWordCloudView: UIViewRepresentable {
-    let tagUsages: [BookTagUsage]
-    let onSelect: (BookTagUsage) -> Void
-
-    func makeUIView(context: Context) -> TagWordCloudUIKitView {
-        let view = TagWordCloudUIKitView()
-        view.backgroundColor = .clear
-        return view
-    }
-
-    func updateUIView(_ view: TagWordCloudUIKitView, context: Context) {
-        view.configure(
-            tagUsages: tagUsages,
-            onSelect: onSelect
-        )
-    }
-}
-
 final class TagWordCloudUIKitView: UIView {
     private var tagUsages: [BookTagUsage] = []
     private var wordLabels: [TagWordLabel] = []
+    var emptyContentView: UIView? {
+        didSet {
+            oldValue?.removeFromSuperview()
+            if let emptyContentView { addSubview(emptyContentView) }
+            setNeedsLayout()
+        }
+    }
+    private var outgoingContent: UIView?
     private var onSelect: ((BookTagUsage) -> Void)?
     private var lastLayoutBounds = CGRect.null
     private var minBookCount = 0
@@ -137,25 +127,52 @@ final class TagWordCloudUIKitView: UIView {
             if $0.bookCount != $1.bookCount { return $0.bookCount > $1.bookCount }
             return $0.tag.name.localizedCaseInsensitiveCompare($1.tag.name) == .orderedAscending
         }.prefix(40))
-        guard self.tagUsages != displayed else { return }
+        guard self.tagUsages != displayed else {
+            emptyContentView?.isHidden = !displayed.isEmpty
+            return
+        }
+        outgoingContent?.removeFromSuperview()
+        outgoingContent = nil
+        let animates = window != nil && bounds.width > 20 && bounds.height > 20 && !UIAccessibility.isReduceMotionEnabled
+        let previous = animates ? snapshotView(afterScreenUpdates: false) : nil
         self.tagUsages = displayed
         minBookCount = displayed.map(\.bookCount).min() ?? 0
         maxBookCount = displayed.map(\.bookCount).max() ?? 0
-        let updates = {
+        // 先完成最终坐标布局，不能让标签 frame 从零点随透明度一起插值。
+        UIView.performWithoutAnimation {
             self.rebuildLabels()
-            self.lastLayoutBounds = .null
-            self.setNeedsLayout()
-            self.layoutIfNeeded()
+            self.emptyContentView?.isHidden = !displayed.isEmpty
+            self.emptyContentView?.frame = self.bounds
+            if self.bounds.width > 20 && self.bounds.height > 20 {
+                self.layoutWordLabels()
+                self.lastLayoutBounds = self.bounds
+            } else { self.lastLayoutBounds = .null }
+            self.wordLabels.forEach { $0.alpha = previous == nil ? 1 : 0 }
+            self.emptyContentView?.alpha = previous == nil ? 1 : 0
         }
-        if window != nil, bounds.width > 20, !UIAccessibility.isReduceMotionEnabled {
-            UIView.transition(with: self, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction], animations: updates)
-        } else { updates() }
+        guard let previous else { setNeedsLayout(); return }
+        previous.frame = bounds
+        previous.isUserInteractionEnabled = false
+        previous.isAccessibilityElement = false
+        previous.accessibilityElementsHidden = true
+        addSubview(previous)
+        outgoingContent = previous
+        UIView.animate(withDuration: 0.22, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+            previous.alpha = 0
+            self.wordLabels.forEach { $0.alpha = 1 }
+            self.emptyContentView?.alpha = 1
+        } completion: { [weak self, weak previous] _ in
+            previous?.removeFromSuperview()
+            if self?.outgoingContent === previous { self?.outgoingContent = nil }
+        }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        emptyContentView?.frame = bounds
+        outgoingContent?.frame = bounds
         guard lastLayoutBounds != bounds, bounds.width > 20, bounds.height > 20 else { return }
-        layoutWordLabels()
+        UIView.performWithoutAnimation { self.layoutWordLabels() }
         lastLayoutBounds = bounds
     }
 
@@ -528,4 +545,194 @@ private enum TagWordCloudPalette {
         mixed ^= mixed >> 33
         return mixed
     }
+}
+
+/// 词云卡片和标签分区保持不变，行增删只使用原位淡入淡出。
+struct LibraryTagsTable: UIViewControllerRepresentable {
+    let tagUsages: [BookTagUsage]
+    let hasLoadedData: Bool
+    let isLoading: Bool
+    let isSaving: Bool
+    let loadError: String?
+    let onSelect: (BookTagUsage) -> Void
+    let onCreate: () -> Void
+    let onRename: (BookTag) -> Void
+    let onDelete: (BookTagUsage) -> Void
+    let onRetry: () -> Void
+
+    func makeUIViewController(context: Context) -> LibraryTagsTableController { LibraryTagsTableController() }
+    func updateUIViewController(_ controller: LibraryTagsTableController, context: Context) { controller.render(self) }
+}
+
+@MainActor
+final class LibraryTagsTableController: UITableViewController {
+    private enum Row: Hashable { case cloud, tag(UUID) }
+    private final class TagsDataSource: UITableViewDiffableDataSource<Int, Row> {
+        override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+            section == 1 ? NSLocalizedString("tags.all.title", comment: "") : nil
+        }
+    }
+    private var model: LibraryTagsTable?
+    private var renderedUsages: [BookTagUsage] = []
+    private var source: TagsDataSource!
+    private var isApplying = false
+    private var headerAlpha: CGFloat = 0
+    private let cloudCell = UITableViewCell(style: .default, reuseIdentifier: nil)
+    private let cloud = TagWordCloudUIKitView()
+    private let emptyStack = UIStackView()
+    private let emptyLabel = UILabel()
+    private let createButton = UIButton(type: .system)
+    private let spinner = UIActivityIndicatorView(style: .medium)
+    private let retryButton = UIButton(type: .system)
+
+    init() { super.init(style: .insetGrouped) }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        tableView.backgroundColor = .systemGray6
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 50
+
+        cloudCell.selectionStyle = .none
+        cloudCell.backgroundColor = .secondarySystemGroupedBackground
+        cloud.translatesAutoresizingMaskIntoConstraints = false
+        cloudCell.contentView.addSubview(cloud)
+        NSLayoutConstraint.activate([
+            cloud.leadingAnchor.constraint(equalTo: cloudCell.contentView.layoutMarginsGuide.leadingAnchor),
+            cloud.trailingAnchor.constraint(equalTo: cloudCell.contentView.layoutMarginsGuide.trailingAnchor),
+            cloud.topAnchor.constraint(equalTo: cloudCell.contentView.topAnchor, constant: 8),
+            cloud.bottomAnchor.constraint(equalTo: cloudCell.contentView.bottomAnchor, constant: -8),
+            cloud.heightAnchor.constraint(equalToConstant: 200)
+        ])
+        let icon = UIImageView(image: UIImage(systemName: "tag"))
+        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 36)
+        icon.contentMode = .scaleAspectFit
+        icon.tintColor = .secondaryLabel
+        emptyLabel.text = NSLocalizedString("tags.empty.message", comment: "")
+        emptyLabel.font = .preferredFont(forTextStyle: .subheadline)
+        emptyLabel.adjustsFontForContentSizeCategory = true
+        emptyLabel.textColor = .secondaryLabel
+        emptyLabel.numberOfLines = 0
+        emptyLabel.textAlignment = .center
+        createButton.configuration = .filled()
+        createButton.setTitle(NSLocalizedString("tags.new", comment: ""), for: .normal)
+        createButton.addTarget(self, action: #selector(createTag), for: .touchUpInside)
+        retryButton.setTitle(NSLocalizedString("common.retry", comment: ""), for: .normal)
+        retryButton.addTarget(self, action: #selector(retry), for: .touchUpInside)
+        emptyStack.axis = .vertical
+        emptyStack.spacing = 12
+        emptyStack.alignment = .center
+        [icon, emptyLabel, createButton, spinner, retryButton].forEach(emptyStack.addArrangedSubview)
+        let emptyContainer = UIView()
+        emptyContainer.addSubview(emptyStack)
+        emptyStack.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            emptyStack.centerXAnchor.constraint(equalTo: emptyContainer.centerXAnchor),
+            emptyStack.centerYAnchor.constraint(equalTo: emptyContainer.centerYAnchor),
+            emptyStack.leadingAnchor.constraint(greaterThanOrEqualTo: emptyContainer.leadingAnchor, constant: 8),
+            emptyStack.trailingAnchor.constraint(lessThanOrEqualTo: emptyContainer.trailingAnchor, constant: -8)
+        ])
+        cloud.emptyContentView = emptyContainer
+        cloud.accessibilityIdentifier = "tags-cloud-card"
+        source = TagsDataSource(tableView: tableView) { [weak self] table, path, row in
+            guard let self else { return nil }
+            switch row {
+            case .cloud: return self.cloudCell
+            case .tag(let id):
+                let cell = table.dequeueReusableCell(withIdentifier: "tag") ?? UITableViewCell(style: .value1, reuseIdentifier: "tag")
+                self.configure(cell, id: id)
+                return cell
+            }
+        }
+        source.defaultRowAnimation = .fade
+    }
+
+    func render(_ next: LibraryTagsTable) {
+        loadViewIfNeeded()
+        model = next
+        createButton.isEnabled = !next.isSaving
+        createButton.isHidden = !next.hasLoadedData
+        retryButton.isHidden = next.loadError == nil
+        spinner.isHidden = next.hasLoadedData || !next.isLoading
+        if spinner.isHidden { spinner.stopAnimating() } else { spinner.startAnimating() }
+        emptyLabel.text = next.loadError ?? NSLocalizedString(next.hasLoadedData ? "tags.empty.message" : "import.progress.message", comment: "")
+        cloud.configure(tagUsages: next.tagUsages, onSelect: { [weak self] usage in self?.model?.onSelect(usage) })
+        applyRows()
+    }
+
+    private func applyRows() {
+        guard let model, !isApplying else { return }
+        let previous = renderedUsages
+        let oldIDs = previous.map(\.id)
+        let newIDs = model.tagUsages.map(\.id)
+        guard source.snapshot().sectionIdentifiers.isEmpty || previous != model.tagUsages else { return }
+        var snapshot = NSDiffableDataSourceSnapshot<Int, Row>()
+        snapshot.appendSections([0, 1])
+        snapshot.appendItems([.cloud], toSection: 0)
+        snapshot.appendItems(newIDs.map(Row.tag), toSection: 1)
+        let retained = Set(oldIDs)
+        snapshot.reconfigureItems(model.tagUsages.filter { usage in
+            retained.contains(usage.id) && previous.first(where: { $0.id == usage.id }) != usage
+        }.map { .tag($0.id) })
+        let animates = !source.snapshot().sectionIdentifiers.isEmpty && !UIAccessibility.isReduceMotionEnabled && view.window != nil
+        renderedUsages = model.tagUsages
+        isApplying = true
+        source.apply(snapshot, animatingDifferences: animates) { [weak self] in
+            guard let self else { return }
+            self.isApplying = false
+            // 分区标题同样交叉淡化，不让空列表变成突然出现的第二张卡片。
+            self.headerAlpha = self.renderedUsages.isEmpty ? 0 : 1
+            if let header = self.tableView.headerView(forSection: 1) {
+                UIView.animate(withDuration: animates ? 0.22 : 0) { header.alpha = self.headerAlpha }
+            }
+            DispatchQueue.main.async { [weak self] in self?.applyRows() }
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, willDisplayHeaderView view: UIView, forSection section: Int) {
+        if section == 1 { view.alpha = headerAlpha }
+    }
+    private func configure(_ cell: UITableViewCell, id: UUID) {
+        guard let usage = renderedUsages.first(where: { $0.id == id }) else { return }
+        var content = cell.defaultContentConfiguration()
+        content.text = usage.tag.name
+        content.textProperties.numberOfLines = 1
+        content.secondaryText = String(format: NSLocalizedString("tags.count.format", comment: ""), usage.bookCount)
+        content.secondaryTextProperties.color = .secondaryLabel
+        content.secondaryTextProperties.font = .monospacedDigitSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .body).pointSize, weight: .regular)
+        cell.contentConfiguration = content
+        cell.backgroundConfiguration = .listGroupedCell()
+        cell.accessoryType = .disclosureIndicator
+    }
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard let row = source.itemIdentifier(for: indexPath), case .tag(let id) = row,
+              let usage = model?.tagUsages.first(where: { $0.id == id }) else { return }
+        model?.onSelect(usage)
+    }
+    override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        guard let model, !model.isSaving, let row = source.itemIdentifier(for: indexPath), case .tag(let id) = row,
+              model.tagUsages.contains(where: { $0.id == id }) else { return nil }
+        let delete = UIContextualAction(style: .normal, title: NSLocalizedString("tags.delete.action", comment: "")) { [weak self] _, _, completion in
+            completion(true)
+            guard let model = self?.model, !model.isSaving, let current = model.tagUsages.first(where: { $0.id == id }) else { return }
+            DispatchQueue.main.async { model.onDelete(current) }
+        }
+        delete.image = UIImage(systemName: "trash")
+        delete.backgroundColor = .systemRed
+        let rename = UIContextualAction(style: .normal, title: NSLocalizedString("tags.rename", comment: "")) { [weak self] _, _, completion in
+            completion(true)
+            guard let model = self?.model, !model.isSaving, let current = model.tagUsages.first(where: { $0.id == id }) else { return }
+            DispatchQueue.main.async { model.onRename(current.tag) }
+        }
+        rename.image = UIImage(systemName: "pencil")
+        rename.backgroundColor = .systemOrange
+        let configuration = UISwipeActionsConfiguration(actions: [delete, rename])
+        configuration.performsFirstActionWithFullSwipe = false
+        return configuration
+    }
+    @objc private func createTag() { if model?.isSaving == false { model?.onCreate() } }
+    @objc private func retry() { model?.onRetry() }
 }

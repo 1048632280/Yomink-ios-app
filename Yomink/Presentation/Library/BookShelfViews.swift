@@ -719,7 +719,9 @@ final class BookShelfGridController: UICollectionViewController, UICollectionVie
     private var renderedBooks: [Book] = []
     private var booksByID: [UUID: Book] = [:]
     private var renderedContext: String?
+    private var scrollInteractionGeneration = 0
     private var isApplyingBooks = false
+    private var isInteracting: Bool { collectionView.isDragging || collectionView.isTracking || collectionView.isDecelerating }
     private var selectionPress: UILongPressGestureRecognizer?
     private let gridLayout = UICollectionViewFlowLayout()
     private var rowHeights: [CGFloat] = []
@@ -770,8 +772,7 @@ final class BookShelfGridController: UICollectionViewController, UICollectionVie
 
     private func updateItemSize() {
         guard isViewLoaded, collectionView.bounds.width > 0 else { return }
-        let scale = view.window?.screen.scale ?? UIScreen.main.scale
-        let width = floor((collectionView.bounds.width - 40 - 2 * BookGridStyle.columnSpacing) / 3 * scale) / scale
+        let width = (collectionView.bounds.width - 40 - 2 * BookGridStyle.columnSpacing) / 3
         guard width > 0 else { return }
         if gridLayout.itemSize.width != width || layoutCategory != traitCollection.preferredContentSizeCategory {
             layoutCategory = traitCollection.preferredContentSizeCategory
@@ -800,7 +801,7 @@ final class BookShelfGridController: UICollectionViewController, UICollectionVie
                 titleHeights[displayed] = measured
                 return measured
             }.max() ?? 0
-            return ceil(width / BookCoverStyle.aspectRatio) + 12 + height + metrics.progressHeight
+            return width / BookCoverStyle.aspectRatio + 12 + height + metrics.progressHeight
         }
     }
 
@@ -834,28 +835,80 @@ final class BookShelfGridController: UICollectionViewController, UICollectionVie
         guard let next = model, !isApplyingBooks,
               renderedBooks != next.books || renderedContext != next.positionContext else { return }
         let sameContext = renderedContext == next.positionContext
+        guard !sameContext || !isInteracting else { return }
         let displayed = next.books
-        let retained = Set(renderedBooks.map(\.id))
+        let previousIDs = renderedBooks.map(\.id)
+        let nextIDs = displayed.map(\.id)
+        let retained = Set(previousIDs)
+        let isInsertion = !previousIDs.isEmpty && nextIDs.count > previousIDs.count
+            && nextIDs.filter { retained.contains($0) } == previousIDs
+        let anchor = sameContext && isInsertion ? visibleBookAnchor() : nil
         var snapshot = NSDiffableDataSourceSnapshot<Int, UUID>()
         snapshot.appendSections([0])
         snapshot.appendItems(displayed.map(\.id))
         snapshot.reconfigureItems(displayed.filter { retained.contains($0.id) && booksByID[$0.id] != $0 }.map(\.id))
-        let animates = sameContext && !UIAccessibility.isReduceMotionEnabled && collectionView.window != nil
+        let animates = sameContext && !isInsertion && !UIAccessibility.isReduceMotionEnabled && collectionView.window != nil
         renderedBooks = displayed
         rebuildRowHeights()
         renderedContext = next.positionContext
         booksByID = Dictionary(uniqueKeysWithValues: displayed.map { ($0.id, $0) })
         isApplyingBooks = true
-        UIView.animate(withDuration: animates ? 0.32 : 0, delay: 0, options: [.allowUserInteraction, .curveEaseInOut]) {
-            self.source.apply(snapshot, animatingDifferences: animates) { [weak self] in
-                guard let self else { return }
-                self.isApplyingBooks = false
-                self.refreshVisibleCells()
-                // 每轮直接显示当前完整快照，后续变更合并提交，不补播逐本动画。
-                DispatchQueue.main.async { [weak self] in self?.applyBooksIfPossible() }
+        let context = next.positionContext
+        let interaction = scrollInteractionGeneration
+        let viewportSize = collectionView.bounds.size
+        source.apply(snapshot, animatingDifferences: animates) { [weak self] in
+            guard let self else { return }
+            self.isApplyingBooks = false
+            // 静默新增只在手势仍停稳且分组未改变时还原锚点，不能覆盖新一轮拖动。
+            if !self.isInteracting, self.model?.positionContext == context,
+               self.collectionView.bounds.size == viewportSize, self.scrollInteractionGeneration == interaction,
+               let anchor, let path = self.source.indexPath(for: anchor.id) {
+                self.collectionView.layoutIfNeeded()
+                if let attributes = self.collectionView.layoutAttributesForItem(at: path) {
+                    let minimum = -self.collectionView.adjustedContentInset.top
+                    let maximum = max(minimum, self.collectionView.contentSize.height - self.collectionView.bounds.height
+                        + self.collectionView.adjustedContentInset.bottom)
+                    let y = min(maximum, max(minimum, attributes.frame.minY - anchor.offset))
+                    self.collectionView.setContentOffset(CGPoint(x: self.collectionView.contentOffset.x, y: y), animated: false)
+                }
             }
+            self.refreshVisibleCells()
+            self.scheduleBookUpdate()
         }
     }
+
+    private func visibleBookAnchor() -> (id: UUID, offset: CGFloat)? {
+        guard collectionView.contentOffset.y > -collectionView.adjustedContentInset.top + 1,
+              let path = collectionView.indexPathsForVisibleItems.sorted().first,
+              let id = source.itemIdentifier(for: path),
+              let attributes = collectionView.layoutAttributesForItem(at: path) else { return nil }
+        return (id, attributes.frame.minY - collectionView.contentOffset.y)
+    }
+
+    private func scheduleBookUpdate() {
+        DispatchQueue.main.async { [weak self] in self?.applyBooksIfPossible() }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        scheduleBookUpdate()
+    }
+
+    override func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        scrollInteractionGeneration += 1
+    }
+
+    override func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { scheduleBookUpdate() }
+    }
+
+    override func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+        scrollInteractionGeneration += 1
+        return true
+    }
+
+    override func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { scheduleBookUpdate() }
+    override func scrollViewDidScrollToTop(_ scrollView: UIScrollView) { scheduleBookUpdate() }
 
     override func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
         if let id = source.itemIdentifier(for: indexPath) { configure(cell, id: id) }
@@ -888,7 +941,9 @@ final class BookShelfGridController: UICollectionViewController, UICollectionVie
     @objc private func beginSelection(_ press: UILongPressGestureRecognizer) {
         guard press.state == .began, let model, !model.isBusy, !model.isSelecting, !model.isFavorites,
               let path = collectionView.indexPathForItem(at: press.location(in: collectionView)),
-              let id = source.itemIdentifier(for: path), model.books.contains(where: { $0.id == id }) else { return }
+              let id = source.itemIdentifier(for: path), model.books.contains(where: { $0.id == id }),
+              let cell = collectionView.cellForItem(at: path) as? BookShelfGridCell,
+              cell.containsBookContent(press.location(in: cell)) else { return }
         model.onBeginSelection(id)
     }
 
@@ -987,11 +1042,20 @@ final class BookShelfGridCell: UICollectionViewCell {
         [cover, initialLabel, titleLabel, progressLabel].forEach { $0.alpha = opacity }
         contentView.alpha = 1
         accessibilityLabel = [titleLabel.text, book.pinnedAt == nil ? nil : NSLocalizedString("library.pin", comment: "")].compactMap { $0 }.joined(separator: "，")
-        accessibilityValue = progress
+        accessibilityValue = progressLabel.text
         accessibilityTraits = [.button]
         if isSelecting && isSelected { accessibilityTraits.insert(.selected) }
         if isBusy { accessibilityTraits.insert(.notEnabled) }
         setNeedsLayout()
+    }
+
+    func containsBookContent(_ point: CGPoint) -> Bool {
+        layoutIfNeeded()
+        return point.x >= 0 && point.x <= bounds.width && point.y >= 0 && point.y <= progressLabel.frame.maxY
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        super.point(inside: point, with: event) && containsBookContent(point)
     }
 
     override func prepareForReuse() {
@@ -1018,7 +1082,7 @@ final class BookShelfGridCell: UICollectionViewCell {
         super.layoutSubviews()
         let inset = BookGridStyle.coverHorizontalInset
         let width = max(0, contentView.bounds.width - 2 * inset)
-        let coverHeight = ceil(width / BookCoverStyle.aspectRatio)
+        let coverHeight = width / BookCoverStyle.aspectRatio
         cover.frame = CGRect(x: inset, y: 0, width: width, height: coverHeight)
         initialLabel.frame = cover.frame
         selectionHighlight.frame = cover.frame
@@ -1030,17 +1094,19 @@ final class BookShelfGridCell: UICollectionViewCell {
         let pinFont = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection)
         pinImage.preferredSymbolConfiguration = UIImage.SymbolConfiguration(font: pinFont)
         let pinSize = pinImage.intrinsicContentSize
-        let pinDiameter = max(pinSize.width, pinSize.height) + 10
-        pinBackground.frame = CGRect(x: inset + 5, y: 5, width: pinDiameter, height: pinDiameter)
-        pinBackground.layer.cornerRadius = pinDiameter / 2
+        let pinBounds = CGRect(x: inset + 5, y: 5, width: pinSize.width + 10, height: pinSize.height + 10)
+        let diameter = min(pinBounds.width, pinBounds.height)
+        pinBackground.frame = CGRect(x: pinBounds.midX - diameter / 2, y: pinBounds.midY - diameter / 2,
+            width: diameter, height: diameter)
+        pinBackground.layer.cornerRadius = diameter / 2
         pinBackground.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.9)
-        pinImage.frame = CGRect(x: pinBackground.frame.midX - pinSize.width / 2,
-            y: pinBackground.frame.midY - pinSize.height / 2, width: pinSize.width, height: pinSize.height)
+        pinImage.frame = CGRect(x: pinBounds.midX - pinSize.width / 2,
+            y: pinBounds.midY - pinSize.height / 2, width: pinSize.width, height: pinSize.height)
         selectionImage.preferredSymbolConfiguration = UIImage.SymbolConfiguration(font: UIFont.preferredFont(forTextStyle: .title3, compatibleWith: traitCollection))
         let selectionSize = selectionImage.intrinsicContentSize
         selectionImage.frame = CGRect(x: cover.frame.maxX - selectionSize.width - 6,
             y: cover.frame.maxY - selectionSize.height - 6, width: selectionSize.width, height: selectionSize.height)
-        selectionBackground.frame = selectionImage.frame.insetBy(dx: 0.75, dy: 0.75)
+        selectionBackground.frame = selectionImage.frame
         selectionBackground.layer.cornerRadius = selectionBackground.bounds.width / 2
     }
 }

@@ -112,6 +112,7 @@
 		302C2D1C6220457484448F65 /* RandomBookPickerModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5D5A39DD36D4F9B9E9F99EA /* RandomBookPickerModel.swift */; };
 		901E3383F40040B2A781AED4 /* ReaderChapterPreloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86BB69E246EE46B4A03B0997 /* ReaderChapterPreloader.swift */; };
 		56FB3E4164E44D139E0D16BB /* ChapterTextReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07E36674BFB4537A83A55EE /* ChapterTextReader.swift */; };
+		C0DE90000000000000000101 /* SearchFieldStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE90000000000000000100 /* SearchFieldStyle.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -222,6 +223,7 @@
 		B5D5A39DD36D4F9B9E9F99EA /* RandomBookPickerModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RandomBookPickerModel.swift; sourceTree = "<group>"; };
 		86BB69E246EE46B4A03B0997 /* ReaderChapterPreloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/ReaderChapterPreloader.swift; sourceTree = "<group>"; };
 		B07E36674BFB4537A83A55EE /* ChapterTextReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChapterTextReader.swift; sourceTree = "<group>"; };
+		C0DE90000000000000000100 /* SearchFieldStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchFieldStyle.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -405,6 +407,7 @@
 		F4CD1B9971354C1F95F1EF00 /* Presentation */ = {
 			isa = PBXGroup;
 			children = (
+				C0DE90000000000000000100 /* SearchFieldStyle.swift */,
 				8FB2D5F9BD82487B86A5DD00 /* Library */,
 				B35D6604399146939859A500 /* Sidebars */,
 				C0DE60000000000000000000 /* ReaderV2 */,
@@ -663,6 +666,7 @@
 				C0DE20000000000000001301 /* LibraryPresenters.swift in Sources */,
 				C0DE20000000000000001401 /* BookShelfViews.swift in Sources */,
 				C0DE20000000000000001501 /* GlobalBookSearchView.swift in Sources */,
+				C0DE90000000000000000101 /* SearchFieldStyle.swift in Sources */,
 				C0DE20000000000000001601 /* ReadingProgressFormatter.swift in Sources */,
 				C0DE20000000000000001701 /* StorageUsageSupport.swift in Sources */,
 				C0DE20000000000000001801 /* StorageManagementComponents.swift in Sources */,

@@ -1,0 +1,62 @@
+import UIKit
+
+/// 先合成不透明底色，SwiftUI 与 UISearchBar 共用同一填充，避免系统搜索框再叠一层半透明底图。
+enum SearchFieldStyle {
+    static let height: CGFloat = 36
+    static let cornerRadius: CGFloat = 10
+    static let fillColor = UIColor { traits in
+        let background = UIColor.systemBackground.resolvedColor(with: traits)
+        let fill = UIColor.tertiarySystemFill.resolvedColor(with: traits)
+        var br: CGFloat = 0, bg: CGFloat = 0, bb: CGFloat = 0, ba: CGFloat = 0
+        var fr: CGFloat = 0, fg: CGFloat = 0, fb: CGFloat = 0, fa: CGFloat = 0
+        background.getRed(&br, green: &bg, blue: &bb, alpha: &ba)
+        fill.getRed(&fr, green: &fg, blue: &fb, alpha: &fa)
+        return UIColor(red: fr * fa + br * (1 - fa), green: fg * fa + bg * (1 - fa),
+            blue: fb * fa + bb * (1 - fa), alpha: 1)
+    }
+
+    @MainActor static func backgroundImage(traits: UITraitCollection) -> UIImage {
+        let diameter = cornerRadius * 2 + 2
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = max(1, traits.displayScale)
+        let image = UIGraphicsImageRenderer(size: CGSize(width: diameter, height: diameter), format: format).image { _ in
+            fillColor.resolvedColor(with: traits).setFill()
+            UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: diameter, height: diameter),
+                cornerRadius: cornerRadius).fill()
+        }
+        return image.resizableImage(withCapInsets: UIEdgeInsets(top: cornerRadius, left: cornerRadius,
+            bottom: cornerRadius, right: cornerRadius), resizingMode: .stretch)
+    }
+}
+
+/// 保留系统输入、清除和取消行为，只通过公开背景图接口替换输入框底色。
+final class ReaderSearchBar: UISearchBar {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        searchBarStyle = .minimal
+        backgroundColor = .systemBackground
+        barTintColor = .systemBackground
+        backgroundImage = UIImage()
+        searchTextField.backgroundColor = .clear
+        searchTextField.layer.cornerRadius = SearchFieldStyle.cornerRadius
+        searchTextField.clipsToBounds = true
+        updateFieldBackground()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) != false {
+            updateFieldBackground()
+        }
+    }
+
+    private func updateFieldBackground() {
+        let image = SearchFieldStyle.backgroundImage(traits: traitCollection)
+        for state in [UIControl.State.normal, .highlighted, .selected, .disabled] {
+            setSearchFieldBackgroundImage(image, for: state)
+        }
+    }
+}
