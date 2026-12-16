@@ -463,25 +463,77 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testNativeGridCellUsesLabelsAndFitsTwoChineseLinesAtAccessibilitySizes() throws {
-        let cell = BookShelfGridCell(frame: CGRect(x: 0, y: 0, width: 110, height: 420))
-        var book = makeBookFixture().book
-        book.title = "中文标题需要完整显示两行而不是裁掉下半行"
-        let parent = UIViewController()
-        let traits = UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge)
-        let child = UIViewController()
-        parent.addChild(child)
-        parent.setOverrideTraitCollection(traits, forChild: child)
-        child.view.addSubview(cell)
-        cell.configure(book: book, isSelecting: true, isSelected: true, hasSelection: true, isBusy: false)
-        cell.layoutIfNeeded()
-        let labels = cell.contentView.subviews.compactMap { $0 as? UILabel }
-        let title = try XCTUnwrap(labels.first { $0.numberOfLines == 2 })
-        XCTAssertGreaterThanOrEqual(title.bounds.height, 2 * ceil(title.font.lineHeight))
-        XCTAssertEqual(title.text, book.title)
-        XCTAssertTrue(cell.accessibilityTraits.contains(.selected))
-        XCTAssertTrue(child.children.isEmpty, "原生 cell 不能嵌套 UIHostingController")
-        XCTAssertTrue(cell.gestureRecognizers?.isEmpty ?? true, "单元格不安装 SwiftUI 点击或长按手势")
+    func testNativeGridCellMeasuresChineseTextAndTopAlignsSingleLineAtAllFontSizes() throws {
+        for category in [UIContentSizeCategory.large, .extraExtraExtraLarge, .accessibilityExtraExtraExtraLarge] {
+            let parent = UIViewController()
+            let child = UIViewController()
+            parent.addChild(child)
+            parent.setOverrideTraitCollection(UITraitCollection(preferredContentSizeCategory: category), forChild: child)
+            let width: CGFloat = 150
+            let cell = BookShelfGridCell(frame: CGRect(x: 0, y: 0, width: width, height: 600))
+            child.view.addSubview(cell)
+            var book = makeBookFixture().book
+            book.title = String(repeating: "中文标题需要完整显示两行", count: 4)
+            cell.configure(book: book, isSelecting: true, isSelected: true, hasSelection: true, isBusy: false)
+            cell.layoutIfNeeded()
+            let labels = cell.contentView.subviews.compactMap { $0 as? UILabel }
+            let title = try XCTUnwrap(labels.first { $0.numberOfLines == 2 })
+            let progress = try XCTUnwrap(labels.first { $0.text?.contains("%") == true })
+            let measureWidth = title.bounds.width
+            let twoLines = ceil(("中\n中" as NSString).boundingRect(
+                with: CGSize(width: measureWidth, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: try XCTUnwrap(title.font)], context: nil).height)
+            XCTAssertGreaterThanOrEqual(title.bounds.height, twoLines, "真实中文两行不能只按西文 lineHeight 验证")
+            let progressHeight = ceil(("中" as NSString).boundingRect(
+                with: CGSize(width: .greatestFiniteMagnitude, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: try XCTUnwrap(progress.font)], context: nil).height)
+            XCTAssertGreaterThanOrEqual(progress.bounds.height, progressHeight)
+            let titleTop = title.frame.minY
+            let twoLineHeight = title.frame.height
+            XCTAssertEqual(progress.frame.minY - title.frame.maxY, 6, accuracy: 0.1)
+            XCTAssertTrue(cell.accessibilityTraits.contains(.selected))
+            let selectedBottoms = cell.contentView.subviews.filter {
+                !($0 is UILabel) && !($0 is UIImageView) && $0.layer.borderWidth > 0
+            }
+            let ring = try XCTUnwrap(selectedBottoms.first)
+            XCTAssertFalse(ring.isHidden)
+            XCTAssertEqual(ring.backgroundColor, .white)
+            XCTAssertGreaterThan(ring.layer.borderWidth, 0)
+            book.title = "书"
+            cell.configure(book: book, isSelecting: false, isSelected: false, hasSelection: false, isBusy: false)
+            cell.layoutIfNeeded()
+            XCTAssertEqual(title.frame.minY, titleTop, accuracy: 0.1, "单行和两行标题必须从同一顶边开始")
+            XCTAssertLessThan(title.frame.height, twoLineHeight)
+            XCTAssertEqual(progress.frame.minY - title.frame.maxY, 6, accuracy: 0.1)
+            XCTAssertTrue(ring.isHidden, "复用到非多选态不能残留白底环")
+            XCTAssertTrue(child.children.isEmpty, "原生 cell 不能嵌套 UIHostingController")
+            XCTAssertTrue(cell.gestureRecognizers?.isEmpty ?? true)
+        }
+    }
+
+    @MainActor
+    func testGridLargeBacklogCatchesUpThenKeepsLatestNineSingleBookAnimations() {
+        let books = (0..<205).map { index in
+            Book(id: UUID(), title: "积压 \(index)", author: nil, intro: nil, fileName: "\(index).txt",
+                fileSize: 10, encoding: "utf-8", wordCount: 10, importedAt: Date(), lastReadAt: nil,
+                groupID: nil, progressPercentage: 0, contentHash: nil, sourcePath: "\(index).txt")
+        }
+        var displayed = Array(books[200...])
+        displayed = BookShelfGridController.nextDisplayedBooks(current: displayed, latest: books, stepsInsertions: true)
+        XCTAssertEqual(displayed.map(\.id), Array(books[9...]).map(\.id))
+        for next in stride(from: 8, through: 0, by: -1) {
+            let previous = displayed
+            displayed = BookShelfGridController.nextDisplayedBooks(current: displayed, latest: books, stepsInsertions: true)
+            XCTAssertEqual(displayed.count, previous.count + 1)
+            XCTAssertEqual(displayed.map(\.id), Array(books[next...]).map(\.id))
+        }
+        XCTAssertEqual(displayed, books)
+        let atThreshold = BookShelfGridController.nextDisplayedBooks(current: Array(books[25...]), latest: books, stepsInsertions: true)
+        XCTAssertEqual(atThreshold.count, books.count - 24, "积压恰好25本仍逐本播放")
+        let aboveThreshold = BookShelfGridController.nextDisplayedBooks(current: Array(books[26...]), latest: books, stepsInsertions: true)
+        XCTAssertEqual(aboveThreshold.count, books.count - 9)
+        let reordered = Array(books.reversed())
+        XCTAssertEqual(BookShelfGridController.nextDisplayedBooks(current: displayed, latest: reordered, stepsInsertions: true), reordered)
     }
 
     @MainActor

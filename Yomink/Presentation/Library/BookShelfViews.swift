@@ -331,6 +331,27 @@ enum BookGridStyle {
     fileprivate static let coverInitialFontSize: CGFloat = 40
 }
 
+/// 容器和单元格共用测量结果，中文回落字体的高度不能仅按西文字体 lineHeight 估算。
+struct BookShelfGridTextMetrics {
+    let titleFont: UIFont
+    let progressFont: UIFont
+    let maximumTitleHeight: CGFloat
+    let progressHeight: CGFloat
+
+    init(width: CGFloat, traits: UITraitCollection) {
+        titleFont = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 14), compatibleWith: traits)
+        let caption = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
+        progressFont = .monospacedDigitSystemFont(ofSize: caption.pointSize, weight: .regular)
+        maximumTitleHeight = max(2 * ceil(titleFont.lineHeight), Self.height(of: "中\n中", font: titleFont, width: width))
+        progressHeight = max(ceil(progressFont.lineHeight), Self.height(of: "中", font: progressFont, width: .greatestFiniteMagnitude))
+    }
+
+    private static func height(of text: String, font: UIFont, width: CGFloat) -> CGFloat {
+        ceil((text as NSString).boundingRect(with: CGSize(width: max(1, width), height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font], context: nil).height)
+    }
+}
+
 enum BookCoverStyle {
     static let aspectRatio: CGFloat = 3.0 / 4.0
     static let cornerRadius: CGFloat = 5
@@ -725,11 +746,11 @@ final class BookShelfGridController: UICollectionViewController {
         let scale = view.window?.screen.scale ?? UIScreen.main.scale
         let width = floor((collectionView.bounds.width - 40 - 2 * BookGridStyle.columnSpacing) / 3 * scale) / scale
         guard width > 0 else { return }
-        let title = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 14), compatibleWith: traitCollection)
-        let caption = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection)
-        // 使用原生字体真实行高，中文两行向上取整，避免裁切末行。
-        let height = ceil((width - 2 * BookGridStyle.coverHorizontalInset) / BookCoverStyle.aspectRatio)
-            + 12 + 2 * ceil(title.lineHeight) + ceil(caption.lineHeight)
+        let textWidth = width - 2 * BookGridStyle.coverHorizontalInset
+        let metrics = BookShelfGridTextMetrics(width: textWidth, traits: traitCollection)
+        // 所有格子预留中文两行书名的高度，单行标题在单元格内贴顶排列。
+        let height = ceil(textWidth / BookCoverStyle.aspectRatio)
+            + 12 + metrics.maximumTitleHeight + metrics.progressHeight
         let size = CGSize(width: width, height: height)
         guard gridLayout.itemSize != size else { return }
         gridLayout.itemSize = size
@@ -749,14 +770,17 @@ final class BookShelfGridController: UICollectionViewController {
         applyBooksIfPossible()
     }
 
-    /// 纯新增时每步只取排序中最靠后的一本新书，后续新书插入后自然把已有书向后推一格。
+    /// 普通新增按排序逐本推进；大批积压先合并较早部分，再播放最新几本。
     static func nextDisplayedBooks(current: [Book], latest: [Book], stepsInsertions: Bool) -> [Book] {
         let ids = current.map(\.id)
         let retained = Set(ids)
         guard stepsInsertions, !current.isEmpty, latest.count > current.count,
-              latest.filter({ retained.contains($0.id) }).map(\.id) == ids,
-              let inserted = latest.last(where: { !retained.contains($0.id) }) else { return latest }
-        return latest.filter { retained.contains($0.id) || $0.id == inserted.id }
+              latest.filter({ retained.contains($0.id) }).map(\.id) == ids else { return latest }
+        let pending = latest.filter { !retained.contains($0.id) }
+        // 大目录先合并较早的积压，保留最新九本逐本播放；当前动画仍由 completion 完整收尾。
+        let insertedCount = pending.count > 25 ? pending.count - 9 : 1
+        let insertedIDs = Set(pending.suffix(insertedCount).map(\.id))
+        return latest.filter { retained.contains($0.id) || insertedIDs.contains($0.id) }
     }
 
     private func applyBooksIfPossible() {
@@ -820,7 +844,7 @@ final class BookShelfGridController: UICollectionViewController {
               let id = source.itemIdentifier(for: indexPath) else { return nil }
         let context = model.positionContext
         return UIContextMenuConfiguration(identifier: id as NSUUID, previewProvider: nil) { [weak self] _ in
-            func currentBook() -> (BookShelfGrid, Book)? {
+            @MainActor func currentBook() -> (BookShelfGrid, Book)? {
                 guard let model = self?.model, model.positionContext == context, model.isFavorites,
                       !model.isBusy, !model.isSelecting, let book = model.books.first(where: { $0.id == id }) else { return nil }
                 return (model, book)
@@ -868,6 +892,7 @@ final class BookShelfGridCell: UICollectionViewCell {
     private let progressLabel = UILabel()
     private let pinBackground = UIView()
     private let pinImage = UIImageView(image: UIImage(systemName: "pin.fill"))
+    private let selectionBackground = UIView()
     private let selectionImage = UIImageView()
 
     override init(frame: CGRect) {
@@ -890,8 +915,10 @@ final class BookShelfGridCell: UICollectionViewCell {
         pinBackground.layer.cornerRadius = 12
         pinImage.tintColor = .secondaryLabel
         pinImage.contentMode = .scaleAspectFit
+        selectionBackground.backgroundColor = .white
+        selectionBackground.layer.borderWidth = 1.5
         selectionImage.contentMode = .scaleAspectFit
-        [cover, initialLabel, titleLabel, progressLabel, pinBackground, pinImage, selectionImage].forEach(contentView.addSubview)
+        [cover, initialLabel, titleLabel, progressLabel, pinBackground, pinImage, selectionBackground, selectionImage].forEach(contentView.addSubview)
         isAccessibilityElement = true
     }
 
@@ -902,16 +929,22 @@ final class BookShelfGridCell: UICollectionViewCell {
         let title = book.title.trimmingCharacters(in: .whitespacesAndNewlines)
         titleLabel.text = title.isEmpty ? NSLocalizedString("library.untitledBook", comment: "") : title
         initialLabel.text = title.firstBookCoverCharacter.map(String.init) ?? NSLocalizedString("library.cover.fallbackInitial", comment: "")
-        titleLabel.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 14), compatibleWith: traitCollection)
-        let caption = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection)
-        progressLabel.font = .monospacedDigitSystemFont(ofSize: caption.pointSize, weight: .regular)
+        let metrics = BookShelfGridTextMetrics(width: max(1, bounds.width - 2 * BookGridStyle.coverHorizontalInset), traits: traitCollection)
+        titleLabel.font = metrics.titleFont
+        progressLabel.font = metrics.progressFont
         let progress = ReadingProgressFormatter.percentString(from: min(max(book.progressPercentage, 0), 1))
         progressLabel.text = String(format: NSLocalizedString("library.grid.progress", comment: ""), progress)
         pinBackground.isHidden = book.pinnedAt == nil
         pinImage.isHidden = pinBackground.isHidden
         selectionImage.isHidden = !isSelecting
-        selectionImage.image = UIImage(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-        selectionImage.tintColor = isSelected ? (UIColor(named: "AccentColor") ?? .systemBlue) : .secondaryLabel
+        selectionBackground.isHidden = !isSelecting || !isSelected
+        let accent = UIColor(named: "AccentColor") ?? .systemBlue
+        if isSelected {
+            let palette = UIImage.SymbolConfiguration(paletteColors: [.white, accent])
+            selectionImage.image = UIImage(systemName: "checkmark.circle.fill", withConfiguration: palette)
+        } else { selectionImage.image = UIImage(systemName: "circle") }
+        selectionImage.tintColor = isSelected ? accent : .secondaryLabel
+        selectionBackground.layer.borderColor = UIColor.systemBackground.resolvedColor(with: traitCollection).cgColor
         contentView.alpha = isSelecting && !isSelected && hasSelection ? 0.82 : 1
         accessibilityLabel = titleLabel.text
         accessibilityValue = progress
@@ -921,6 +954,11 @@ final class BookShelfGridCell: UICollectionViewCell {
         setNeedsLayout()
     }
 
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        selectionBackground.layer.borderColor = UIColor.systemBackground.resolvedColor(with: traitCollection).cgColor
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         let inset = BookGridStyle.coverHorizontalInset
@@ -928,11 +966,15 @@ final class BookShelfGridCell: UICollectionViewCell {
         let coverHeight = ceil(width / BookCoverStyle.aspectRatio)
         cover.frame = CGRect(x: inset, y: 0, width: width, height: coverHeight)
         initialLabel.frame = cover.frame.insetBy(dx: 8, dy: 8)
-        let titleHeight = 2 * ceil(titleLabel.font.lineHeight)
-        titleLabel.frame = CGRect(x: inset, y: coverHeight + 6, width: width, height: titleHeight)
-        progressLabel.frame = CGRect(x: inset, y: titleLabel.frame.maxY + 6, width: width, height: ceil(progressLabel.font.lineHeight))
+        let metrics = BookShelfGridTextMetrics(width: width, traits: traitCollection)
+        let fittedTitleHeight = min(metrics.maximumTitleHeight,
+            ceil(titleLabel.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height))
+        titleLabel.frame = CGRect(x: inset, y: coverHeight + 6, width: width, height: fittedTitleHeight)
+        progressLabel.frame = CGRect(x: inset, y: titleLabel.frame.maxY + 6, width: width, height: metrics.progressHeight)
         pinBackground.frame = CGRect(x: inset + 5, y: 5, width: 24, height: 24)
         pinImage.frame = pinBackground.frame.insetBy(dx: 5, dy: 5)
         selectionImage.frame = CGRect(x: cover.frame.maxX - 29, y: cover.frame.maxY - 29, width: 24, height: 24)
+        selectionBackground.frame = selectionImage.frame.insetBy(dx: 0.75, dy: 0.75)
+        selectionBackground.layer.cornerRadius = selectionBackground.bounds.width / 2
     }
 }
