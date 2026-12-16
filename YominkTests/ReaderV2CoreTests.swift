@@ -289,6 +289,8 @@ final class ReaderV2CoreTests: XCTestCase {
             fileSize: 10, encoding: "utf-8", wordCount: 10, importedAt: Date(), lastReadAt: nil,
             groupID: nil, progressPercentage: 0, contentHash: nil, sourcePath: "third.txt")
         let controller = BookShelfListController()
+        let interactionTable = ShelfInteractionTestTable(frame: .zero, style: .plain)
+        controller.tableView = interactionTable
         var opened: [UUID] = []
         func render(_ books: [Book], busy: Bool = false, context: String = "all") {
             controller.render(BookShelfList(books: books, isSelecting: false, selectedIDs: [], isBusy: busy,
@@ -300,30 +302,50 @@ final class ReaderV2CoreTests: XCTestCase {
         let table = try XCTUnwrap(controller.tableView)
         let path = IndexPath(row: 0, section: 0)
         try await waitForImportUI { table.numberOfRows(inSection: 0) == 1 }
-        controller.scrollViewWillBeginDragging(table)
+        interactionTable.simulatesDragging = true
         render([second, first], busy: true)
         XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
         XCTAssertNil(controller.tableView(table, willSelectRowAt: path), "快照延迟不能冻结忙碌保护")
+        interactionTable.simulatesDragging = false
+        interactionTable.simulatesDecelerating = true
         controller.scrollViewDidEndDragging(table, willDecelerate: true)
         render([third, second, first])
         XCTAssertEqual(table.numberOfRows(inSection: 0), 1, "惯性期间也不能提交插入")
+        interactionTable.simulatesDecelerating = false
         controller.scrollViewDidEndDecelerating(table)
         try await waitForImportUI { table.numberOfRows(inSection: 0) == 3 }
         let source = try XCTUnwrap(table.dataSource as? UITableViewDiffableDataSource<Int, UUID>)
         XCTAssertEqual(source.snapshot().itemIdentifiers, [third.id, second.id, first.id])
         controller.tableView(table, willBeginEditingRowAt: path)
         render([first, second])
+        let retainedCell = try XCTUnwrap(table.dataSource?.tableView(table, cellForRowAt: path))
+        XCTAssertFalse(retainedCell.contentView.subviews.isEmpty, "延迟删除期间旧快照仍须有对应的渲染数据")
+        controller.tableView(table, didSelectRowAt: path)
+        XCTAssertTrue(opened.isEmpty, "旧快照中已删除的书不能被打开")
         render([second, first])
         XCTAssertEqual(source.snapshot().itemIdentifiers, [third.id, second.id, first.id], "左滑菜单展开期间不更新快照")
         controller.tableView(table, didEndEditingRowAt: path)
         try await waitForImportUI { source.snapshot().itemIdentifiers == [second.id, first.id] }
-        controller.scrollViewWillBeginDragging(table)
+        interactionTable.simulatesDragging = true
         render([third, second, first])
         render([third], context: "other-group")
+        interactionTable.simulatesDragging = false
         controller.scrollViewDidEndDragging(table, willDecelerate: false)
         try await waitForImportUI { source.snapshot().itemIdentifiers == [third.id] }
         controller.tableView(table, didSelectRowAt: path)
         XCTAssertEqual(opened, [third.id], "换分组后不能重新应用旧分组的排队快照")
+        interactionTable.simulatesDecelerating = true
+        render([first, third], context: "other-group")
+        XCTAssertEqual(source.snapshot().itemIdentifiers, [third.id])
+        // 进入阅读页中断惯性时没有结束回调，返回书架仍须依据 UIKit 当前状态恢复刷新。
+        interactionTable.simulatesDecelerating = false
+        controller.viewDidAppear(false)
+        try await waitForImportUI { source.snapshot().itemIdentifiers == [first.id, third.id] }
+        interactionTable.simulatesDecelerating = true
+        render([second, first, third], context: "other-group")
+        interactionTable.simulatesDecelerating = false
+        controller.scrollViewDidScrollToTop(table)
+        try await waitForImportUI { source.snapshot().itemIdentifiers == [second.id, first.id, third.id] }
     }
 
     @MainActor
@@ -2420,7 +2442,23 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertThrowsError(try decoder.decode(Data([0xEF, 0xBB, 0xBF, 0xFF, 0xFF])))
         XCTAssertThrowsError(try decoder.decode(Data([0xFF, 0xFE, 0, 0, 0xE0])))
         XCTAssertThrowsError(try decoder.decode(Data(repeating: 1, count: 500)))
-        XCTAssertThrowsError(try decoder.decode(Data("正文\0正文".utf8)))
+        XCTAssertEqual(try decoder.decode(Data("正文\0正文".utf8)).text, "正文正文")
+    }
+
+    func testTextDecoderCleansSparseLegacyControlsWithoutAcceptingBinaryFiles() throws {
+        let decoder = TXTTextDecoder()
+        let line = String(repeating: "正常正文。", count: 20) + "\n"
+        let dirty = String(repeating: line + "\0\u{001A}", count: 20)
+        let clean = String(repeating: line, count: 20)
+        XCTAssertEqual(try decoder.decode(Data(dirty.utf8)).text, clean)
+        let utf16 = Data([0xFF, 0xFE]) + (try XCTUnwrap(dirty.data(using: .utf16LittleEndian)))
+        XCTAssertEqual(try decoder.decode(utf16).text, clean)
+        let binaryHeaders: [[UInt8]] = [[0, 5, 0x16, 7], [0x50, 0x4B, 3, 4], [0x25, 0x50, 0x44, 0x46, 0x2D]]
+        for header in binaryHeaders {
+            XCTAssertThrowsError(try decoder.decode(Data(header) + Data(String(repeating: line, count: 200).utf8)))
+        }
+        XCTAssertThrowsError(try decoder.decode(Data(repeating: 0, count: 200)))
+        XCTAssertEqual(TXTTextDecoder.DecodeError.unsupportedEncoding.localizedDescription, "暂不支持该文件的编码")
     }
 
     func testTextDecoderRescuesSparseDamageInGB18030() throws {
@@ -3545,6 +3583,8 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(lines.last, "12/80")
         XCTAssertEqual(alert.title, NSLocalizedString("import.batch.alert.title", comment: ""))
         XCTAssertEqual(alert.actions.first?.title, NSLocalizedString("common.cancel", comment: ""))
+        XCTAssertTrue(alert.actions.first?.isEnabled == true)
+        XCTAssertEqual(alert.view.tintAdjustmentMode, .normal)
         let downloading = LibraryImportAlertPresenter(isPresented: true,
             progress: ImportBatchProgress(phase: .downloading, processedCount: 11, totalCount: 80, currentFileName: name),
             countText: "12/80", statusText: "正在从 iCloud 下载", isCancelling: false, outcome: nil,
@@ -3555,6 +3595,33 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testImportAlertClearsPreviousBatchNameWhenNextBatchSkipsScanningPresentation() async throws {
+        let host = UIViewController()
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        func presenter(_ visible: Bool, progress: ImportBatchProgress?, count: String?) -> LibraryImportAlertPresenter {
+            LibraryImportAlertPresenter(isPresented: visible, progress: progress,
+                countText: count, statusText: "正在导入", isCancelling: false, outcome: nil,
+                onCancel: {}, onMinimize: {}, onDone: {})
+        }
+        let coordinator = LibraryImportAlertPresenter.Coordinator(parent: presenter(true,
+            progress: ImportBatchProgress(phase: .importing, processedCount: 0, totalCount: 2, currentFileName: "上一批.txt"), count: "1/2"))
+        defer { coordinator.tearDown(); window.isHidden = true; window.rootViewController = nil }
+        coordinator.synchronize(from: host)
+        try await waitForImportUI { host.presentedViewController is UIAlertController && host.presentedViewController?.isBeingPresented == false }
+        coordinator.parent = presenter(false, progress: nil, count: nil)
+        coordinator.synchronize(from: host)
+        try await waitForImportUI { host.presentedViewController == nil }
+        coordinator.parent = presenter(true,
+            progress: ImportBatchProgress(phase: .importing, processedCount: 0, totalCount: 3, currentFileName: nil), count: "0/3")
+        coordinator.synchronize(from: host)
+        try await waitForImportUI { host.presentedViewController is UIAlertController && host.presentedViewController?.isBeingPresented == false }
+        let alert = try XCTUnwrap(host.presentedViewController as? UIAlertController)
+        XCTAssertEqual(alert.message, "0/3")
+    }
+
+    @MainActor
     func testZeroFailureSummariesOnlyOfferDoneForSuccessDuplicatesAndMixedResults() async throws {
         let book = makeBookFixture().book
         let cases = [
@@ -3562,13 +3629,12 @@ final class ReaderV2CoreTests: XCTestCase {
             ImportBatchSummary(totalCount: 1, importedBooks: [], duplicateBooks: [book], failures: []),
             ImportBatchSummary(totalCount: 2, importedBooks: [book], duplicateBooks: [book], failures: [])
         ]
-        for summary in cases {
+        for outcome in cases.flatMap({ [LibraryBatchImportOutcome(summary: $0), LibraryBatchImportOutcome(summary: $0, wasCancelled: true)] }) {
             let host = UIViewController()
             let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
             window.rootViewController = host
             window.makeKeyAndVisible()
-            let outcome = LibraryBatchImportOutcome(summary: summary)
-            XCTAssertTrue(outcome.isCompletedWithoutFailures)
+            XCTAssertFalse(outcome.hasDetails)
             let presenter = LibraryImportAlertPresenter(isPresented: true, progress: nil, countText: nil,
                 statusText: "", isCancelling: false, outcome: outcome, onCancel: {}, onMinimize: {}, onDone: {})
             let coordinator = LibraryImportAlertPresenter.Coordinator(parent: presenter)
@@ -3579,7 +3645,7 @@ final class ReaderV2CoreTests: XCTestCase {
             XCTAssertEqual(alert.actions.map(\.title), [NSLocalizedString("common.done", comment: "")])
         }
         let cancelled = LibraryBatchImportOutcome(summary: cases[0], wasCancelled: true)
-        XCTAssertFalse(cancelled.isCompletedWithoutFailures)
+        XCTAssertFalse(cancelled.hasDetails)
         XCTAssertEqual(cancelled.summaryMessage, String(format: NSLocalizedString("import.batch.result.summary", comment: ""), 1, 1, 0, 0))
         XCTAssertFalse(cancelled.summaryMessage.contains("已保留"))
         XCTAssertFalse(cancelled.summaryMessage.hasPrefix("\n"))
@@ -3849,6 +3915,32 @@ final class ReaderV2CoreTests: XCTestCase {
         // 前一个失败不影响下一个文件的就绪判断。
         try await ImportService.waitForDownloadProgress(timeout: 0) {
             ImportService.UbiquitousDownloadState(isAvailable: true)
+        }
+    }
+
+    @MainActor
+    func testCloudRetryIgnoresCachedFailureButReportsNewAndRecurringErrors() async throws {
+        let old = NSError(domain: "云端下载测试", code: 7)
+        var reads = 0
+        try await ImportService.waitForDownloadProgress(timeout: 1, pollInterval: 0.001, previousDownloadError: old) {
+            reads += 1
+            return ImportService.UbiquitousDownloadState(isAvailable: reads == 2, downloadingError: old)
+        }
+        XCTAssertEqual(reads, 2, "历史错误不能让新下载请求立即失败")
+        for clearsError in [false, true] {
+            reads = 0
+            do {
+                try await ImportService.waitForDownloadProgress(timeout: 1, pollInterval: 0.001, previousDownloadError: old) {
+                    reads += 1
+                    let error: NSError? = reads == 1 ? old : (clearsError && reads == 2 ? nil :
+                        NSError(domain: old.domain, code: clearsError ? old.code : 8))
+                    return ImportService.UbiquitousDownloadState(isAvailable: false, downloadingError: error)
+                }
+                XCTFail("本次下载错误必须上报")
+            } catch {
+                XCTAssertEqual((error as NSError).code, clearsError ? 7 : 8)
+                XCTAssertEqual(reads, clearsError ? 3 : 2)
+            }
         }
     }
 
@@ -11108,4 +11200,12 @@ private final class SeparateSystemGesturePolicyTestController: UIViewController 
     override var childForHomeIndicatorAutoHidden: UIViewController? { homeChild }
     override var childForScreenEdgesDeferringSystemGestures: UIViewController? { nil }
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .bottom }
+}
+
+@MainActor
+private final class ShelfInteractionTestTable: UITableView {
+    var simulatesDragging = false
+    var simulatesDecelerating = false
+    override var isDragging: Bool { simulatesDragging || super.isDragging }
+    override var isDecelerating: Bool { simulatesDecelerating || super.isDecelerating }
 }

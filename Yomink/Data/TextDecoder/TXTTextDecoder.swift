@@ -14,6 +14,8 @@ struct TXTTextDecoder: Sendable {
 
     func decode(_ data: Data) throws -> DecodedText {
         try Task.checkCancellation()
+        // 常见容器和辅助文件即使扩展名为 TXT，也不能按文本容错导入。
+        guard !Self.binarySignatures.contains(where: { data.starts(with: $0) }) else { throw DecodeError.unsupportedEncoding }
         // 先识别四字节声明，避免 UTF-32LE 被 UTF-16LE 的公共前缀截获。
         for candidate in Self.bomEncodings where data.starts(with: candidate.bom) {
             let content = data.dropFirst(candidate.bom.count)
@@ -151,22 +153,39 @@ struct TXTTextDecoder: Sendable {
     private static func checked(_ text: String, encoding: String) throws -> DecodedText {
         var count = 0
         var controls = 0
+        func isDiscardedControl(_ scalar: Unicode.Scalar) -> Bool {
+            switch scalar.value {
+            case 0x09, 0x0A, 0x0C, 0x0D: return false
+            default: return scalar.value < 0x20
+            }
+        }
         for scalar in text.unicodeScalars {
             count += 1
             if count & 65_535 == 0 { try Task.checkCancellation() }
-            if scalar.value == 0 { throw DecodeError.unsupportedEncoding }
-            if scalar.value < 0x20 {
-                switch scalar.value {
-                case 0x09, 0x0A, 0x0C, 0x0D: break
-                default: controls += 1
-                }
-            }
+            if isDiscardedControl(scalar) { controls += 1 }
         }
-        guard controls == 0 || Double(controls) / Double(max(count, 1)) < 0.005 else {
+        // 旧 TXT 常夹带空字符等排版残留，少量杂字符清理后仍可阅读；高密度控制数据仍拒绝。
+        guard controls <= 2 || Double(controls) / Double(max(count, 1)) <= 0.05 else {
             throw DecodeError.unsupportedEncoding
         }
-        return DecodedText(text: text, encodingName: encoding)
+        guard controls > 0 else { return DecodedText(text: text, encodingName: encoding) }
+        var cleaned = String.UnicodeScalarView()
+        cleaned.reserveCapacity(count - controls)
+        for (index, scalar) in text.unicodeScalars.enumerated() {
+            if index & 65_535 == 0 { try Task.checkCancellation() }
+            if !isDiscardedControl(scalar) { cleaned.append(scalar) }
+        }
+        try Task.checkCancellation()
+        return DecodedText(text: String(cleaned), encodingName: encoding)
     }
+
+    private static let binarySignatures: [Data] = [
+        Data([0x00, 0x05, 0x16, 0x07]), // AppleDouble 辅助数据
+        Data([0x50, 0x4B, 0x03, 0x04]), // ZIP 压缩包
+        Data([0x25, 0x50, 0x44, 0x46, 0x2D]), // PDF 文档
+        Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]), // PNG 图片
+        Data([0xFF, 0xD8, 0xFF]) // JPEG 图片
+    ]
 
     private static let bomEncodings: [(bom: Data, name: String, encoding: String.Encoding)] = [
         (Data([0xFF, 0xFE, 0x00, 0x00]), "utf-32le", .utf32LittleEndian),

@@ -1102,7 +1102,7 @@ struct LibraryView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
-                if !outcome.isCompletedWithoutFailures {
+                if outcome.hasDetails {
                     Button(action: expandBatchImportCard) {
                         Text("import.batch.details").fixedSize(horizontal: true, vertical: false).padding(.horizontal, 4)
                             .frame(maxHeight: .infinity).contentShape(Rectangle())
@@ -1166,19 +1166,23 @@ struct LibraryView: View {
     private func reloadBooksIfReady(preservingPosition: Bool = false) {
         guard case let .ready(services) = environment.bootstrapState else { return }
         if preservingPosition {
-            batchShelfReloadTask?.cancel()
+            guard batchShelfReloadTask == nil else { return }
             batchShelfReloadTask = Task {
-                // 网格正在拖动或惯性滚动时先合并刷新，不能用 scrollTo 打断手势。
-                while gridPosition.isUserScrolling {
-                    do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
-                }
-                guard !Task.isCancelled else { return }
-                gridPosition.cancelPendingRestore()
-                gridPosition.captureBeforeUpdate()
-                let previousBooks = viewModel.books
-                await viewModel.loadBooks(repository: services.libraryRepository, scope: selectedScope)
-                guard !Task.isCancelled else { return }
-                if viewModel.books == previousBooks { gridPosition.cancelPendingRestore() }
+                var observedRevision: Int
+                repeat {
+                    observedRevision = viewModel.batchRefreshRevision
+                    // 网格正在拖动或惯性滚动时先合并刷新，不能用 scrollTo 打断手势。
+                    while gridPosition.isUserScrolling {
+                        do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
+                    }
+                    guard !Task.isCancelled else { return }
+                    gridPosition.cancelPendingRestore()
+                    gridPosition.captureBeforeUpdate()
+                    let previousBooks = viewModel.books
+                    await viewModel.loadBooks(repository: services.libraryRepository, scope: selectedScope)
+                    guard !Task.isCancelled else { return }
+                    if viewModel.books == previousBooks { gridPosition.cancelPendingRestore() }
+                } while !Task.isCancelled && observedRevision != viewModel.batchRefreshRevision
                 batchShelfReloadTask = nil
             }
         } else {

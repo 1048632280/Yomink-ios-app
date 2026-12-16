@@ -382,8 +382,7 @@ final class BookShelfListController: UITableViewController {
     private var renderedBooks: [Book] = []
     private var renderedContext: String?
     private var isApplyingBooks = false
-    private var isScrolling = false
-    private var isInteracting: Bool { isScrolling || tableView.isTracking || tableView.isDecelerating || isSwiping }
+    private var isInteracting: Bool { tableView.isDragging || tableView.isTracking || tableView.isDecelerating || isSwiping }
 
     init() { super.init(style: .plain) }
     @available(*, unavailable)
@@ -419,7 +418,6 @@ final class BookShelfListController: UITableViewController {
         let previous = model
         model = next
         selectionPress?.isEnabled = next.allowsSelection && !next.isSelecting && !next.isBusy
-        booksByID = Dictionary(uniqueKeysWithValues: next.books.map { ($0.id, $0) })
         // 忙碌、多选和回调立即更新；交互中只合并延迟书籍快照，始终读取最新 model。
         applyBooksIfPossible()
         if previous?.isSelecting != next.isSelecting, tableView.isEditing != next.isSelecting {
@@ -452,6 +450,7 @@ final class BookShelfListController: UITableViewController {
         snapshot.reconfigureItems(next.books.filter { retained.contains($0.id) && previousBooks[$0.id] != $0 }.map(\.id))
         let context = next.positionContext
         let animates = renderedContext != nil && !isInsertion && !UIAccessibility.isReduceMotionEnabled
+        booksByID = Dictionary(uniqueKeysWithValues: next.books.map { ($0.id, $0) })
         renderedBooks = next.books
         renderedContext = context
         isApplyingBooks = true
@@ -477,17 +476,20 @@ final class BookShelfListController: UITableViewController {
         DispatchQueue.main.async { [weak self] in self?.applyBooksIfPossible() }
     }
 
-    override func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
-        isScrolling = true
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        scheduleBookUpdate()
+    }
+
+    override func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
+        scheduleBookUpdate()
     }
 
     override func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        isScrolling = decelerate
         if !decelerate { scheduleBookUpdate() }
     }
 
     override func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-        isScrolling = false
         scheduleBookUpdate()
     }
 
@@ -533,7 +535,7 @@ final class BookShelfListController: UITableViewController {
         model?.isBusy == true ? nil : indexPath
     }
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        guard let model, let id = source.itemIdentifier(for: indexPath), let book = booksByID[id] else { return }
+        guard let model, let id = source.itemIdentifier(for: indexPath), let book = model.books.first(where: { $0.id == id }) else { return }
         if model.isSelecting { model.onToggleSelection(id) }
         else { tableView.deselectRow(at: indexPath, animated: true); model.onOpen(book) }
     }
@@ -544,13 +546,13 @@ final class BookShelfListController: UITableViewController {
     override func tableView(_ tableView: UITableView, shouldIndentWhileEditingRowAt indexPath: IndexPath) -> Bool { true }
     override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
         guard let model, !model.isBusy, !model.isSelecting,
-              let id = source.itemIdentifier(for: indexPath), let book = booksByID[id] else { return nil }
+              let id = source.itemIdentifier(for: indexPath), let book = model.books.first(where: { $0.id == id }) else { return nil }
         let delete = UIContextualAction(style: .normal, title: NSLocalizedString(model.isFavorites ? "library.favorite.cancel" : "library.delete", comment: "")) { [weak self] _, _, completion in
             guard let self else { completion(false); return }
             self.completeSwipe(completion) { [weak self] in
                 guard let self, let current = self.model, current.isFavorites == model.isFavorites,
                       current.positionContext == model.positionContext,
-                      !current.isBusy, !current.isSelecting, self.booksByID[id] != nil else { return }
+                      !current.isBusy, !current.isSelecting, current.books.contains(where: { $0.id == id }) else { return }
                 current.onDelete(id)
             }
         }
@@ -563,7 +565,7 @@ final class BookShelfListController: UITableViewController {
                       currentModel.isFavorites == model.isFavorites,
                       currentModel.positionContext == model.positionContext,
                       !currentModel.isBusy, !currentModel.isSelecting,
-                      let current = self.booksByID[id] else { return }
+                      let current = currentModel.books.first(where: { $0.id == id }) else { return }
                 currentModel.onPin(current)
             }
         }

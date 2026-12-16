@@ -577,6 +577,7 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
                 kind = nil
                 awaitsActionDismissal = false
             }
+            if parent.outcome != nil || (!parent.isPresented && parent.progress == nil) { lastFileName = nil }
             if !parent.isPresented { showsDetails = false }
             let desired: Kind = parent.outcome == nil ? .progress : (showsDetails ? .details : .summary)
             if let presented {
@@ -628,6 +629,8 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
                 target = navigation
             } else {
                 let alert = UIAlertController(title: nil, message: nil, preferredStyle: .alert)
+                // 避免文件选择器收起时继承底层视图的临时变暗状态。
+                alert.view.tintAdjustmentMode = .normal
                 if desired == .progress {
                     let cancel = UIAlertAction(title: NSLocalizedString("common.cancel", comment: ""), style: .cancel) { [weak self, weak controller] _ in
                         if let self, let controller { self.waitForActionDismissal(from: controller) }
@@ -640,13 +643,12 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
                     }
                     alert.addAction(cancel)
                     alert.addAction(minimize)
-                    alert.preferredAction = minimize
                 } else if desired == .summary {
                     alert.addAction(UIAlertAction(title: NSLocalizedString("common.done", comment: ""), style: .cancel) { [weak self, weak controller] _ in
                         if let self, let controller { self.waitForActionDismissal(from: controller) }
                         self?.parent.onDone()
                     })
-                    if parent.outcome?.isCompletedWithoutFailures != true {
+                    if parent.outcome?.hasDetails == true {
                         let details = UIAlertAction(title: NSLocalizedString("import.batch.viewDetails", comment: ""), style: .default) { [weak self, weak controller] _ in
                             guard let self, let controller else { return }
                             self.waitForActionDismissal(from: controller)

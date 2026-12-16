@@ -1571,6 +1571,40 @@ final class ImportServiceDuplicateTests: XCTestCase {
         XCTAssertEqual(saved?.id, book.id)
     }
 
+    func testPipelineImportsFirstReadyBookBeforeInspectingRemainingMetadata() async throws {
+        let probe = ImportPipelineProbe()
+        try await ImportBatchPipeline.run(pendingIndexes: [0, 1], isAvailable: { index in
+            if index == 1 {
+                let state = await probe.snapshot()
+                XCTAssertEqual(state.imported, [0], "不能先预检完整个文件夹才导入已就绪文件")
+            }
+            return true
+        }, download: { _ in XCTFail("本地文件不应下载") }, importFile: { index, failure in
+            await probe.recordImport(index, failure: failure)
+        }, waitingForDownload: { _ in })
+    }
+
+    func testBatchSkipsAppleDoubleFilesAndImportsLegacyTextWithControls() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try AppFileStore.preview(rootURL: root)
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: store, libraryRepository: repository)
+        let folder = root.appendingPathComponent("Input", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let text = String(repeating: "第一章 正常可读的正文内容。\n", count: 20)
+        try Data((text + "\0\u{001A}").utf8).write(to: folder.appendingPathComponent("Book.txt"))
+        try Data([0, 5, 0x16, 7]).write(to: folder.appendingPathComponent("._Book.txt"))
+        try Data([0, 5, 0x16, 7]).write(to: folder.appendingPathComponent(".._Book.txt.icloud"))
+        let summary = try await service.importBooks(in: folder)
+        XCTAssertEqual(summary.totalCount, 1)
+        XCTAssertEqual(summary.importedCount, 1)
+        XCTAssertEqual(summary.failedCount, 0)
+        let book = try XCTUnwrap(summary.importedBooks.first)
+        let saved = try String(contentsOf: store.url(forRelativePath: book.sourcePath), encoding: .utf8)
+        XCTAssertEqual(saved, text)
+    }
+
     func testPipelineImportsLocalBooksWhileCloudIsBlockedAndCapsPrefetch() async throws {
         let probe = ImportPipelineProbe()
         let worker = Task {

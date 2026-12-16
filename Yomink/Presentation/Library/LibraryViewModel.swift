@@ -30,13 +30,12 @@ final class LibraryViewModel: ObservableObject {
     @Published private(set) var batchRefreshRevision = 0
     private var currentImportTask: Task<Void, Never>?
     private var batchImportTask: Task<Void, Never>?
-    private var batchRefreshTask: Task<Void, Never>?
+    private var batchExpirationTask: Task<Void, Never>?
     private var batchJob: LibraryBatchImportJob?
     private var batchPauseRequested = false
     private var batchBackgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var batchBackgroundSessionID: UUID?
     private var batchNeedsShelfRefresh = false
-    private var lastBatchRefreshImportedCount = 0
     private var isShelfVisible = true
     private var isApplicationActive = true
     private var loadGeneration = 0
@@ -484,7 +483,6 @@ final class LibraryViewModel: ObservableObject {
     private func publishBatchShelfChanges() {
         guard isShelfVisible, isApplicationActive, batchNeedsShelfRefresh else { return }
         batchNeedsShelfRefresh = false
-        lastBatchRefreshImportedCount = batchImportProgress?.importedCount ?? 0
         batchRefreshRevision += 1
     }
 
@@ -511,17 +509,10 @@ final class LibraryViewModel: ObservableObject {
         batchPauseRequested = false
         batchImportOutcome = nil
         showsBatchImportCard = true
-        lastBatchRefreshImportedCount = 0
         batchImportProgress = ImportBatchProgress(phase: .scanning, processedCount: 0, totalCount: 0, currentFileName: nil)
         let job = LibraryBatchImportJob(directoryAccess: directoryAccess, service: importService,
             targetGroupID: targetGroupID, onCompleted: onCompleted)
         batchJob = job
-        batchRefreshTask = Task { [weak self] in
-            while !Task.isCancelled {
-                do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
-                self?.publishBatchShelfChanges()
-            }
-        }
         runBatchImport(job)
     }
 
@@ -538,8 +529,8 @@ final class LibraryViewModel: ObservableObject {
                         guard self.batchJob?.id == job.id, !self.isCancellingImport else { return }
                         let previousCount = self.batchImportProgress?.importedCount ?? 0
                         self.batchImportProgress = progress
-                        if progress.importedCount > previousCount { self.batchNeedsShelfRefresh = true }
-                        if progress.importedCount - self.lastBatchRefreshImportedCount >= 5 {
+                        if progress.importedCount > previousCount {
+                            self.batchNeedsShelfRefresh = true
                             self.publishBatchShelfChanges()
                         }
                     }
@@ -568,8 +559,6 @@ final class LibraryViewModel: ObservableObject {
     private func finishBatchImport(job: LibraryBatchImportJob, outcome: LibraryBatchImportOutcome) {
         guard batchJob?.id == job.id else { return }
         endBatchBackgroundTask()
-        batchRefreshTask?.cancel()
-        batchRefreshTask = nil
         batchImportTask = nil
         batchJob = nil
         isBatchImporting = false
@@ -598,6 +587,8 @@ final class LibraryViewModel: ObservableObject {
     }
 
     private func endBatchBackgroundTask() {
+        batchExpirationTask?.cancel()
+        batchExpirationTask = nil
         batchBackgroundSessionID = nil
         guard batchBackgroundTask != .invalid else { return }
         let identifier = batchBackgroundTask
@@ -606,10 +597,10 @@ final class LibraryViewModel: ObservableObject {
     }
 
     func pauseBatchImportForBackgroundExpiration() {
-        guard isBatchImporting, !isCancellingImport else { endBatchBackgroundTask(); return }
-        batchPauseRequested = true
+        guard isBatchImporting else { endBatchBackgroundTask(); return }
+        if !isCancellingImport { batchPauseRequested = true }
+        // 等当前事务和取消清理退出后，由任务结束分支归还后台时间，不能带着文件锁挂起。
         batchImportTask?.cancel()
-        endBatchBackgroundTask()
     }
 
     func batchImportWillResignActive() {
@@ -619,11 +610,25 @@ final class LibraryViewModel: ObservableObject {
 
     func batchImportDidEnterBackground() {
         batchImportWillResignActive()
-        if isBatchImporting, batchBackgroundTask == .invalid { pauseBatchImportForBackgroundExpiration() }
+        guard isBatchImporting else { return }
+        if batchBackgroundTask == .invalid { pauseBatchImportForBackgroundExpiration(); return }
+        let remaining = UIApplication.shared.backgroundTimeRemaining
+        guard remaining.isFinite, remaining < 86_400 else { return }
+        batchExpirationTask?.cancel()
+        let sessionID = batchBackgroundSessionID
+        // 提前停止接单，为在途事务退出保留时间；系统到期回调仍负责最后的取消通知。
+        batchExpirationTask = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: UInt64(max(0, remaining - 5) * 1_000_000_000)) }
+            catch { return }
+            guard let self, self.batchBackgroundSessionID == sessionID else { return }
+            self.pauseBatchImportForBackgroundExpiration()
+        }
     }
 
     func resumeBatchImportIfNeeded() {
         isApplicationActive = true
+        batchExpirationTask?.cancel()
+        batchExpirationTask = nil
         publishBatchShelfChanges()
         guard isBatchImporting, isBatchImportPaused, !isCancellingImport,
               batchImportTask == nil, let job = batchJob else { return }
@@ -681,9 +686,7 @@ struct LibraryBatchImportOutcome {
     var errorMessage: String? = nil
 
     var hasWarning: Bool { wasCancelled || errorMessage != nil || summary.failedCount > 0 }
-    var isCompletedWithoutFailures: Bool {
-        !hasWarning
-    }
+    var hasDetails: Bool { errorMessage != nil || summary.failedCount > 0 }
 
     var title: String {
         NSLocalizedString(wasCancelled ? "import.batch.result.cancelled" :
