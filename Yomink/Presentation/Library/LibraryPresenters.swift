@@ -629,7 +629,7 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
             } else {
                 let alert = UIAlertController(title: nil, message: nil, preferredStyle: .alert)
                 if desired == .progress {
-                    let cancel = UIAlertAction(title: NSLocalizedString("import.batch.cancelRemaining", comment: ""), style: .cancel) { [weak self, weak controller] _ in
+                    let cancel = UIAlertAction(title: NSLocalizedString("common.cancel", comment: ""), style: .cancel) { [weak self, weak controller] _ in
                         if let self, let controller { self.waitForActionDismissal(from: controller) }
                         self?.parent.onCancel()
                         self?.parent.onMinimize()

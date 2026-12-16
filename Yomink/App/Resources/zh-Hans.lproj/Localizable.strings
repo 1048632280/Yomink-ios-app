@@ -428,4 +428,3 @@
 "import.batch.viewDetails" = "查看详情";
 "import.batch.detailsTitle" = "导入详情";
 "import.batch.noFailures" = "没有导入失败的书籍";
-"import.batch.cancelRemaining" = "取消剩余导入";

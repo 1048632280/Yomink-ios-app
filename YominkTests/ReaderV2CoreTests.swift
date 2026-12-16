@@ -3485,7 +3485,7 @@ final class ReaderV2CoreTests: XCTestCase {
         try await waitForImportUI { alert(in: root) != nil && alert(in: root)?.isBeingPresented == false }
         let progressAlert = try XCTUnwrap(alert(in: root))
         XCTAssertEqual(progressAlert.preferredStyle, .alert)
-        XCTAssertEqual(progressAlert.actions.map(\.title), [NSLocalizedString("import.batch.cancelRemaining", comment: ""), NSLocalizedString("import.batch.background", comment: "")])
+        XCTAssertEqual(progressAlert.actions.map(\.title), [NSLocalizedString("common.cancel", comment: ""), NSLocalizedString("import.batch.background", comment: "")])
         let reservedTop = rowTop()
         XCTAssertEqual(reservedTop - baselineTop, 44, accuracy: 1, "弹窗显示时顶部进度条保持显示和相同高度")
         NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
@@ -3542,7 +3542,7 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertTrue(name.hasPrefix(String(try XCTUnwrap(lines.first).dropLast())), "省略不能拆分组合字形")
         XCTAssertEqual(lines.last, "12/80")
         XCTAssertNil(alert.title)
-        XCTAssertEqual(alert.actions.first?.title, NSLocalizedString("import.batch.cancelRemaining", comment: ""))
+        XCTAssertEqual(alert.actions.first?.title, NSLocalizedString("common.cancel", comment: ""))
     }
 
     @MainActor
