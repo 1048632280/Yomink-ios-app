@@ -218,7 +218,7 @@ struct BookCoverPlaceholder: View {
     }
 
     private var coverInitial: String {
-        title.firstBookCoverCharacter.map(String.init)
+        title.shelfFirstBookCoverCharacter.map(String.init)
             ?? NSLocalizedString("library.cover.fallbackInitial", comment: "")
     }
 }
@@ -292,7 +292,7 @@ enum BookCoverStyle {
 }
 
 extension String {
-    var firstBookCoverCharacter: Character? {
+    var shelfFirstBookCoverCharacter: Character? {
         trimmingCharacters(in: .whitespacesAndNewlines)
             .first { character in
                 character.unicodeScalars.contains { scalar in

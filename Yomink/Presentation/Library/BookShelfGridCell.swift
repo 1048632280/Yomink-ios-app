@@ -79,7 +79,7 @@ final class BookShelfGridCell: UICollectionViewCell {
     func configure(book: Book, isSelecting: Bool, isSelected: Bool, hasSelection: Bool, isBusy: Bool) {
         let title = book.title.trimmingCharacters(in: .whitespacesAndNewlines)
         titleLabel.text = title.isEmpty ? NSLocalizedString("library.untitledBook", comment: "") : title
-        initialLabel.text = title.firstBookCoverCharacter.map(String.init) ?? NSLocalizedString("library.cover.fallbackInitial", comment: "")
+        initialLabel.text = title.shelfFirstBookCoverCharacter.map(String.init) ?? NSLocalizedString("library.cover.fallbackInitial", comment: "")
         let metrics = BookShelfGridTextMetrics(width: max(1, bounds.width - 2 * BookGridStyle.coverHorizontalInset), traits: traitCollection)
         titleLabel.font = metrics.titleFont
         progressLabel.font = metrics.progressFont
