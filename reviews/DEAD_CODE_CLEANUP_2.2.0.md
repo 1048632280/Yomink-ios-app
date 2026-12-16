@@ -85,5 +85,5 @@ GRDB 通过 Codable 编解码、FetchableRecord 和 PersistableRecord 读写这�
 ## 回归验证
 
 - 最终扫描已通过 App 与测试目标的编译及索引分析。
-- 同一代码提交 `f2a4f5d` 的 [完整构建与回归测试](https://github.com/1048632280/Yomink-ios-app/actions/runs/49759348772)：IPA 构建已通过，Debug / Release 单测运行中，完成后补记结果。
+- 同一代码提交 `f2a4f5d` 的 [完整构建与回归测试](https://github.com/1048632280/Yomink-ios-app/actions/runs/49759348772)：IPA 构建成功；Debug 与 Release 各 406 项单测全部通过，均为 0 失败。
 - 目标版本保持 `2.2.0`，当前为开发构建，未创建正式发布标签。
