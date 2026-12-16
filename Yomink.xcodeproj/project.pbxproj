@@ -9,6 +9,10 @@
 /* Begin PBXBuildFile section */
 		0647F539C60C4F0A9FF45E01 /* AppEnvironment.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0647F539C60C4F0A9FF45E00 /* AppEnvironment.swift */; };
 		0CC7AEF4199B48E0A7B02401 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CC7AEF4199B48E0A7B02400 /* LibraryView.swift */; };
+		445E60FC288251855790B18B /* FavoriteBookDetailSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9541B5357EB6474B24D81E1F /* FavoriteBookDetailSheet.swift */; };
+		8741FC162341FD06644D0248 /* LibraryView+Import.swift in Sources */ = {isa = PBXBuildFile; fileRef = 732639293EF0E6A431AAF22E /* LibraryView+Import.swift */; };
+		33D78B9FA0462ABC8A7CC85E /* LibraryView+Chrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBEC74C16190F1B643E40042 /* LibraryView+Chrome.swift */; };
+		B6660E881A0B0E13FC51B709 /* LibraryView+Actions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B966B06340F8A84CBF04378 /* LibraryView+Actions.swift */; };
 		1355AB9E42B44F6C84F4A101 /* LibraryRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1355AB9E42B44F6C84F4A100 /* LibraryRepository.swift */; };
 		146E7E1DD3A2418F88177901 /* AppDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 146E7E1DD3A2418F88177900 /* AppDatabase.swift */; };
 		C0DE30000000000000000201 /* ReaderNavigationHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE30000000000000000200 /* ReaderNavigationHelpers.swift */; };
@@ -125,6 +129,10 @@
 /* Begin PBXFileReference section */
 		0647F539C60C4F0A9FF45E00 /* AppEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppEnvironment.swift; sourceTree = "<group>"; };
 		0CC7AEF4199B48E0A7B02400 /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
+		9541B5357EB6474B24D81E1F /* FavoriteBookDetailSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "FavoriteBookDetailSheet.swift"; sourceTree = "<group>"; };
+		732639293EF0E6A431AAF22E /* LibraryView+Import.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryView+Import.swift"; sourceTree = "<group>"; };
+		DBEC74C16190F1B643E40042 /* LibraryView+Chrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryView+Chrome.swift"; sourceTree = "<group>"; };
+		8B966B06340F8A84CBF04378 /* LibraryView+Actions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryView+Actions.swift"; sourceTree = "<group>"; };
 		1355AB9E42B44F6C84F4A100 /* LibraryRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryRepository.swift; sourceTree = "<group>"; };
 		146E7E1DD3A2418F88177900 /* AppDatabase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDatabase.swift; sourceTree = "<group>"; };
 		C0DE30000000000000000200 /* ReaderNavigationHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderNavigationHelpers.swift; sourceTree = "<group>"; };
@@ -341,6 +349,10 @@
 			isa = PBXGroup;
 			children = (
 				0CC7AEF4199B48E0A7B02400 /* LibraryView.swift */,
+				9541B5357EB6474B24D81E1F /* FavoriteBookDetailSheet.swift */,
+				732639293EF0E6A431AAF22E /* LibraryView+Import.swift */,
+				DBEC74C16190F1B643E40042 /* LibraryView+Chrome.swift */,
+				8B966B06340F8A84CBF04378 /* LibraryView+Actions.swift */,
 				C0DE20000000000000000100 /* LibraryGroupsPage.swift */,
 				C0DE20000000000000000200 /* LibraryTagsPage.swift */,
 				C0DE20000000000000000300 /* BookTagPickerPage.swift */,
@@ -675,6 +687,10 @@
 				1F77D3C1BDBD4F7B8C2A3A01 /* TXTTextDecoder.swift in Sources */,
 				AA55C6D1B3F442539D4F0001 /* ChapterIndexer.swift in Sources */,
 				0CC7AEF4199B48E0A7B02401 /* LibraryView.swift in Sources */,
+				445E60FC288251855790B18B /* FavoriteBookDetailSheet.swift in Sources */,
+				8741FC162341FD06644D0248 /* LibraryView+Import.swift in Sources */,
+				33D78B9FA0462ABC8A7CC85E /* LibraryView+Chrome.swift in Sources */,
+				B6660E881A0B0E13FC51B709 /* LibraryView+Actions.swift in Sources */,
 				C0DE20000000000000000101 /* LibraryGroupsPage.swift in Sources */,
 				C0DE20000000000000000201 /* LibraryTagsPage.swift in Sources */,
 				C0DE20000000000000000301 /* BookTagPickerPage.swift in Sources */,
