@@ -50,6 +50,7 @@
 		C0DE60000000000000001801 /* ReaderThemeManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000001800 /* ReaderThemeManager.swift */; };
 		C0DE60000000000000001901 /* ReaderV2MenuView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000001900 /* ReaderV2MenuView.swift */; };
 		C0DE60000000000000001A01 /* ReaderV2SettingsPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000001A00 /* ReaderV2SettingsPanelView.swift */; };
+		8BFB9938DC9BD9D46C78183E /* ReaderV2SettingsPanelModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B68314E5F6F47258DD94428 /* ReaderV2SettingsPanelModels.swift */; };
 		C0DE60000000000000001B01 /* ReaderSystemAppearanceController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000001B00 /* ReaderSystemAppearanceController.swift */; };
 		C0DE60000000000000001C01 /* ReaderAutoReadController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000001C00 /* ReaderAutoReadController.swift */; };
 		C0DE60000000000000001D01 /* ReaderV2AutoReadPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000001D00 /* ReaderV2AutoReadPanelView.swift */; };
@@ -188,6 +189,7 @@
 		C0DE60000000000000001800 /* ReaderThemeManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme/ReaderThemeManager.swift; sourceTree = "<group>"; };
 		C0DE60000000000000001900 /* ReaderV2MenuView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Chrome/ReaderV2MenuView.swift; sourceTree = "<group>"; };
 		C0DE60000000000000001A00 /* ReaderV2SettingsPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Chrome/ReaderV2SettingsPanelView.swift; sourceTree = "<group>"; };
+		3B68314E5F6F47258DD94428 /* ReaderV2SettingsPanelModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Chrome/ReaderV2SettingsPanelModels.swift"; sourceTree = "<group>"; };
 		C0DE60000000000000001B00 /* ReaderSystemAppearanceController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = System/ReaderSystemAppearanceController.swift; sourceTree = "<group>"; };
 		C0DE60000000000000001C00 /* ReaderAutoReadController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoRead/ReaderAutoReadController.swift; sourceTree = "<group>"; };
 		C0DE60000000000000001D00 /* ReaderV2AutoReadPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Chrome/ReaderV2AutoReadPanelView.swift; sourceTree = "<group>"; };
@@ -539,6 +541,7 @@
 				C0DE60000000000000001F00 /* ReaderV2Slider.swift */,
 				C0DE60000000000000001900 /* ReaderV2MenuView.swift */,
 				C0DE60000000000000001A00 /* ReaderV2SettingsPanelView.swift */,
+				3B68314E5F6F47258DD94428 /* ReaderV2SettingsPanelModels.swift */,
 				C0DE60000000000000001D00 /* ReaderV2AutoReadPanelView.swift */,
 				C0DE60000000000000000E00 /* ReaderV2ViewController.swift */,
 				24EDA06BD1E38B2F35B2BFB2 /* ReaderV2ViewController+Persistence.swift */,
@@ -810,6 +813,7 @@
 				C0DE60000000000000001801 /* ReaderThemeManager.swift in Sources */,
 				C0DE60000000000000001901 /* ReaderV2MenuView.swift in Sources */,
 				C0DE60000000000000001A01 /* ReaderV2SettingsPanelView.swift in Sources */,
+				8BFB9938DC9BD9D46C78183E /* ReaderV2SettingsPanelModels.swift in Sources */,
 				C0DE60000000000000001B01 /* ReaderSystemAppearanceController.swift in Sources */,
 				C0DE60000000000000001C01 /* ReaderAutoReadController.swift in Sources */,
 				C0DE60000000000000001D01 /* ReaderV2AutoReadPanelView.swift in Sources */,
