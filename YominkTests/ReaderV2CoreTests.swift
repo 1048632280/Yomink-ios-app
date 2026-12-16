@@ -278,6 +278,53 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
+    func testShelfUpdatesWaitForDraggingDecelerationAndSwipeAndKeepNewestContext() async throws {
+        let first = makeBookFixture().book
+        let second = Book(id: UUID(), title: "第二本", author: nil, intro: nil, fileName: "second.txt",
+            fileSize: 10, encoding: "utf-8", wordCount: 10, importedAt: Date(), lastReadAt: nil,
+            groupID: nil, progressPercentage: 0, contentHash: nil, sourcePath: "second.txt")
+        let third = Book(id: UUID(), title: "第三本", author: nil, intro: nil, fileName: "third.txt",
+            fileSize: 10, encoding: "utf-8", wordCount: 10, importedAt: Date(), lastReadAt: nil,
+            groupID: nil, progressPercentage: 0, contentHash: nil, sourcePath: "third.txt")
+        let controller = BookShelfListController()
+        var opened: [UUID] = []
+        func render(_ books: [Book], busy: Bool = false, context: String = "all") {
+            controller.render(BookShelfList(books: books, isSelecting: false, selectedIDs: [], isBusy: busy,
+                allowsSelection: true, isFavorites: false, rowContent: { AnyView(Text($0.title)) },
+                onOpen: { opened.append($0.id) }, onToggleSelection: { _ in }, onBeginSelection: { _ in },
+                onDelete: { _ in }, onPin: { _ in }, positionContext: context))
+        }
+        render([first])
+        let table = try XCTUnwrap(controller.tableView)
+        let path = IndexPath(row: 0, section: 0)
+        try await waitForImportUI { table.numberOfRows(inSection: 0) == 1 }
+        controller.scrollViewWillBeginDragging(table)
+        render([second, first], busy: true)
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
+        XCTAssertNil(controller.tableView(table, willSelectRowAt: path), "快照延迟不能冻结忙碌保护")
+        controller.scrollViewDidEndDragging(table, willDecelerate: true)
+        render([third, second, first])
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 1, "惯性期间也不能提交插入")
+        controller.scrollViewDidEndDecelerating(table)
+        try await waitForImportUI { table.numberOfRows(inSection: 0) == 3 }
+        let source = try XCTUnwrap(table.dataSource as? UITableViewDiffableDataSource<Int, UUID>)
+        XCTAssertEqual(source.snapshot().itemIdentifiers, [third.id, second.id, first.id])
+        controller.tableView(table, willBeginEditingRowAt: path)
+        render([first, second])
+        render([second, first])
+        XCTAssertEqual(source.snapshot().itemIdentifiers, [third.id, second.id, first.id], "左滑菜单展开期间不更新快照")
+        controller.tableView(table, didEndEditingRowAt: path)
+        try await waitForImportUI { source.snapshot().itemIdentifiers == [second.id, first.id] }
+        controller.scrollViewWillBeginDragging(table)
+        render([third, second, first])
+        render([third], context: "other-group")
+        controller.scrollViewDidEndDragging(table, willDecelerate: false)
+        try await waitForImportUI { source.snapshot().itemIdentifiers == [third.id] }
+        controller.tableView(table, didSelectRowAt: path)
+        XCTAssertEqual(opened, [third.id], "换分组后不能重新应用旧分组的排队快照")
+    }
+
+    @MainActor
     func testGridImportAnchorPreservesPartialRowAndLeavesTopAtTop() throws {
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         let host = UIViewController()
@@ -3439,7 +3486,15 @@ final class ReaderV2CoreTests: XCTestCase {
         let progressAlert = try XCTUnwrap(alert(in: root))
         XCTAssertEqual(progressAlert.preferredStyle, .alert)
         XCTAssertEqual(progressAlert.actions.map(\.title), [NSLocalizedString("common.cancel", comment: ""), NSLocalizedString("import.batch.background", comment: "")])
-        XCTAssertEqual(rowTop(), baselineTop, accuracy: 1, "弹窗显示时不在背后挂载进度条")
+        let reservedTop = rowTop()
+        XCTAssertEqual(reservedTop - baselineTop, 44, accuracy: 1, "弹窗隐藏状态条内容但保留等高空间")
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        let turn = expectation(description: "暂时失活后的界面更新")
+        DispatchQueue.main.async { turn.fulfill() }
+        await fulfillment(of: [turn], timeout: 2)
+        XCTAssertTrue(model.showsBatchImportCard)
+        XCTAssertTrue(alert(in: root) === progressAlert, "下拉控制中心不能关闭正在看的弹窗")
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         model.minimizeBatchImport()
         try await waitForImportUI { alert(in: root) == nil }
         let scanningTop = rowTop()
@@ -3449,13 +3504,13 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(rowTop(), scanningTop, accuracy: 1, "扫描与导入状态条高度一致")
         model.presentBatchImportCard()
         try await waitForImportUI { alert(in: root)?.message?.contains("New.txt") == true }
-        XCTAssertEqual(rowTop(), baselineTop, accuracy: 1)
+        XCTAssertEqual(rowTop(), reservedTop, accuracy: 1)
         await insertGate.release()
         try await waitForImportUI {
             alert(in: root)?.actions.map(\.title) == [NSLocalizedString("common.done", comment: ""), NSLocalizedString("import.batch.viewDetails", comment: "")]
         }
         XCTAssertTrue(model.showsBatchImportCard)
-        XCTAssertEqual(rowTop(), baselineTop, accuracy: 1)
+        XCTAssertEqual(rowTop(), reservedTop, accuracy: 1)
         model.minimizeBatchImport()
         try await waitForImportUI { alert(in: root) == nil }
         XCTAssertEqual(rowTop(), scanningTop, accuracy: 1, "完成态与导入态状态条高度一致")
@@ -3465,7 +3520,7 @@ final class ReaderV2CoreTests: XCTestCase {
 
     @MainActor
     func testNativeImportSummaryOpensScrollableDetailsWithEveryFailedName() async throws {
-        let failures = (0..<60).map { ImportBatchFailure(fileName: "失败书籍 \($0).txt", errorDescription: "无需显示的原因 \($0)") }
+        let failures = (0..<60).map { ImportBatchFailure(fileName: "失败书籍 \($0).txt", errorDescription: $0.isMultiple(of: 2) ? "无法读取文件" : "文件内容为空") }
         let outcome = LibraryBatchImportOutcome(summary: ImportBatchSummary(totalCount: 60,
             importedBooks: [], duplicateBooks: [], failures: failures))
         let host = UIViewController()
@@ -3489,17 +3544,51 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertTrue(navigation.presentationController?.delegate === coordinator, "只有详情 sheet 使用下拉关闭代理")
         let details = try XCTUnwrap(navigation.topViewController as? LibraryImportDetailsController)
         details.view.layoutIfNeeded()
-        XCTAssertEqual(details.tableView.numberOfRows(inSection: 1), 60)
-        for index in failures.indices {
-            let cell = details.tableView(details.tableView, cellForRowAt: IndexPath(row: index, section: 1))
-            let content = try XCTUnwrap(cell.contentConfiguration as? UIListContentConfiguration)
-            XCTAssertEqual(content.text, failures[index].fileName)
-            XCTAssertEqual(content.textProperties.numberOfLines, 0)
-            XCTAssertFalse(content.text?.contains("无需显示的原因") == true)
+        XCTAssertEqual(details.numberOfSections(in: details.tableView), 3)
+        for section in 1...2 {
+            let reason = section == 1 ? "无法读取文件" : "文件内容为空"
+            XCTAssertEqual(details.tableView(details.tableView, titleForHeaderInSection: section), reason)
+            let grouped = failures.filter { $0.errorDescription == reason }
+            XCTAssertEqual(details.tableView.numberOfRows(inSection: section), grouped.count)
+            for (row, failure) in grouped.enumerated() {
+                let cell = details.tableView(details.tableView, cellForRowAt: IndexPath(row: row, section: section))
+                let content = try XCTUnwrap(cell.contentConfiguration as? UIListContentConfiguration)
+                XCTAssertEqual(content.text, failure.fileName)
+                XCTAssertEqual(content.textProperties.numberOfLines, 0)
+                XCTAssertNil(content.secondaryText, "原因只显示在组标题，不在每本书上重复")
+            }
         }
-        details.tableView.scrollToRow(at: IndexPath(row: 59, section: 1), at: .bottom, animated: false)
+        let last = IndexPath(row: 29, section: 2)
+        details.tableView.scrollToRow(at: last, at: .bottom, animated: false)
         details.tableView.layoutIfNeeded()
-        XCTAssertTrue(details.tableView.indexPathsForVisibleRows?.contains(IndexPath(row: 59, section: 1)) == true)
+        XCTAssertTrue(details.tableView.indexPathsForVisibleRows?.contains(last) == true)
+    }
+
+    @MainActor
+    func testInactiveBatchKeepsOpenSummaryAndDefersShelfRefreshUntilActive() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let folder = fixture.fileStore.applicationSupportURL.appendingPathComponent("BatchInput", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("第一章\n暂时失活仍保留导入结果窗口。".utf8).write(to: folder.appendingPathComponent("One.txt"))
+        let repository = ModuleReviewRepository(base: base, importInsertGate: gate, gatedImportFileName: "One.txt")
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        let model = LibraryViewModel()
+        model.handleBatchImportResult(.success([folder]), importService: service, targetGroupID: nil) {}
+        try await waitForReviewGate(gate)
+        model.batchImportWillResignActive()
+        let revision = model.batchRefreshRevision
+        await gate.release()
+        try await waitForImportUI { !model.isBatchImporting }
+        XCTAssertTrue(model.showsBatchImportCard, "控制中心覆盖期间完成也保留正在看的汇总")
+        XCTAssertEqual(model.batchRefreshRevision, revision)
+        model.resumeBatchImportIfNeeded()
+        XCTAssertGreaterThan(model.batchRefreshRevision, revision)
+        XCTAssertTrue(model.showsBatchImportCard)
+        model.setShelfVisible(false)
+        XCTAssertFalse(model.showsBatchImportCard, "真正导航离开书架才收起")
     }
 
     @MainActor

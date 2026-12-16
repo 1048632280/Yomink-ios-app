@@ -379,6 +379,11 @@ final class BookShelfListController: UITableViewController {
     private var selectionPress: UILongPressGestureRecognizer?
     private var isSwiping = false
     private var pendingSwipeAction: (() -> Void)?
+    private var renderedBooks: [Book] = []
+    private var renderedContext: String?
+    private var isApplyingBooks = false
+    private var isScrolling = false
+    private var isInteracting: Bool { isScrolling || tableView.isTracking || tableView.isDecelerating || isSwiping }
 
     init() { super.init(style: .plain) }
     @available(*, unavailable)
@@ -412,35 +417,11 @@ final class BookShelfListController: UITableViewController {
     func render(_ next: BookShelfList) {
         loadViewIfNeeded()
         let previous = model
-        let previousBooks = booksByID
         model = next
         selectionPress?.isEnabled = next.allowsSelection && !next.isSelecting && !next.isBusy
         booksByID = Dictionary(uniqueKeysWithValues: next.books.map { ($0.id, $0) })
-        if previous?.books != next.books {
-            var snapshot = NSDiffableDataSourceSnapshot<Int, UUID>()
-            snapshot.appendSections([0])
-            snapshot.appendItems(next.books.map(\.id))
-            // 只更新实际变化的书籍，避免重排期间重建所有正文干扰系统移动动画。
-            let retained = Set(source.snapshot().itemIdentifiers)
-            let changed = next.books.filter { retained.contains($0.id) && previousBooks[$0.id] != $0 }.map(\.id)
-            snapshot.reconfigureItems(changed)
-            let previousIDs = previous?.books.map(\.id) ?? []
-            let nextIDs = next.books.map(\.id)
-            let isInsertion = !previousIDs.isEmpty && nextIDs.count > previousIDs.count
-                && nextIDs.filter { retained.contains($0) } == previousIDs
-            let anchor = isInsertion && previous?.positionContext == next.positionContext ? visibleBookAnchor() : nil
-            source.apply(snapshot, animatingDifferences: !isInsertion && previous != nil && !UIAccessibility.isReduceMotionEnabled) { [weak self] in
-                guard let self else { return }
-                if let anchor, let path = self.source.indexPath(for: anchor.id) {
-                    self.tableView.layoutIfNeeded()
-                    let y = self.tableView.rectForRow(at: path).minY - anchor.offset
-                    let minY = -self.tableView.adjustedContentInset.top
-                    let maxY = max(minY, self.tableView.contentSize.height - self.tableView.bounds.height + self.tableView.adjustedContentInset.bottom)
-                    self.tableView.setContentOffset(CGPoint(x: self.tableView.contentOffset.x, y: min(maxY, max(minY, y))), animated: false)
-                }
-                self.synchronizeSelection()
-            }
-        }
+        // 忙碌、多选和回调立即更新；交互中只合并延迟书籍快照，始终读取最新 model。
+        applyBooksIfPossible()
         if previous?.isSelecting != next.isSelecting, tableView.isEditing != next.isSelecting {
             tableView.setEditing(next.isSelecting, animated: !UIAccessibility.isReduceMotionEnabled)
         }
@@ -451,6 +432,63 @@ final class BookShelfListController: UITableViewController {
             }
         }
         synchronizeSelection()
+    }
+
+    private func applyBooksIfPossible() {
+        guard let next = model, !isApplyingBooks,
+              renderedBooks != next.books || renderedContext != next.positionContext else { return }
+        let isSameContext = renderedContext == next.positionContext
+        guard !isSameContext || !isInteracting else { return }
+        let previousBooks = Dictionary(uniqueKeysWithValues: renderedBooks.map { ($0.id, $0) })
+        let previousIDs = renderedBooks.map(\.id)
+        let nextIDs = next.books.map(\.id)
+        let retained = Set(source.snapshot().itemIdentifiers)
+        let isInsertion = !previousIDs.isEmpty && nextIDs.count > previousIDs.count
+            && nextIDs.filter { retained.contains($0) } == previousIDs
+        let anchor = isInsertion && isSameContext ? visibleBookAnchor() : nil
+        var snapshot = NSDiffableDataSourceSnapshot<Int, UUID>()
+        snapshot.appendSections([0])
+        snapshot.appendItems(nextIDs)
+        snapshot.reconfigureItems(next.books.filter { retained.contains($0.id) && previousBooks[$0.id] != $0 }.map(\.id))
+        let context = next.positionContext
+        let animates = renderedContext != nil && !isInsertion && !UIAccessibility.isReduceMotionEnabled
+        renderedBooks = next.books
+        renderedContext = context
+        isApplyingBooks = true
+        source.apply(snapshot, animatingDifferences: animates) { [weak self] in
+            guard let self else { return }
+            self.isApplyingBooks = false
+            // 快照提交期间若用户开始新手势或切组，不再用旧锚点设置偏移。
+            if !self.isInteracting, self.model?.positionContext == context,
+               let anchor, let path = self.source.indexPath(for: anchor.id) {
+                self.tableView.layoutIfNeeded()
+                let y = self.tableView.rectForRow(at: path).minY - anchor.offset
+                let minY = -self.tableView.adjustedContentInset.top
+                let maxY = max(minY, self.tableView.contentSize.height - self.tableView.bounds.height + self.tableView.adjustedContentInset.bottom)
+                self.tableView.setContentOffset(CGPoint(x: self.tableView.contentOffset.x, y: min(maxY, max(minY, y))), animated: false)
+            }
+            self.synchronizeSelection()
+            self.scheduleBookUpdate()
+        }
+    }
+
+    private func scheduleBookUpdate() {
+        // 等 UIKit 完成手势状态复位再提交快照，避免结束回调内 isTracking 尚未归零。
+        DispatchQueue.main.async { [weak self] in self?.applyBooksIfPossible() }
+    }
+
+    override func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        isScrolling = true
+    }
+
+    override func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        isScrolling = decelerate
+        if !decelerate { scheduleBookUpdate() }
+    }
+
+    override func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        isScrolling = false
+        scheduleBookUpdate()
     }
 
     private func visibleBookAnchor() -> (id: UUID, offset: CGFloat)? {
@@ -511,6 +549,7 @@ final class BookShelfListController: UITableViewController {
             guard let self else { completion(false); return }
             self.completeSwipe(completion) { [weak self] in
                 guard let self, let current = self.model, current.isFavorites == model.isFavorites,
+                      current.positionContext == model.positionContext,
                       !current.isBusy, !current.isSelecting, self.booksByID[id] != nil else { return }
                 current.onDelete(id)
             }
@@ -522,6 +561,7 @@ final class BookShelfListController: UITableViewController {
             self.completeSwipe(completion) { [weak self] in
                 guard let self, let currentModel = self.model,
                       currentModel.isFavorites == model.isFavorites,
+                      currentModel.positionContext == model.positionContext,
                       !currentModel.isBusy, !currentModel.isSelecting,
                       let current = self.booksByID[id] else { return }
                 currentModel.onPin(current)
@@ -540,6 +580,7 @@ final class BookShelfListController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, didEndEditingRowAt indexPath: IndexPath?) {
         isSwiping = false
+        scheduleBookUpdate()
         performPendingSwipeAction()
     }
 

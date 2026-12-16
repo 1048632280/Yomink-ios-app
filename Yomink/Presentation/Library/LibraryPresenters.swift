@@ -708,10 +708,24 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
 /// 全部失败文件使用系统表格展示，长名称换行，长列表由系统处理滚动。
 final class LibraryImportDetailsController: UITableViewController {
     let outcome: LibraryBatchImportOutcome
+    private let failureGroups: [(reason: String, fileNames: [String])]
     var onDone: (() -> Void)?
 
     init(outcome: LibraryBatchImportOutcome) {
         self.outcome = outcome
+        // 按首次出现顺序分组；同一原因只显示一次，组内保留原文件顺序和全部名称。
+        var groups: [(reason: String, fileNames: [String])] = []
+        var groupIndexes: [String: Int] = [:]
+        for failure in outcome.summary.failures {
+            let reason = failure.errorDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let index = groupIndexes[reason] {
+                groups[index].fileNames.append(failure.fileName)
+            } else {
+                groupIndexes[reason] = groups.count
+                groups.append((reason, [failure.fileName]))
+            }
+        }
+        failureGroups = groups
         super.init(style: .insetGrouped)
     }
     @available(*, unavailable)
@@ -727,18 +741,22 @@ final class LibraryImportDetailsController: UITableViewController {
         tableView.accessibilityIdentifier = "batch-import-failures"
     }
 
-    override func numberOfSections(in tableView: UITableView) -> Int { 2 }
+    override func numberOfSections(in tableView: UITableView) -> Int { 1 + max(failureGroups.count, 1) }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        section == 0 ? 1 : max(outcome.summary.failedCount, 1)
+        section == 0 || failureGroups.isEmpty ? 1 : failureGroups[section - 1].fileNames.count
     }
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        section == 1 ? NSLocalizedString("import.batch.result.failures", comment: "") : nil
+        guard section > 0 else { return nil }
+        guard !failureGroups.isEmpty, !failureGroups[section - 1].reason.isEmpty else {
+            return NSLocalizedString("import.batch.result.failures", comment: "")
+        }
+        return failureGroups[section - 1].reason
     }
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "detail") ?? UITableViewCell(style: .default, reuseIdentifier: "detail")
         var content = cell.defaultContentConfiguration()
         if indexPath.section == 0 { content.text = outcome.summaryMessage }
-        else if outcome.summary.failures.indices.contains(indexPath.row) { content.text = outcome.summary.failures[indexPath.row].fileName }
+        else if !failureGroups.isEmpty { content.text = failureGroups[indexPath.section - 1].fileNames[indexPath.row] }
         else { content.text = NSLocalizedString("import.batch.noFailures", comment: "") }
         content.textProperties.numberOfLines = 0
         cell.contentConfiguration = content

@@ -480,7 +480,7 @@ final class LibraryViewModel: ObservableObject {
     }
 
     private func publishBatchShelfChanges() {
-        guard isShelfVisible, batchNeedsShelfRefresh else { return }
+        guard isShelfVisible, isApplicationActive, batchNeedsShelfRefresh else { return }
         batchNeedsShelfRefresh = false
         lastBatchRefreshImportedCount = batchImportProgress?.importedCount ?? 0
         batchRefreshRevision += 1
@@ -610,13 +610,19 @@ final class LibraryViewModel: ObservableObject {
         endBatchBackgroundTask()
     }
 
-    func batchImportDidEnterBackground() {
+    func batchImportWillResignActive() {
+        // 控制中心等暂时失活只暂停刷新，不改变用户正在查看的弹窗。
         isApplicationActive = false
+    }
+
+    func batchImportDidEnterBackground() {
+        batchImportWillResignActive()
         if isBatchImporting, batchBackgroundTask == .invalid { pauseBatchImportForBackgroundExpiration() }
     }
 
     func resumeBatchImportIfNeeded() {
         isApplicationActive = true
+        publishBatchShelfChanges()
         guard isBatchImporting, isBatchImportPaused, !isCancellingImport,
               batchImportTask == nil, let job = batchJob else { return }
         runBatchImport(job)

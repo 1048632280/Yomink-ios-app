@@ -5,7 +5,6 @@ import UniformTypeIdentifiers
 struct LibraryView: View {
     @EnvironmentObject private var environment: AppEnvironment
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isApplicationActive = UIApplication.shared.applicationState == .active
     @ScaledMetric(relativeTo: .caption) private var batchStatusBarHeight: CGFloat = 44
     @StateObject private var viewModel = LibraryViewModel()
     @State private var activeDrawer: LibraryDrawerSide?
@@ -139,23 +138,21 @@ struct LibraryView: View {
             Text(viewModel.importErrorMessage ?? "")
         }
         .onAppear {
-            isApplicationActive = UIApplication.shared.applicationState == .active
             viewModel.setShelfVisible(isShelfAtFront)
-            if isApplicationActive { viewModel.resumeBatchImportIfNeeded() }
+            if UIApplication.shared.applicationState == .active { viewModel.resumeBatchImportIfNeeded() }
             else if UIApplication.shared.applicationState == .background { viewModel.batchImportDidEnterBackground() }
+            else { viewModel.batchImportWillResignActive() }
         }
         .onChange(of: isShelfAtFront) { viewModel.setShelfVisible($0) }
         .onChange(of: viewModel.batchRefreshRevision) { _ in reloadBooksIfReady(preservingPosition: true) }
         // AppDelegate 窗口使用 UIKit 生命周期；不能依赖 SwiftUI Scene 的默认环境值。
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            isApplicationActive = true
             viewModel.resumeBatchImportIfNeeded()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
-            isApplicationActive = false
+            viewModel.batchImportWillResignActive()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
-            isApplicationActive = false
             viewModel.batchImportDidEnterBackground()
         }
         .onChange(of: viewModel.settings.appearance) { environment.setAppearance($0) }
@@ -249,8 +246,12 @@ struct LibraryView: View {
                 .ignoresSafeArea()
 
             VStack(spacing: 0) {
-                if !viewModel.isImporting && !isBatchCardVisible && (viewModel.isBatchImporting || viewModel.batchImportOutcome != nil) {
+                if viewModel.isBatchImporting || viewModel.batchImportOutcome != nil {
+                    // 弹窗期间只隐藏状态条内容，保留原高度，避免书架在遮罩下跳动。
                     batchImportStatusBar
+                        .opacity(viewModel.isImporting || isBatchCardVisible ? 0 : 1)
+                        .allowsHitTesting(!viewModel.isImporting && !isBatchCardVisible)
+                        .accessibilityHidden(viewModel.isImporting || isBatchCardVisible)
                 }
                 contentView
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -1040,7 +1041,6 @@ struct LibraryView: View {
         activeRoute == nil && activeReaderBook == nil && pendingReaderBook == nil
             && environment.localTextImport == nil && !isLocalTextImportActive
             && activeSheet == nil && !isImportPickerPresented && !isBatchImportPickerPresented
-            && isApplicationActive
     }
 
     private var isBatchCardVisible: Bool { isShelfAtFront && viewModel.showsBatchImportCard }
