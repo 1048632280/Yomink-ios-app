@@ -777,7 +777,10 @@ class BookShelfGridController: UICollectionViewController, UICollectionViewDeleg
         if gridLayout.itemSize.width != width || layoutCategory != traitCollection.preferredContentSizeCategory {
             layoutCategory = traitCollection.preferredContentSizeCategory
             titleHeights.removeAll()
-            gridLayout.itemSize = CGSize(width: width, height: 1)
+            let contentWidth = max(1, width - 2 * BookGridStyle.coverHorizontalInset)
+            let metrics = BookShelfGridTextMetrics(width: contentWidth, traits: traitCollection)
+            let standardHeight = contentWidth / BookCoverStyle.aspectRatio + 12 + metrics.maximumTitleHeight + metrics.progressHeight
+            gridLayout.itemSize = CGSize(width: width, height: standardHeight)
             rebuildRowHeights()
             gridLayout.invalidateLayout()
         }
@@ -849,7 +852,9 @@ class BookShelfGridController: UICollectionViewController, UICollectionViewDeleg
         snapshot.reconfigureItems(displayed.filter { retained.contains($0.id) && booksByID[$0.id] != $0 }.map(\.id))
         let animates = sameContext && !isInsertion && !UIAccessibility.isReduceMotionEnabled && collectionView.window != nil
         renderedBooks = displayed
+        let previousRowHeights = rowHeights
         rebuildRowHeights()
+        if rowHeights != previousRowHeights { gridLayout.invalidateLayout() }
         renderedContext = next.positionContext
         booksByID = Dictionary(uniqueKeysWithValues: displayed.map { ($0.id, $0) })
         isApplyingBooks = true

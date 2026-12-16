@@ -598,15 +598,15 @@ final class LibraryViewModel: ObservableObject {
         batchPauseRequested = false
         batchImportProgress = nil
         batchImportFileName = nil
-        if discardsBatchImportResult {
-            discardsBatchImportResult = false
-            batchImportOutcome = nil
-            showsBatchImportCard = false
-            return
-        }
-        batchImportOutcome = outcome
+        let shouldDiscardResult = discardsBatchImportResult
+            && outcome.summary.importedCount == 0
+            && outcome.summary.duplicateCount == 0
+            && outcome.summary.failedCount == 0
+        discardsBatchImportResult = false
+        batchImportOutcome = shouldDiscardResult ? nil : outcome
+        if shouldDiscardResult { showsBatchImportCard = false }
         showsBatchImportCard = showsBatchImportCard && isShelfVisible
-        // 正在查看的卡片原地显示汇总；后台完成只留下可主动展开的结果。
+        // 即使扫描取消前已有书入库，也必须刷新书架并完成外层回调。
         batchNeedsShelfRefresh = true
         publishBatchShelfChanges(immediately: true)
         job.onCompleted()

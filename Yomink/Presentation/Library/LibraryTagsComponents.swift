@@ -580,6 +580,7 @@ final class LibraryTagsTableController: UITableViewController {
     private let cloudCell = UITableViewCell(style: .default, reuseIdentifier: nil)
     private let cloud = TagWordCloudUIKitView()
     private let emptyStack = UIStackView()
+    private let emptyIcon = UIImageView(image: UIImage(systemName: "tag"))
     private let emptyLabel = UILabel()
     private let createButton = UIButton(type: .system)
     private let spinner = UIActivityIndicatorView(style: .medium)
@@ -606,10 +607,9 @@ final class LibraryTagsTableController: UITableViewController {
             cloud.bottomAnchor.constraint(equalTo: cloudCell.contentView.bottomAnchor, constant: -8),
             cloud.heightAnchor.constraint(equalToConstant: 200)
         ])
-        let icon = UIImageView(image: UIImage(systemName: "tag"))
-        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 36)
-        icon.contentMode = .scaleAspectFit
-        icon.tintColor = .secondaryLabel
+        emptyIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 36)
+        emptyIcon.contentMode = .scaleAspectFit
+        emptyIcon.tintColor = .secondaryLabel
         emptyLabel.text = NSLocalizedString("tags.empty.message", comment: "")
         emptyLabel.font = .preferredFont(forTextStyle: .subheadline)
         emptyLabel.adjustsFontForContentSizeCategory = true
@@ -624,7 +624,7 @@ final class LibraryTagsTableController: UITableViewController {
         emptyStack.axis = .vertical
         emptyStack.spacing = 12
         emptyStack.alignment = .center
-        [icon, emptyLabel, createButton, spinner, retryButton].forEach(emptyStack.addArrangedSubview)
+        [emptyIcon, emptyLabel, createButton, spinner, retryButton].forEach(emptyStack.addArrangedSubview)
         let emptyContainer = UIView()
         emptyContainer.addSubview(emptyStack)
         emptyStack.translatesAutoresizingMaskIntoConstraints = false
@@ -652,12 +652,15 @@ final class LibraryTagsTableController: UITableViewController {
     func render(_ next: LibraryTagsTable) {
         loadViewIfNeeded()
         model = next
+        let isInitialLoading = !next.hasLoadedData && next.loadError == nil
         createButton.isEnabled = !next.isSaving
         createButton.isHidden = !next.hasLoadedData
         retryButton.isHidden = next.loadError == nil
-        spinner.isHidden = next.hasLoadedData || !next.isLoading
+        emptyIcon.isHidden = isInitialLoading
+        emptyLabel.isHidden = isInitialLoading
+        spinner.isHidden = !isInitialLoading && !(next.hasLoadedData == false && next.isLoading)
         if spinner.isHidden { spinner.stopAnimating() } else { spinner.startAnimating() }
-        emptyLabel.text = next.loadError ?? NSLocalizedString(next.hasLoadedData ? "tags.empty.message" : "import.progress.message", comment: "")
+        emptyLabel.text = next.loadError ?? NSLocalizedString("tags.empty.message", comment: "")
         cloud.configure(tagUsages: next.tagUsages, onSelect: { [weak self] usage in self?.model?.onSelect(usage) })
         applyRows()
     }
