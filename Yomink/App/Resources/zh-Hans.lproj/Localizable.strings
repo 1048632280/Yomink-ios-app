@@ -425,7 +425,7 @@
 "import.batch.result.kept" = "已完成导入的书籍已保留。";
 "import.batch.result.compact" = "成功 %d · 重复 %d · 失败 %d";
 "import.batch.details" = "详情";
-"import.batch.alert.title" = "批量导入";
 "import.batch.viewDetails" = "查看详情";
 "import.batch.detailsTitle" = "导入详情";
 "import.batch.noFailures" = "没有导入失败的书籍";
+"import.batch.cancelRemaining" = "取消剩余导入";

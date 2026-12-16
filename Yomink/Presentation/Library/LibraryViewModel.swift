@@ -679,6 +679,9 @@ struct LibraryBatchImportOutcome {
     var errorMessage: String? = nil
 
     var hasWarning: Bool { wasCancelled || errorMessage != nil || summary.failedCount > 0 }
+    var isFullySuccessful: Bool {
+        !hasWarning && summary.duplicateCount == 0 && summary.importedCount == summary.totalCount
+    }
 
     var title: String {
         NSLocalizedString(wasCancelled ? "import.batch.result.cancelled" :

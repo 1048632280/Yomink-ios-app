@@ -3441,7 +3441,7 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testBatchNativeAlertHidesStatusAndKeepsBackgroundStatusHeightThroughCompletion() async throws {
+    func testBatchNativeAlertKeepsStatusVisibleAndSuccessfulSummaryOnlyHasDone() async throws {
         let fixture = try makeFileBackedBookFixture()
         let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         _ = try await ImportService(fileStore: fixture.fileStore, libraryRepository: base)
@@ -3485,9 +3485,9 @@ final class ReaderV2CoreTests: XCTestCase {
         try await waitForImportUI { alert(in: root) != nil && alert(in: root)?.isBeingPresented == false }
         let progressAlert = try XCTUnwrap(alert(in: root))
         XCTAssertEqual(progressAlert.preferredStyle, .alert)
-        XCTAssertEqual(progressAlert.actions.map(\.title), [NSLocalizedString("common.cancel", comment: ""), NSLocalizedString("import.batch.background", comment: "")])
+        XCTAssertEqual(progressAlert.actions.map(\.title), [NSLocalizedString("import.batch.cancelRemaining", comment: ""), NSLocalizedString("import.batch.background", comment: "")])
         let reservedTop = rowTop()
-        XCTAssertEqual(reservedTop - baselineTop, 44, accuracy: 1, "弹窗隐藏状态条内容但保留等高空间")
+        XCTAssertEqual(reservedTop - baselineTop, 44, accuracy: 1, "弹窗显示时顶部进度条保持显示和相同高度")
         NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
         let turn = expectation(description: "暂时失活后的界面更新")
         DispatchQueue.main.async { turn.fulfill() }
@@ -3504,10 +3504,12 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(rowTop(), scanningTop, accuracy: 1, "扫描与导入状态条高度一致")
         model.presentBatchImportCard()
         try await waitForImportUI { alert(in: root)?.message?.contains("New.txt") == true }
+        XCTAssertNil(alert(in: root)?.title)
+        XCTAssertEqual(alert(in: root)?.message, "New.txt\n1/1", "正文仅两行，不能插入空行或正在导入字样")
         XCTAssertEqual(rowTop(), reservedTop, accuracy: 1)
         await insertGate.release()
         try await waitForImportUI {
-            alert(in: root)?.actions.map(\.title) == [NSLocalizedString("common.done", comment: ""), NSLocalizedString("import.batch.viewDetails", comment: "")]
+            alert(in: root)?.actions.map(\.title) == [NSLocalizedString("common.done", comment: "")]
         }
         XCTAssertTrue(model.showsBatchImportCard)
         XCTAssertEqual(rowTop(), reservedTop, accuracy: 1)
@@ -3516,6 +3518,31 @@ final class ReaderV2CoreTests: XCTestCase {
         XCTAssertEqual(rowTop(), scanningTop, accuracy: 1, "完成态与导入态状态条高度一致")
         model.dismissBatchImportOutcome()
         try await waitForImportUI { abs(rowTop() - baselineTop) < 1 }
+    }
+
+    @MainActor
+    func testNativeImportAlertShortensLongFileNameAndKeepsTwoCompactLines() async throws {
+        let host = UIViewController()
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        let name = String(repeating: "很长的书名👩🏽‍💻", count: 30) + ".txt"
+        let presenter = LibraryImportAlertPresenter(isPresented: true,
+            progress: ImportBatchProgress(phase: .importing, processedCount: 11, totalCount: 80, currentFileName: name),
+            countText: "12/80", statusText: "正在导入", isCancelling: false, outcome: nil,
+            onCancel: {}, onMinimize: {}, onDone: {})
+        let coordinator = LibraryImportAlertPresenter.Coordinator(parent: presenter)
+        defer { coordinator.tearDown(); window.isHidden = true; window.rootViewController = nil }
+        coordinator.synchronize(from: host)
+        try await waitForImportUI { host.presentedViewController is UIAlertController && host.presentedViewController?.isBeingPresented == false }
+        let alert = try XCTUnwrap(host.presentedViewController as? UIAlertController)
+        let lines = try XCTUnwrap(alert.message).components(separatedBy: "\n")
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertTrue(try XCTUnwrap(lines.first).hasSuffix("…"))
+        XCTAssertTrue(name.hasPrefix(String(try XCTUnwrap(lines.first).dropLast())), "省略不能拆分组合字形")
+        XCTAssertEqual(lines.last, "12/80")
+        XCTAssertNil(alert.title)
+        XCTAssertEqual(alert.actions.first?.title, NSLocalizedString("import.batch.cancelRemaining", comment: ""))
     }
 
     @MainActor

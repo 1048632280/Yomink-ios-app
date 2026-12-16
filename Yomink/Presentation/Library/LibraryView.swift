@@ -246,12 +246,9 @@ struct LibraryView: View {
                 .ignoresSafeArea()
 
             VStack(spacing: 0) {
-                if viewModel.isBatchImporting || viewModel.batchImportOutcome != nil {
-                    // 弹窗期间只隐藏状态条内容，保留原高度，避免书架在遮罩下跳动。
+                if hasBatchImportStatus {
                     batchImportStatusBar
-                        .opacity(viewModel.isImporting || isBatchCardVisible ? 0 : 1)
-                        .allowsHitTesting(!viewModel.isImporting && !isBatchCardVisible)
-                        .accessibilityHidden(viewModel.isImporting || isBatchCardVisible)
+                        .transition(.move(edge: .top).combined(with: .opacity))
                 }
                 contentView
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -260,6 +257,7 @@ struct LibraryView: View {
                     selectionActionBar
                 }
             }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: hasBatchImportStatus)
             .disabled(viewModel.isImporting || isBatchCardVisible)
             .allowsHitTesting(!viewModel.isImporting && !isBatchCardVisible)
             .accessibilityHidden(viewModel.isImporting || isBatchCardVisible)
@@ -279,6 +277,7 @@ struct LibraryView: View {
                 countText: viewModel.importProgressCountText,
                 statusText: batchImportStatusText,
                 isCancelling: viewModel.isCancellingImport,
+                isPaused: viewModel.isBatchImportPaused,
                 outcome: viewModel.batchImportOutcome,
                 onCancel: viewModel.cancelBatchImport,
                 onMinimize: viewModel.minimizeBatchImport,
@@ -1045,6 +1044,8 @@ struct LibraryView: View {
 
     private var isBatchCardVisible: Bool { isShelfAtFront && viewModel.showsBatchImportCard }
 
+    private var hasBatchImportStatus: Bool { viewModel.isBatchImporting || viewModel.batchImportOutcome != nil }
+
     private var batchImportStatusText: String {
         if viewModel.isCancellingImport { return NSLocalizedString("import.batch.cancelling", comment: "") }
         if viewModel.isBatchImportPaused { return NSLocalizedString("import.batch.paused", comment: "") }
@@ -1101,12 +1102,14 @@ struct LibraryView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
-                Button(action: expandBatchImportCard) {
-                    Text("import.batch.details").fixedSize(horizontal: true, vertical: false).padding(.horizontal, 4)
-                        .frame(maxHeight: .infinity).contentShape(Rectangle())
+                if !outcome.isFullySuccessful {
+                    Button(action: expandBatchImportCard) {
+                        Text("import.batch.details").fixedSize(horizontal: true, vertical: false).padding(.horizontal, 4)
+                            .frame(maxHeight: .infinity).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("batch-import-details")
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("batch-import-details")
                 Button { viewModel.dismissBatchImportOutcome() } label: {
                     Image(systemName: "xmark").font(.caption).padding(.horizontal, 8)
                         .frame(maxHeight: .infinity).contentShape(Rectangle())

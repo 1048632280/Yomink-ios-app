@@ -502,6 +502,7 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
     let countText: String?
     let statusText: String
     let isCancelling: Bool
+    var isPaused = false
     let outcome: LibraryBatchImportOutcome?
     let onCancel: () -> Void
     let onMinimize: () -> Void
@@ -545,6 +546,7 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
         private var presented: UIViewController?
         private var kind: Kind?
         private var showsDetails = false
+        private var lastFileName: String?
         private var isDismissing = false
         private var awaitsActionDismissal = false
         private var isScheduled = false
@@ -627,7 +629,7 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
             } else {
                 let alert = UIAlertController(title: nil, message: nil, preferredStyle: .alert)
                 if desired == .progress {
-                    let cancel = UIAlertAction(title: NSLocalizedString("common.cancel", comment: ""), style: .cancel) { [weak self, weak controller] _ in
+                    let cancel = UIAlertAction(title: NSLocalizedString("import.batch.cancelRemaining", comment: ""), style: .cancel) { [weak self, weak controller] _ in
                         if let self, let controller { self.waitForActionDismissal(from: controller) }
                         self?.parent.onCancel()
                         self?.parent.onMinimize()
@@ -644,12 +646,14 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
                         if let self, let controller { self.waitForActionDismissal(from: controller) }
                         self?.parent.onDone()
                     })
-                    let details = UIAlertAction(title: NSLocalizedString("import.batch.viewDetails", comment: ""), style: .default) { [weak self, weak controller] _ in
-                        guard let self, let controller else { return }
-                        self.waitForActionDismissal(from: controller)
-                        self.showDetails(from: controller)
+                    if parent.outcome?.isFullySuccessful != true {
+                        let details = UIAlertAction(title: NSLocalizedString("import.batch.viewDetails", comment: ""), style: .default) { [weak self, weak controller] _ in
+                            guard let self, let controller else { return }
+                            self.waitForActionDismissal(from: controller)
+                            self.showDetails(from: controller)
+                        }
+                        alert.addAction(details)
                     }
-                    alert.addAction(details)
                 }
                 update(alert)
                 target = alert
@@ -680,14 +684,40 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
                 alert.title = outcome.title
                 alert.message = outcome.summaryMessage
             } else {
-                alert.title = NSLocalizedString("import.batch.alert.title", comment: "")
+                alert.title = nil
+                if parent.progress?.phase == .scanning { lastFileName = nil }
+                if let name = parent.progress?.currentFileName { lastFileName = name }
                 var lines: [String] = []
-                if let name = parent.progress?.currentFileName { lines.append(name) }
-                lines.append(parent.statusText)
-                if let count = parent.countText { lines.append(count) }
-                alert.message = lines.joined(separator: "\n\n")
+                if parent.progress?.phase != .scanning, let name = lastFileName {
+                    lines.append(Self.shortFileName(name))
+                }
+                if parent.isCancelling || parent.isPaused || parent.progress?.phase == .scanning {
+                    lines.append(parent.statusText)
+                } else if let count = parent.countText {
+                    lines.append(parent.progress?.phase == .downloading ? "\(parent.statusText) \(count)" : count)
+                } else { lines.append(parent.statusText) }
+                alert.message = lines.joined(separator: "\n")
                 alert.actions.first?.isEnabled = !parent.isCancelling
             }
+        }
+
+        private static func shortFileName(_ name: String) -> String {
+            let text = name.components(separatedBy: .newlines).joined(separator: " ")
+            // 系统 Alert 无行数接口，按保守的正文宽度预先省略；保留完整字符，不拆分组合字形。
+            let font = UIFont.preferredFont(forTextStyle: .body)
+            let width: CGFloat = min(220, max(80, UIScreen.main.bounds.width - 80))
+            let attributes: [NSAttributedString.Key: Any] = [.font: font]
+            guard (text as NSString).size(withAttributes: attributes).width > width else { return text }
+            let characters = Array(text)
+            var lower = 0
+            var upper = characters.count
+            while lower < upper {
+                let middle = (lower + upper + 1) / 2
+                let candidate = String(characters.prefix(middle)) + "…"
+                if (candidate as NSString).size(withAttributes: attributes).width <= width { lower = middle }
+                else { upper = middle - 1 }
+            }
+            return String(characters.prefix(lower)) + "…"
         }
 
         func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
