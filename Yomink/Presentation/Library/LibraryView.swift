@@ -855,10 +855,18 @@ struct LibraryView: View {
                 environment.cancelStartupReading()
                 activeSheet = .favoriteDetail(book)
             }, onCancelFavorite: cancelFavorite)
+            .background(LibraryPageStyle.background.ignoresSafeArea(.container, edges: .bottom))
     }
 
-    private var hasMoveTarget: Bool {
-        viewModel.canMoveSelection(to: nil) || viewModel.groups.contains { viewModel.canMoveSelection(to: $0.id) }
+    private var selectionMoveTargets: [LibrarySelectionMoveTarget] {
+        var targets: [LibrarySelectionMoveTarget] = []
+        if viewModel.canMoveSelection(to: nil) {
+            targets.append(LibrarySelectionMoveTarget(groupID: nil, title: NSLocalizedString("sidebar.ungrouped", comment: "")))
+        }
+        targets += viewModel.groups.filter { viewModel.canMoveSelection(to: $0.id) }.map {
+            LibrarySelectionMoveTarget(groupID: $0.id, title: $0.name)
+        }
+        return targets
     }
 
     private var selectionActionBar: some View {
@@ -874,26 +882,10 @@ struct LibraryView: View {
             )
             .disabled(viewModel.selectedBookIDs.isEmpty || viewModel.isExporting)
 
-            Menu {
-                if selectedScope != .ungrouped && viewModel.canMoveSelection(to: nil) {
-                    Button { moveSelectedBooks(to: nil) } label: { Text("sidebar.ungrouped") }
-                }
-
-                ForEach(viewModel.groups.filter { selectedScope != .group($0.id) && viewModel.canMoveSelection(to: $0.id) }) { group in
-                    Button {
-                        moveSelectedBooks(to: group.id)
-                    } label: {
-                        Text(verbatim: group.name)
-                    }
-                }
-            } label: {
-                Text("library.selection.move")
-                    .frame(maxWidth: .infinity, minHeight: 54)
-            }
-            .foregroundColor(
-                viewModel.selectedBookIDs.isEmpty ? Color(.tertiaryLabel) : .accentColor
-            )
-            .disabled(viewModel.selectedBookIDs.isEmpty || !hasMoveTarget)
+            LibrarySelectionMoveButton(targets: selectionMoveTargets,
+                isEnabled: !viewModel.isBusy && !viewModel.selectedBookIDs.isEmpty,
+                onMove: { moveSelectedBooks(to: $0) })
+                .frame(maxWidth: .infinity, minHeight: 54, maxHeight: 54)
 
             Button {
                 viewModel.invertSelection()

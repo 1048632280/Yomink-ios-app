@@ -155,13 +155,13 @@ struct LibrarySettings: Codable, Equatable, Sendable {
 
     static var `default`: LibrarySettings {
         LibrarySettings(
-            viewMode: .list,
+            viewMode: .grid,
             sortOrder: .lastReadAt
         )
     }
 
     init(
-        viewMode: ViewMode = .list,
+        viewMode: ViewMode = .grid,
         sortOrder: SortOrder = .lastReadAt,
         appearance: Appearance = .system,
         resumesLastBookOnLaunch: Bool = false
@@ -176,7 +176,7 @@ struct LibrarySettings: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         appearance = try container.decodeIfPresent(Appearance.self, forKey: .appearance) ?? .system
         resumesLastBookOnLaunch = try container.decodeIfPresent(Bool.self, forKey: .resumesLastBookOnLaunch) ?? false
-        viewMode = (try? container.decodeIfPresent(ViewMode.self, forKey: .viewMode)) ?? .list
+        viewMode = (try? container.decodeIfPresent(ViewMode.self, forKey: .viewMode)) ?? .grid
         sortOrder = (try? container.decodeIfPresent(SortOrder.self, forKey: .sortOrder)) ?? .lastReadAt
     }
 }

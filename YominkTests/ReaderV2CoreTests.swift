@@ -8,6 +8,37 @@ import UniformTypeIdentifiers
 
 final class ReaderV2CoreTests: XCTestCase {
     @MainActor
+    func testStorageLoadingAndLoadedContentKeepSameNativeListAndNavigation() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let repository = ModuleReviewRepository(base: base, storageReadGate: gate)
+        let host = UIHostingController(rootView: StorageManagementPage(repository: repository, fileStore: fixture.fileStore,
+            onOpenBook: { _ in }, onLibraryChanged: {}))
+        let navigation = UINavigationController(rootViewController: host)
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        func lists(_ view: UIView) -> [UIScrollView] {
+            if view is UITableView || view is UICollectionView { return [view as! UIScrollView] }
+            return view.subviews.flatMap { lists($0) }
+        }
+        try await waitForReviewGate(gate)
+        try await waitForImportUI { !lists(host.view).isEmpty }
+        let list = try XCTUnwrap(lists(host.view).first)
+        await gate.release()
+        try await waitForImportUI {
+            if let table = list as? UITableView { return table.numberOfSections >= 3 }
+            return ((list as? UICollectionView)?.numberOfSections ?? 0) >= 3
+        }
+        XCTAssertTrue(lists(host.view).contains { $0 === list }, "统计完成应在原列表内展示，不能更换整个页面")
+        XCTAssertEqual(navigation.viewControllers.count, 1)
+        XCTAssertTrue(navigation.topViewController === host)
+    }
+
+    @MainActor
     func testStorageLoadFailureCanRetryAndStaleGroupFilterResets() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
@@ -349,40 +380,7 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testGridInsertionPlanAddsOneBookAtATimeAndRebasesOnDeletionAndReorder() {
-        let books = (0..<8).map { index in
-            Book(id: UUID(), title: "队列 \(index)", author: nil, intro: nil, fileName: "\(index).txt",
-                fileSize: 10, encoding: "utf-8", wordCount: 10, importedAt: Date(), lastReadAt: nil,
-                groupID: nil, progressPercentage: 0, contentHash: nil, sourcePath: "\(index).txt")
-        }
-        var displayed = Array(books[4...])
-        for nextIndex in stride(from: 3, through: 0, by: -1) {
-            let previous = displayed
-            displayed = BookShelfGridController.nextDisplayedBooks(current: displayed, latest: books, stepsInsertions: true)
-            XCTAssertEqual(displayed.map(\.id), Array(books[nextIndex...]).map(\.id))
-            XCTAssertEqual(displayed.count, previous.count + 1)
-            XCTAssertEqual(Array(displayed.dropFirst()).map(\.id), previous.map(\.id), "每次旧书严格顺延一格")
-        }
-        let pinnedCurrent = [books[0], books[6], books[7]]
-        let pinnedLatest = [books[0], books[4], books[5], books[6], books[7]]
-        let pinnedStep = BookShelfGridController.nextDisplayedBooks(current: pinnedCurrent, latest: pinnedLatest, stepsInsertions: true)
-        XCTAssertEqual(pinnedStep.map(\.id), [books[0], books[5], books[6], books[7]].map(\.id),
-            "新书插在仓储排序指定的位置，不能越过已置顶的书")
-        let deleted = [books[0], books[7]]
-        XCTAssertEqual(BookShelfGridController.nextDisplayedBooks(current: displayed, latest: deleted, stepsInsertions: true), deleted)
-        let reordered = Array(books.reversed())
-        XCTAssertEqual(BookShelfGridController.nextDisplayedBooks(current: displayed, latest: reordered, stepsInsertions: true), reordered)
-        XCTAssertEqual(BookShelfGridController.nextDisplayedBooks(current: [books[7]], latest: books, stepsInsertions: false), books,
-            "切组、离屏或减弱动态时直接显示最新数据，不积压不可见动画")
-        let layout = BookShelfGridLayout()
-        for y in [CGFloat(0), 300, 900] {
-            XCTAssertEqual(layout.targetContentOffset(forProposedContentOffset: CGPoint(x: 0, y: y)).y, y,
-                "布局不能补偿行高或改写滚动目标")
-        }
-    }
-
-    @MainActor
-    func testNativeGridSerializesRapidInsertionsWhileAllowingScrollAndKeepsLatestContext() async throws {
+    func testNativeGridAppliesCompleteBatchesWhileAllowingScrollAndKeepsLatestContext() async throws {
         let controller = BookShelfGridController()
         let interactionCollection = ShelfGridInteractionTestCollection(frame: .zero,
             collectionViewLayout: controller.collectionViewLayout)
@@ -417,7 +415,7 @@ final class ReaderV2CoreTests: XCTestCase {
         let settled = expectation(description: "等待串行集合视图动画完成")
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { settled.fulfill() }
         await fulfillment(of: [settled], timeout: 2)
-        XCTAssertEqual(collection.contentOffset.y, 950, accuracy: 1, "逐本插入不能修改用户当前偏移")
+        XCTAssertEqual(collection.contentOffset.y, 950, accuracy: 1, "整批重排不能修改用户当前偏移")
         XCTAssertTrue(collection.isTracking, "手势未结束时，插入动画也必须全部执行完成")
         interactionCollection.simulatesTracking = false
         XCTAssertTrue(collection.isScrollEnabled)
@@ -508,38 +506,104 @@ final class ReaderV2CoreTests: XCTestCase {
             XCTAssertTrue(ring.isHidden, "复用到非多选态不能残留白底环")
             XCTAssertTrue(child.children.isEmpty, "原生 cell 不能嵌套 UIHostingController")
             XCTAssertTrue(cell.gestureRecognizers?.isEmpty ?? true)
+            book.pinnedAt = Date()
+            cell.configure(book: book, isSelecting: true, isSelected: false, hasSelection: true, isBusy: false)
+            cell.layoutIfNeeded()
+            XCTAssertEqual(cell.contentView.alpha, 1)
+            XCTAssertEqual(title.alpha, 0.82, accuracy: 0.001)
+            XCTAssertTrue(cell.contentView.subviews.compactMap { $0 as? UIImageView }.allSatisfy { $0.alpha == 1 })
+            XCTAssertTrue(cell.accessibilityLabel?.contains(NSLocalizedString("library.pin", comment: "")) == true)
         }
     }
 
     @MainActor
-    func testGridLargeBacklogCatchesUpThenKeepsLatestNineSingleBookAnimations() {
-        let books = (0..<205).map { index in
-            Book(id: UUID(), title: "积压 \(index)", author: nil, intro: nil, fileName: "\(index).txt",
-                fileSize: 10, encoding: "utf-8", wordCount: 10, importedAt: Date(), lastReadAt: nil,
-                groupID: nil, progressPercentage: 0, contentHash: nil, sourcePath: "\(index).txt")
+    func testGridPreparedCellClearsSelectionWhenDisplayedAfterExitAndReuse() async throws {
+        let book = makeBookFixture().book
+        let controller = BookShelfGridController()
+        controller.render(BookShelfGrid(books: [book], positionContext: "all", isSelecting: true, selectedIDs: [book.id]))
+        let collection = try XCTUnwrap(controller.collectionView)
+        try await waitForImportUI { collection.numberOfItems(inSection: 0) == 1 }
+        let cell = BookShelfGridCell(frame: CGRect(x: 0, y: 0, width: 110, height: 240))
+        cell.configure(book: book, isSelecting: true, isSelected: true, hasSelection: true, isBusy: false)
+        controller.render(BookShelfGrid(books: [book], positionContext: "all"))
+        controller.collectionView(collection, willDisplay: cell, forItemAt: IndexPath(item: 0, section: 0))
+        XCTAssertFalse(cell.accessibilityTraits.contains(.selected))
+        XCTAssertTrue(cell.contentView.subviews.compactMap { $0 as? UIImageView }.allSatisfy(\.isHidden),
+            "预配置后才取消多选的格子在显示时必须清除旧标记")
+        cell.configure(book: book, isSelecting: true, isSelected: true, hasSelection: true, isBusy: false)
+        cell.prepareForReuse()
+        XCTAssertTrue(cell.contentView.subviews.compactMap { $0 as? UIImageView }.allSatisfy(\.isHidden))
+        XCTAssertEqual(cell.contentView.alpha, 1)
+    }
+
+    @MainActor
+    func testGridRowsFollowActualTitleHeightAndLargeImportHasNoReplayQueue() async throws {
+        let books = (0..<200).map { index in
+            Book(id: UUID(), title: index < 3 ? "短书名" : String(repeating: "两行中文标题", count: 5),
+                author: nil, intro: nil, fileName: "\(index).txt", fileSize: 10, encoding: "utf-8", wordCount: 10,
+                importedAt: Date(), lastReadAt: nil, groupID: nil, progressPercentage: 0, contentHash: nil, sourcePath: "\(index).txt")
         }
-        var displayed = Array(books[200...])
-        displayed = BookShelfGridController.nextDisplayedBooks(current: displayed, latest: books, stepsInsertions: true)
-        XCTAssertEqual(displayed.map(\.id), Array(books[9...]).map(\.id))
-        for next in stride(from: 8, through: 0, by: -1) {
-            let previous = displayed
-            displayed = BookShelfGridController.nextDisplayedBooks(current: displayed, latest: books, stepsInsertions: true)
-            XCTAssertEqual(displayed.count, previous.count + 1)
-            XCTAssertEqual(displayed.map(\.id), Array(books[next...]).map(\.id))
+        let controller = BookShelfGridController()
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 700))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        controller.render(BookShelfGrid(books: Array(books.prefix(6)), positionContext: "all"))
+        controller.view.layoutIfNeeded()
+        let collection = try XCTUnwrap(controller.collectionView)
+        try await waitForImportUI { collection.numberOfItems(inSection: 0) == 6 }
+        let first = controller.collectionView(collection, layout: collection.collectionViewLayout, sizeForItemAt: IndexPath(item: 0, section: 0))
+        let second = controller.collectionView(collection, layout: collection.collectionViewLayout, sizeForItemAt: IndexPath(item: 3, section: 0))
+        XCTAssertLessThan(first.height, second.height, "整行单行标题不能仍预留两行空间")
+        controller.render(BookShelfGrid(books: books, positionContext: "all"))
+        let source = try XCTUnwrap(collection.dataSource as? UICollectionViewDiffableDataSource<Int, UUID>)
+        try await waitForImportUI { source.snapshot().itemIdentifiers.count == 200 }
+        XCTAssertEqual(source.snapshot().itemIdentifiers, books.map(\.id), "整批直接跟上实际数据，不补播200本")
+        XCTAssertEqual(controller.view.backgroundColor, .systemGray6)
+        XCTAssertEqual(collection.backgroundView?.backgroundColor, .systemGray6)
+    }
+
+    @MainActor
+    func testNativeMoveMenuUpdatesSelectionMovesBookAndClearsGridSelection() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let group = try await repository.createGroup(name: "移动到这里")
+        let model = LibraryViewModel()
+        await model.loadBooks(repository: repository, scope: .ungrouped)
+        model.beginSelection(with: book.id)
+        let button = LibrarySelectionMoveButton(targets: [LibrarySelectionMoveTarget(groupID: group.id, title: group.name)],
+            isEnabled: true, onMove: { model.moveSelectedBooks(to: $0, repository: repository) })
+        let root = UIHostingController(rootView: button.frame(width: 180, height: 54))
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        func buttons(_ view: UIView) -> [UIButton] {
+            (view as? UIButton).map { [$0] } ?? view.subviews.flatMap { buttons($0) }
         }
-        XCTAssertEqual(displayed, books)
-        let atThreshold = BookShelfGridController.nextDisplayedBooks(current: Array(books[25...]), latest: books, stepsInsertions: true)
-        XCTAssertEqual(atThreshold.count, books.count - 24, "积压恰好25本仍逐本播放")
-        let aboveThreshold = BookShelfGridController.nextDisplayedBooks(current: Array(books[26...]), latest: books, stepsInsertions: true)
-        XCTAssertEqual(aboveThreshold.count, books.count - 9)
-        let reordered = Array(books.reversed())
-        XCTAssertEqual(BookShelfGridController.nextDisplayedBooks(current: displayed, latest: reordered, stepsInsertions: true), reordered)
+        try await waitForImportUI { buttons(root.view).contains { $0.accessibilityIdentifier == "library-selection-move" } }
+        let native = try XCTUnwrap(buttons(root.view).first { $0.accessibilityIdentifier == "library-selection-move" })
+        XCTAssertTrue(native.showsMenuAsPrimaryAction)
+        XCTAssertTrue(native.isEnabled)
+        XCTAssertEqual(native.menu?.children.map(\.title), [group.name])
+        let coordinator = LibrarySelectionMoveButton.Coordinator(parent: button)
+        coordinator.move(to: group.id)
+        try await waitForImportUI { !model.isMutating && !model.isSelecting }
+        XCTAssertTrue(model.books.isEmpty)
+        XCTAssertTrue(model.selectedBookIDs.isEmpty)
+        let moved = try await repository.fetchBooks(scope: .group(group.id), sortOrder: .importedAt)
+        XCTAssertEqual(moved.map(\.id), [book.id])
+        coordinator.parent = LibrarySelectionMoveButton(targets: [], isEnabled: false, onMove: { _ in XCTFail("旧菜单不能再执行移动") })
+        coordinator.move(to: group.id)
     }
 
     @MainActor
     func testShelfSelectionBarResizesViewportAndLastRowCanScrollAboveIt() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        try await repository.saveLibrarySettings(LibrarySettings(viewMode: .list))
         let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
         for index in 0..<16 {
             _ = try await repository.insertImportedBook(ImportedBookDraft(
@@ -2675,6 +2739,7 @@ final class ReaderV2CoreTests: XCTestCase {
     func testSharedImportMatchesInternalFormAndShelfHasNoRefreshControl() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        try await repository.saveLibrarySettings(LibrarySettings(viewMode: .list))
         let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
         let source = fixture.fileStore.contentURL(for: fixture.book.id)
         _ = try await service.importBook(from: source)
@@ -3643,6 +3708,7 @@ final class ReaderV2CoreTests: XCTestCase {
     func testBatchNativeAlertKeepsStatusVisibleAndSuccessfulSummaryOnlyHasDone() async throws {
         let fixture = try makeFileBackedBookFixture()
         let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        try await base.saveLibrarySettings(LibrarySettings(viewMode: .list))
         _ = try await ImportService(fileStore: fixture.fileStore, libraryRepository: base)
             .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let hashGate = ModuleReviewGate()

@@ -188,9 +188,12 @@ struct StorageBookManagementCard: View {
     @Environment(\.sizeCategory) private var sizeCategory
     let repository: any LibraryRepository
     let fileStore: AppFileStore
-    let snapshot: StorageUsageSnapshot
-    private var books: [StorageBookUsage] { snapshot.books }
-    private var groups: [BookGroup] { snapshot.groups }
+    let snapshot: StorageUsageSnapshot?
+    var isLoading = false
+    var errorMessage: String? = nil
+    var onRetry: () -> Void = {}
+    private var books: [StorageBookUsage] { snapshot?.books ?? [] }
+    private var groups: [BookGroup] { snapshot?.groups ?? [] }
     @Binding var sort: StorageBookSort
     @Binding var filter: StorageBookFilter
     @State private var selectedBook: StorageBookUsage?
@@ -207,46 +210,64 @@ struct StorageBookManagementCard: View {
     var body: some View {
         let visibleBooks = self.visibleBooks
         LibraryGroupedList {
-            Section("storage.usage.title") {
-                StorageUsageChartCard(snapshot: snapshot)
-                    .listRowInsets(EdgeInsets())
+            if let snapshot {
+                Section("storage.usage.title") {
+                    StorageUsageChartCard(snapshot: snapshot)
+                        .listRowInsets(EdgeInsets())
+                        .libraryGroupedRow()
+                }
+                Section("storage.dashboard.title") {
+                    StorageDashboardCard(snapshot: snapshot)
+                        .listRowInsets(EdgeInsets())
+                        .libraryGroupedRow()
+                }
+                Section("storage.books.title") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if sizeCategory.isAccessibilityCategory {
+                            VStack(spacing: 10) { selectors }
+                        } else {
+                            HStack(spacing: 10) { selectors }
+                        }
+                    }
+                    .padding(.vertical, LibraryPageStyle.cardInset)
+                    .listRowSeparator(.hidden)
                     .libraryGroupedRow()
-            }
-            Section("storage.dashboard.title") {
-                StorageDashboardCard(snapshot: snapshot)
-                    .listRowInsets(EdgeInsets())
-                    .libraryGroupedRow()
-            }
-            Section("storage.books.title") {
-                VStack(alignment: .leading, spacing: 12) {
-                    if sizeCategory.isAccessibilityCategory {
-                        VStack(spacing: 10) { selectors }
+                    if visibleBooks.isEmpty {
+                        Text("storage.books.empty")
+                            .font(.subheadline).foregroundColor(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 86)
+                            .listRowSeparator(.hidden)
+                            .libraryGroupedRow()
                     } else {
-                        HStack(spacing: 10) { selectors }
+                        ForEach(visibleBooks) { book in
+                            Button { selectedBook = book } label: {
+                                HStack {
+                                    StorageBookUsageRow(book: book)
+                                    Image(systemName: "chevron.right")
+                                        .font(.footnote.weight(.semibold))
+                                        .foregroundColor(Color(uiColor: .tertiaryLabel))
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .libraryGroupedRow()
+                        }
                     }
                 }
-                .padding(.vertical, LibraryPageStyle.cardInset)
-                .listRowSeparator(.hidden)
-                .libraryGroupedRow()
-                if visibleBooks.isEmpty {
-                    Text("storage.books.empty")
-                        .font(.subheadline).foregroundColor(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 86)
-                        .listRowSeparator(.hidden)
-                        .libraryGroupedRow()
-                } else {
-                    ForEach(visibleBooks) { book in
-                        Button { selectedBook = book } label: {
-                            HStack {
-                                StorageBookUsageRow(book: book)
-                                Image(systemName: "chevron.right")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundColor(Color(uiColor: .tertiaryLabel))
-                            }
+            } else {
+                Section {
+                    VStack(spacing: 12) {
+                        if isLoading {
+                            ProgressView()
+                            Text("storage.loading").foregroundColor(.secondary)
+                        } else if let errorMessage {
+                            Text(verbatim: errorMessage).foregroundColor(.secondary)
+                            Button("bootstrap.retry", action: onRetry).buttonStyle(.borderedProminent)
                         }
-                        .buttonStyle(.plain)
-                        .libraryGroupedRow()
                     }
+                    .font(.subheadline)
+                    .frame(maxWidth: .infinity, minHeight: 86)
+                    .listRowSeparator(.hidden)
+                    .libraryGroupedRow()
                 }
             }
         }
@@ -747,27 +768,6 @@ private struct StorageBookActionRow: View {
         .frame(maxWidth: .infinity, minHeight: LibraryPageStyle.rowHeight, alignment: .leading)
         .background(LibraryPageStyle.surface)
         .contentShape(Rectangle())
-    }
-}
-
-struct StorageLoadingCard: View {
-    let isLoading: Bool
-    let errorMessage: String?
-    let onRetry: () -> Void
-
-    var body: some View {
-        VStack(spacing: 12) {
-            if isLoading {
-                ProgressView()
-                Text("storage.loading").font(.subheadline).foregroundColor(.secondary)
-            } else if let errorMessage {
-                Text(verbatim: errorMessage).font(.subheadline).foregroundColor(.secondary)
-                    .multilineTextAlignment(.center)
-                Button("bootstrap.retry", action: onRetry).buttonStyle(.borderedProminent)
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: 180)
-        .libraryCardStyle()
     }
 }
 

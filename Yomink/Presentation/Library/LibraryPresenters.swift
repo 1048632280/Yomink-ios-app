@@ -121,6 +121,9 @@ private struct LibraryNavigationObserver: UIViewControllerRepresentable {
                 ancestor = current.parent
             }
             guard let root = ancestor else { return }
+            // 书架的 UIKit 根视图同样覆盖底部安全区，避免桥接视图外露系统白底。
+            root.viewIfLoaded?.backgroundColor = .systemGray6
+            navigation.view.backgroundColor = .systemGray6
             transitions.install(on: navigation, root: root)
             transitions.rootDrawerOffset = drawerOffset
             let height = navigation.navigationBar.bounds.height

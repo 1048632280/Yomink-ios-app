@@ -217,6 +217,18 @@ final class AppDatabaseConstraintsTests: XCTestCase {
         XCTAssertEqual(reset.widgetVisibility, defaults)
     }
 
+    func testLibraryDefaultsToGridWithoutOverwritingSavedListPreference() async throws {
+        XCTAssertEqual(LibrarySettings.default.viewMode, .grid)
+        XCTAssertEqual(LibrarySettings().viewMode, .grid)
+        XCTAssertEqual(try JSONDecoder().decode(LibrarySettings.self, from: Data("{}".utf8)).viewMode, .grid)
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let initial = try await repository.fetchLibrarySettings()
+        XCTAssertEqual(initial.viewMode, .grid)
+        try await repository.saveLibrarySettings(LibrarySettings(viewMode: .list))
+        let saved = try await repository.fetchLibrarySettings()
+        XCTAssertEqual(saved.viewMode, .list)
+    }
+
     func testLibraryPreferencesRoundTripAndExistingSettingsUseNewDefaults() async throws {
         let original = try JSONDecoder().decode(LibrarySettings.self, from: Data(#"{"viewMode":"grid","sortOrder":"importedAt"}"#.utf8))
         XCTAssertEqual(original.viewMode, .grid)

@@ -21,22 +21,15 @@ struct StorageManagementPage: View {
     var body: some View {
         ZStack {
             LibraryPageStyle.background.ignoresSafeArea()
-            if let snapshot = model.snapshot {
-                StorageBookManagementCard(repository: repository, fileStore: fileStore, snapshot: snapshot,
-                    sort: $model.sort, filter: $model.filter, onOpenBook: onOpenBook,
-                    onDeleteBook: { book in
-                        try await model.deleteBook(book)
-                        onLibraryChanged()
-                    })
-                    .disabled(model.isDeleting)
-                    .refreshable { await model.reloadStorage() }
-            } else {
-                StorageLoadingCard(isLoading: model.isLoading, errorMessage: model.loadError) {
-                    model.refresh()
-                }
-                .padding(.horizontal, LibraryPageStyle.horizontalInset)
-                .padding(.vertical, LibraryPageStyle.topInset)
-            }
+            StorageBookManagementCard(repository: repository, fileStore: fileStore, snapshot: model.snapshot,
+                isLoading: model.isLoading, errorMessage: model.loadError, onRetry: model.refresh,
+                sort: $model.sort, filter: $model.filter, onOpenBook: onOpenBook,
+                onDeleteBook: { book in
+                    try await model.deleteBook(book)
+                    onLibraryChanged()
+                })
+                .disabled(model.isDeleting)
+                .refreshable { await model.reloadStorage() }
         }
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("storage.title")
