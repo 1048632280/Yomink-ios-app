@@ -1,0 +1,1641 @@
+import XCTest
+import Combine
+import CoreText
+import UIKit
+import SwiftUI
+import UniformTypeIdentifiers
+@testable import Yomink
+
+final class ReaderPaginationTests: ReaderV2TestCase {
+
+    @MainActor
+    func testProgressWriterFinishesOpenRegistrationAfterOwnerAndWaiterExit() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let chapters = try await repository.fetchChapters(bookID: book.id)
+        let chapter = try XCTUnwrap(chapters.first)
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: repository, progressSaveGate: gate)
+        var writer: ReaderProgressWriter? = ReaderProgressWriter(repository: delayed, openedAt: Date(timeIntervalSince1970: 1234))
+        let first = try XCTUnwrap(writer).save(ReadingProgress(bookID: book.id, chapterID: chapter.id, chapterOffset: 0, globalProgress: 0))
+        try await waitForReviewGate(gate)
+        let final = try XCTUnwrap(writer).save(ReadingProgress(bookID: book.id, chapterID: chapter.id, chapterOffset: 9, globalProgress: 0.5))
+        let waiter = Task { try await first.value }
+        waiter.cancel()
+        writer = nil
+        await gate.release()
+        try await final.value
+        _ = await waiter.result
+        let progress = try await repository.fetchReadingProgress(bookID: book.id)
+        let history = try await repository.fetchReadingHistory(limit: 30)
+        XCTAssertEqual(progress?.chapterOffset, 9, "退出保存必须排在旧快照后面")
+        XCTAssertEqual(history.first?.book.id, book.id)
+        XCTAssertEqual(history.first?.readAt, Date(timeIntervalSince1970: 1234))
+    }
+
+    @MainActor
+    func testProgressWriterRetriesFailedOpenRegistrationWithoutDuplicateHistory() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let database = try AppDatabase.inMemory()
+        let repository = GRDBLibraryRepository(database: database)
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let progress = ReadingProgress(bookID: book.id, chapterID: nil, chapterOffset: 0, globalProgress: 0)
+        let writer = ReaderProgressWriter(repository: repository, openedAt: Date())
+        try await database.writer.write { db in
+            try db.execute(sql: "CREATE TRIGGER reject_open BEFORE INSERT ON reading_history BEGIN SELECT RAISE(ABORT, '测试登记失败'); END")
+        }
+        do {
+            try await writer.save(progress).value
+            XCTFail("首次登记必须失败")
+        } catch {}
+        try await database.writer.write { db in try db.execute(sql: "DROP TRIGGER reject_open") }
+        try await writer.save(progress).value
+        try await database.writer.write { db in
+            try db.execute(sql: "CREATE TRIGGER reject_duplicate_open BEFORE INSERT ON reading_history BEGIN SELECT RAISE(ABORT, '不能重复登记'); END")
+        }
+        try await writer.save(progress).value
+        let history = try await repository.fetchReadingHistory(limit: 30)
+        XCTAssertEqual(history.first?.book.id, book.id)
+    }
+
+    @MainActor
+    func testProgressWriterSkipsUnchangedSuccessfulSavesAndRetriesFailedSave() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let database = try AppDatabase.inMemory()
+        let repository = GRDBLibraryRepository(database: database)
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let writer = ReaderProgressWriter(repository: repository, openedAt: Date())
+        let initial = ReadingProgress(bookID: book.id, chapterID: nil, chapterOffset: 0, globalProgress: 0)
+        try await writer.save(initial).value
+        try await database.writer.write { db in
+            try db.execute(sql: "CREATE TRIGGER reject_progress BEFORE UPDATE ON reading_progress BEGIN SELECT RAISE(ABORT, '测试重复或失败写入'); END")
+        }
+        // 已成功的同一位置不应再触发任何更新。
+        try await writer.save(initial).value
+        let moved = ReadingProgress(bookID: book.id, chapterID: nil, chapterOffset: 5, globalProgress: 0.5)
+        do { try await writer.save(moved).value; XCTFail("变化的位置应尝试写入并报告失败") }
+        catch { }
+        try await database.writer.write { db in try db.execute(sql: "DROP TRIGGER reject_progress") }
+        try await writer.save(moved).value
+        let saved = try await repository.fetchReadingProgress(bookID: book.id)
+        XCTAssertEqual(saved?.chapterOffset, 5, "失败的请求不能被当成已经保存")
+    }
+
+    @MainActor
+    func testProgressWriterCoalescesQueuedSnapshotsAndReportsLatestFailureToAllWaiters() async throws {
+        for failsFinalSave in [false, true] {
+            let fixture = try makeFileBackedBookFixture()
+            let database = try AppDatabase.inMemory()
+            let repository = GRDBLibraryRepository(database: database)
+            let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+                .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            let gate = ModuleReviewGate()
+            addTeardownBlock { await gate.release() }
+            let delayed = ModuleReviewRepository(base: repository, progressSaveGate: gate)
+            let writer = ReaderProgressWriter(repository: delayed, openedAt: Date())
+            let rejectedOffset = failsFinalSave ? 9 : 0
+            try await database.writer.write { db in
+                try db.execute(sql: "CREATE TRIGGER reject_snapshot BEFORE UPDATE ON reading_progress WHEN NEW.chapterOffset = \(rejectedOffset) BEGIN SELECT RAISE(ABORT, '测试进度失败'); END")
+            }
+            let first = writer.save(ReadingProgress(bookID: book.id, chapterID: nil, chapterOffset: 0, globalProgress: 0))
+            try await waitForReviewGate(gate)
+            var waiters = [first]
+            for offset in 1...9 {
+                waiters.append(writer.save(ReadingProgress(bookID: book.id, chapterID: nil,
+                    chapterOffset: Int64(offset), globalProgress: Double(offset) / 10)))
+            }
+            await gate.release()
+            // 连最早的等待者也必须等最新快照落盘，不得在被覆盖的中间位置提前完成。
+            for waiter in waiters {
+                do {
+                    try await waiter.value
+                    XCTAssertFalse(failsFinalSave, "最新写入失败必须传递给所有等待者")
+                } catch {
+                    XCTAssertTrue(failsFinalSave, "旧快照失败不能阻止已排队的最新快照")
+                }
+                let stored = try await repository.fetchReadingProgress(bookID: book.id)
+                XCTAssertEqual(stored?.chapterOffset, failsFinalSave ? 0 : 9)
+            }
+            let entries = await gate.entries
+            XCTAssertEqual(entries, 2, "只应尝试在途快照和最后一份快照，不逐条写入中间进度")
+            try await database.writer.write { db in try db.execute(sql: "DROP TRIGGER reject_snapshot") }
+            try await writer.save(ReadingProgress(bookID: book.id, chapterID: nil, chapterOffset: 9, globalProgress: 0.9)).value
+            let stored = try await repository.fetchReadingProgress(bookID: book.id)
+            XCTAssertEqual(stored?.chapterOffset, 9)
+            let finalEntries = await gate.entries
+            XCTAssertEqual(finalEntries, failsFinalSave ? 3 : 2, "失败可重试，成功快照不重复写入")
+            let history = try await repository.fetchReadingHistory(limit: 30)
+            XCTAssertEqual(history.filter { $0.book.id == book.id }.count, 1)
+        }
+    }
+
+    @MainActor
+    func testPreloaderCancelledTaskCannotClearReplacement() async throws {
+        let preloader = ReaderChapterPreloader()
+        let oldGate = ModuleReviewGate()
+        let newGate = ModuleReviewGate()
+        addTeardownBlock { await oldGate.release(); await newGate.release() }
+        let oldReturned = expectation(description: "旧预加载返回")
+        let newLoaded = expectation(description: "新预加载完成")
+        var loadedCount = 0
+        preloader.load(1) {
+            await oldGate.wait()
+            oldReturned.fulfill()
+            return ReaderDivisionResult(pages: [])
+        } onLoaded: { _ in
+            XCTFail("取消的预加载不能回写")
+        } onError: { _ in XCTFail("取消不应报告错误") }
+        for _ in 0..<200 {
+            let entered = await oldGate.entered
+            if entered { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        preloader.cancelAll()
+        preloader.load(1) {
+            await newGate.wait()
+            return ReaderDivisionResult(pages: [])
+        } onLoaded: { _ in
+            loadedCount += 1
+            newLoaded.fulfill()
+        } onError: { _ in XCTFail("替代任务不应失败") }
+        await oldGate.release()
+        await fulfillment(of: [oldReturned], timeout: 2)
+        XCTAssertTrue(preloader.isLoading(1))
+        await newGate.release()
+        await fulfillment(of: [newLoaded], timeout: 2)
+        XCTAssertEqual(loadedCount, 1)
+        XCTAssertFalse(preloader.isLoading(1))
+    }
+
+    @MainActor
+    func testPreloaderForegroundWaitersShareResultWithoutCancellingEachOther() async throws {
+        let preloader = ReaderChapterPreloader()
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let started = expectation(description: "共享分页开始")
+        let joining = expectation(description: "前台开始等待")
+        let loaded = expectation(description: "预加载交付结果")
+        var operationCount = 0
+        var deliveryCount = 0
+        preloader.load(2) {
+            operationCount += 1
+            started.fulfill()
+            await gate.wait()
+            return ReaderDivisionResult(pages: [], pageSize: CGSize(width: 240, height: 300))
+        } onLoaded: { _ in
+            deliveryCount += 1
+            loaded.fulfill()
+        } onError: { _ in XCTFail("等待者取消不能影响共享分页") }
+        await fulfillment(of: [started], timeout: 2)
+        let cancelledWaiter = Task { @MainActor in
+            joining.fulfill()
+            return try await preloader.resultIfLoading(2)
+        }
+        await fulfillment(of: [joining], timeout: 2)
+        cancelledWaiter.cancel()
+        let foregroundJoining = expectation(description: "第二个等待者加入")
+        let foreground = Task { @MainActor in
+            foregroundJoining.fulfill()
+            return try await preloader.resultIfLoading(2)
+        }
+        await fulfillment(of: [foregroundJoining], timeout: 2)
+        await gate.release()
+        let result = try await foreground.value
+        XCTAssertEqual(try XCTUnwrap(result).pageSize, CGSize(width: 240, height: 300))
+        do {
+            _ = try await cancelledWaiter.value
+            XCTFail("取消的等待者不能交付页面")
+        } catch is CancellationError {} catch { XCTFail("应返回取消错误：\(error)") }
+        await fulfillment(of: [loaded], timeout: 2)
+        XCTAssertEqual(operationCount, 1)
+        XCTAssertEqual(deliveryCount, 1)
+        XCTAssertFalse(preloader.isLoading(2))
+    }
+
+    @MainActor
+    func testPreloaderJoinPropagatesFailureAndEviction() async throws {
+        for evicted in [false, true] {
+            let preloader = ReaderChapterPreloader()
+            let gate = ModuleReviewGate()
+            addTeardownBlock { await gate.release() }
+            let started = expectation(description: "分页开始")
+            let joining = expectation(description: "等待分页结果")
+            var errors = 0
+            preloader.load(3) {
+                started.fulfill()
+                await gate.wait()
+                if !evicted { throw NSError(domain: "章节预加载测试", code: 1) }
+                return ReaderDivisionResult(pages: [])
+            } onLoaded: { _ in XCTFail("失败或淘汰的结果不能回写") } onError: { _ in errors += 1 }
+            await fulfillment(of: [started], timeout: 2)
+            let waiter = Task { @MainActor in
+                joining.fulfill()
+                return try await preloader.resultIfLoading(3)
+            }
+            await fulfillment(of: [joining], timeout: 2)
+            if evicted { preloader.cancel(3) }
+            await gate.release()
+            do {
+                _ = try await waiter.value
+                XCTFail("失败或淘汰必须结束等待并抛错")
+            } catch {
+                XCTAssertEqual(error is CancellationError, evicted)
+                if !evicted {
+                    XCTAssertEqual((error as NSError).domain, "章节预加载测试")
+                    XCTAssertEqual((error as NSError).code, 1)
+                }
+            }
+            XCTAssertEqual(errors, evicted ? 0 : 1)
+            XCTAssertFalse(preloader.isLoading(3))
+        }
+    }
+
+    @MainActor
+    func testPreloaderDeduplicatesAndCancelsEvictedChapter() async throws {
+        let preloader = ReaderChapterPreloader()
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let returned = expectation(description: "被淘汰的任务返回")
+        preloader.load(8) {
+            await gate.wait()
+            returned.fulfill()
+            return ReaderDivisionResult(pages: [])
+        } onLoaded: { _ in XCTFail("淘汰的章节不能回写") } onError: { _ in XCTFail("淘汰不应报告错误") }
+        preloader.load(8) {
+            XCTFail("相同章节不能重复加载")
+            return ReaderDivisionResult(pages: [])
+        } onLoaded: { _ in XCTFail("重复任务不能回写") } onError: { _ in XCTFail("重复任务不能启动") }
+        for _ in 0..<200 {
+            let entered = await gate.entered
+            if entered { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        preloader.retainChapters([1, 2, 3])
+        XCTAssertFalse(preloader.isLoading(8))
+        await gate.release()
+        await fulfillment(of: [returned], timeout: 2)
+    }
+
+    func testPaginationMapPreservesOriginalOffsetsThroughFilteringAndTitleFormatting() throws {
+        let rawText = "广告广告\r\n\r\n  第一章  \r\n  中文🙂é 正文  \r\n\r\n  目标段落  \r\n"
+        let rule = TextFilterRule(id: UUID(), bookID: UUID(), source: "广告广告", replacement: nil, createdAt: Date())
+        let filtered = ReaderTextFilter.readingFilteredText(rules: [rule], to: rawText)
+        let map = ReaderTextFilter.paginationText(from: filtered, chapterTitle: "第一章")
+        XCTAssertEqual(map.displayText, "第一章\n中文🙂é 正文\n目标段落")
+        XCTAssertEqual(map.originalByteOffsetsByUTF16Index.count, map.displayText.utf16.count + 1)
+        XCTAssertEqual(map.originalByteOffsetsByUTF16Index, map.originalByteOffsetsByUTF16Index.sorted())
+        for word in ["中文", "🙂", "é", "目标段落"] {
+            let originalRange = try XCTUnwrap(rawText.range(of: word))
+            let displayRange = try XCTUnwrap(map.displayText.range(of: word))
+            let originalOffset = rawText[..<originalRange.lowerBound].utf8.count
+            let displayOffset = displayRange.lowerBound.utf16Offset(in: map.displayText)
+            XCTAssertEqual(map.originalByteOffset(atDisplayUTF16Index: displayOffset), originalOffset)
+            XCTAssertEqual(map.displayUTF16Index(containingOriginalByteOffset: originalOffset), displayOffset)
+        }
+    }
+
+    func testRepaginationRestoresLastPageByOriginalAnchorInsteadOfOneHundredPercent() throws {
+        let fixture = makeBookFixture()
+        let rawText = String(repeating: "正文中的中文和 English 混排。\n", count: 240)
+        let oldResult = PaibanManager().divideText(
+            rawText, chapterTitle: "第一章", chapterIndex: 0, pageSize: CGSize(width: 280, height: 500)
+        )
+        let lastPage = try XCTUnwrap(oldResult.pages.last)
+        let oldMap = try XCTUnwrap(oldResult.positionMap)
+        let anchor = oldMap.originalByteOffset(atDisplayUTF16Index: lastPage.displayRange.location)
+        var chapter = fixture.chapters[0]
+        chapter.endOffset = rawText.utf8.count
+        let bridge = ReaderProgressBridge(book: fixture.book, chapters: [chapter])
+        let saved = try XCTUnwrap(bridge.readingProgress(from: ReaderPageModel(
+            chapterCount: 1, chapterIndex: 0, pageCount: oldResult.pageCount,
+            pageIndex: oldResult.pageCount - 1, chapterProgress: 1, usesPageIndex: true,
+            originalByteOffset: anchor
+        )))
+        XCTAssertEqual(saved.chapterOffset, Int64(anchor))
+        let record = bridge.record(from: saved)
+        XCTAssertEqual(record.originalByteOffset, anchor)
+        var largerLayout = ReaderLayout.notchedPhone
+        largerLayout.fontSize = 28
+        let newResult = PaibanManager(layout: largerLayout).divideText(
+            rawText, chapterTitle: "第一章", chapterIndex: 0, pageSize: CGSize(width: 200, height: 160)
+        )
+        let newMap = try XCTUnwrap(newResult.positionMap)
+        let location = newMap.displayUTF16Index(containingOriginalByteOffset: anchor)
+        let restoredIndex = newResult.pageIndex(for: record)
+        XCTAssertTrue(NSLocationInRange(location, newResult.pages[restoredIndex].displayRange))
+        XCTAssertLessThan(saved.globalProgress, 1)
+    }
+
+    func testPaginationMapMatchesRenderedTextIncludingEmptyAndSyntheticTitles() throws {
+        for (text, title) in [("", "第一章"), ("\n\t", ""), ("正文🙂", "伪章节"), ("第一 章\r\n正文", "第一章")] {
+            let result = PaibanManager().divideText(
+                text, chapterTitle: title, chapterIndex: 0, pageSize: CGSize(width: 200, height: 300)
+            )
+            let map = try XCTUnwrap(result.positionMap)
+            XCTAssertEqual(map.displayText, result.pages.map { $0.attributedText.string }.joined())
+            XCTAssertEqual(map.originalByteOffsetsByUTF16Index.count, map.displayText.utf16.count + 1)
+        }
+    }
+
+    func testIdentityMappingPreservesWholeGraphemeAnchorsWithoutTemporaryStrings() {
+        let text = "Ae\u{301}👩🏽‍💻🇨🇳\r\nZ"
+        let map = ReaderTextFilter.identityFilteredText(for: text)
+        let expected = [0, 1, 1] + Array(repeating: 4, count: 7)
+            + Array(repeating: 19, count: 4) + [27, 27, 29, 30]
+        XCTAssertEqual(map.displayText, text)
+        XCTAssertEqual(map.originalByteOffsetsByUTF16Index, expected)
+        XCTAssertEqual(map.originalByteOffsetsByUTF16Index.count, text.utf16.count + 1)
+        XCTAssertEqual(map.displayUTF16Index(containingOriginalByteOffset: 4), 3)
+        for offset in 4..<19 {
+            let index = map.displayUTF16Index(containingOriginalByteOffset: offset)
+            XCTAssertEqual(map.originalByteOffset(atDisplayUTF16Index: index), 4)
+        }
+        XCTAssertEqual(map.originalByteOffset(atDisplayUTF16Index: text.utf16.count), text.utf8.count)
+        XCTAssertEqual(ReaderTextFilter.identityFilteredText(for: "").originalByteOffsetsByUTF16Index, [0])
+    }
+
+    func testPaginationRangesRemainContinuousAtTinyViewportAndUnicodeBoundaries() throws {
+        let text = String(repeating: "组合e\u{301}👩🏽‍💻🇨🇳\n短句。\n", count: 8)
+        for size in [CGSize(width: 1, height: 1), CGSize(width: 42, height: 26), CGSize(width: 240, height: 300)] {
+            for returnsHeights in [false, true] {
+                let result = PaibanManager().divideText(text, chapterTitle: "标题", chapterIndex: 0,
+                    pageSize: size, returnsHeights: returnsHeights)
+                let map = try XCTUnwrap(result.positionMap)
+                let nsText = map.displayText as NSString
+                var end = 0
+                XCTAssertFalse(result.pages.isEmpty)
+                for page in result.pages {
+                    XCTAssertEqual(page.sourceTextLength, nsText.length)
+                    XCTAssertEqual(page.displayRange.location, end)
+                    XCTAssertGreaterThan(page.displayRange.length, 0)
+                    end = NSMaxRange(page.displayRange)
+                    XCTAssertLessThanOrEqual(end, nsText.length)
+                    XCTAssertEqual(page.attributedText.string, nsText.substring(with: page.displayRange))
+                    XCTAssertNotNil(Range(page.displayRange, in: map.displayText), "分页不能截断组合字符")
+                }
+                XCTAssertEqual(end, nsText.length)
+                XCTAssertEqual(result.pages.map { $0.attributedText.string }.joined(), map.displayText)
+                XCTAssertEqual(result.pageIndex(for: ReaderRecord(chapterIndex: 0, progress: 1, chapterTitle: "标题")), result.pages.count - 1)
+            }
+        }
+    }
+
+    func testPaginationStylesMappedTextWithoutRemovingRepeatedTitlesOrUnicodeBreaks() throws {
+        for separator in ["\n", "\r\n", "\r", "\u{0085}", "\u{2028}", "\u{2029}", "\u{000B}", "\u{000C}"] {
+            let raw = "第一章" + separator + "第一章" + separator + "  正文🙂e\u{301}  " + separator + "  目标段落  "
+            for returnsHeights in [false, true] {
+                let result = PaibanManager().divideText(raw, chapterTitle: "第一章", chapterIndex: 0,
+                    pageSize: CGSize(width: 160, height: 100), returnsHeights: returnsHeights)
+                let map = try XCTUnwrap(result.positionMap)
+                XCTAssertEqual(map.displayText, "第一章\n第一章\n正文🙂e\u{301}\n目标段落")
+                XCTAssertEqual(result.pages.map { $0.attributedText.string }.joined(), map.displayText)
+                XCTAssertEqual(map.originalByteOffsetsByUTF16Index.count, map.displayText.utf16.count + 1)
+                var nextLocation = 0
+                for page in result.pages {
+                    XCTAssertEqual(page.displayRange.location, nextLocation)
+                    XCTAssertEqual(page.attributedText.length, page.displayRange.length)
+                    nextLocation = NSMaxRange(page.displayRange)
+                }
+                XCTAssertEqual(nextLocation, map.displayText.utf16.count)
+                let target = try XCTUnwrap(map.displayText.range(of: "目标段落"))
+                let index = target.lowerBound.utf16Offset(in: map.displayText)
+                let rawTarget = try XCTUnwrap(raw.range(of: "目标段落"))
+                XCTAssertEqual(map.originalByteOffset(atDisplayUTF16Index: index), raw[..<rawTarget.lowerBound].utf8.count)
+                let pageIndex = result.pageIndex(containingOriginalByteOffset: raw[..<rawTarget.lowerBound].utf8.count)
+                XCTAssertTrue(NSLocationInRange(index, result.pages[pageIndex].displayRange))
+            }
+        }
+    }
+
+    func testPageSnapshotCannotOverrideAnchorEvenWhenPageCountMatches() {
+        let text = String(repeating: "a", count: 1000)
+        let source = NSAttributedString(string: text)
+        let result = ReaderDivisionResult(
+            pages: (0..<10).map { index in
+                let range = NSRange(location: index * 100, length: 100)
+                return ReaderDivisionPage(
+                    attributedText: source.attributedSubstring(from: range),
+                    displayRange: range, usedHeight: 100, sourceTextLength: source.length
+                )
+            },
+            positionMap: ReaderTextFilter.identityFilteredText(for: text)
+        )
+        let record = ReaderRecord(
+            chapterIndex: 0, progress: 0.95, chapterTitle: "章节",
+            pageIndex: 9, pageCount: 10, usesPageIndex: true, originalByteOffset: 500
+        )
+        XCTAssertEqual(result.pageIndex(for: record), 5)
+        XCTAssertEqual(result.pageIndex(for: ReaderRecord(chapterIndex: 0, progress: 1, chapterTitle: "")), 9)
+    }
+
+    func testChapterCacheWindowStaysBoundedDuringLongReading() {
+        var cached: Set<Int> = []
+        for index in 0..<1000 {
+            cached.insert(index)
+            cached.formIntersection(ReaderPageCalculator.cachedChapterIndexes(around: index, chapterCount: 1000))
+            XCTAssertLessThanOrEqual(cached.count, 5)
+            XCTAssertTrue(cached.contains(index))
+        }
+        let retained = ReaderPageCalculator.cachedChapterIndexes(
+            around: 50, chapterCount: 100, visibleIndexes: [49, 50, 51, 52, 53, -1, 100]
+        )
+        XCTAssertEqual(retained, Set(47...55))
+        XCTAssertTrue(ReaderPageCalculator.cachedChapterIndexes(around: 0, chapterCount: 0).isEmpty)
+    }
+
+    @MainActor
+    func testBackgroundNotificationFlushesManualReadingProgress() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let source = fixture.fileStore.contentURL(for: fixture.book.id)
+        try ("第一章 开始\n" + String(repeating: "用足够长的正文验证手动滚动后退后台保存精确位置。\n", count: 160))
+            .write(to: source, atomically: true, encoding: .utf8)
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        let book = try await service.importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let chapters = try await repository.fetchChapters(bookID: book.id)
+        try await repository.saveReaderSettings(ReaderSettings(pageMode: .scroll))
+        let controller = ReaderV2ViewController(
+            book: book, fileStore: fixture.fileStore, repository: repository,
+            onClose: {}, onStatusBarHiddenChange: { _ in }
+        )
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        try await waitForImportUI { controller.viewIfLoaded?.window != nil }
+        controller.view.layoutIfNeeded()
+        // 首次进度写入完成后移动真实视口，验证后台保存最新的行锚点。
+        let openDeadline = Date().addingTimeInterval(10)
+        while try await repository.fetchReadingHistory(limit: 1).isEmpty, Date() < openDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let progressAfterOpening = try await repository.fetchReadingProgress(bookID: book.id)
+        let openedProgress = try XCTUnwrap(progressAfterOpening)
+        let historyAfterOpening = try await repository.fetchReadingHistory(limit: 1)
+        XCTAssertFalse(historyAfterOpening.isEmpty)
+        let scroll = try XCTUnwrap(controller.children.compactMap { $0 as? ReaderScrollContainer }.first)
+        scroll.tableView.setContentOffset(CGPoint(x: 0, y: 180), animated: false)
+        scroll.tableView.layoutIfNeeded()
+        let visible = try XCTUnwrap(scroll.topVisiblePageModel())
+        let expected = try XCTUnwrap(ReaderProgressBridge(book: book, chapters: chapters).readingProgress(from: visible))
+        XCTAssertNotEqual(expected.chapterOffset, openedProgress.chapterOffset)
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        var restoredOffset: Int64?
+        for _ in 0..<200 {
+            restoredOffset = try await repository.fetchReadingProgress(bookID: book.id)?.chapterOffset
+            if restoredOffset == expected.chapterOffset { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(restoredOffset, expected.chapterOffset)
+    }
+
+    func testPageIndexUsesProgressTimesPageCountAndClamps() {
+        XCTAssertEqual(
+            ReaderPageCalculator.pageIndex(
+                pageCount: 10,
+                pageIndex: 0,
+                progress: 0.5,
+                usesPageIndex: false
+            ),
+            5
+        )
+        XCTAssertEqual(
+            ReaderPageCalculator.pageIndex(
+                pageCount: 10,
+                pageIndex: 99,
+                progress: 0,
+                usesPageIndex: true
+            ),
+            9
+        )
+        XCTAssertEqual(
+            ReaderPageCalculator.pageIndex(
+                pageCount: 0,
+                pageIndex: 3,
+                progress: 0.5,
+                usesPageIndex: true
+            ),
+            0
+        )
+    }
+
+    func testPageProgressMatchesOriginalReaderFormula() {
+        XCTAssertEqual(
+            ReaderPageCalculator.pageProgress(
+                pageCount: 10,
+                pageIndex: 0,
+                progress: 0.4,
+                usesPageIndex: true
+            ),
+            0
+        )
+        XCTAssertEqual(
+            ReaderPageCalculator.pageProgress(
+                pageCount: 10,
+                pageIndex: 9,
+                progress: 0.4,
+                usesPageIndex: true
+            ),
+            1
+        )
+        XCTAssertEqual(
+            ReaderPageCalculator.pageProgress(
+                pageCount: 10,
+                pageIndex: 3,
+                progress: 0.4,
+                usesPageIndex: true
+            ),
+            Double(3) / Double(9),
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            ReaderPageCalculator.pageProgress(
+                pageCount: 10,
+                pageIndex: 3,
+                progress: 0.4,
+                usesPageIndex: false
+            ),
+            0.4
+        )
+    }
+
+    func testProgressBridgeMapsStoredProgressToReaderRecord() {
+        let fixture = makeBookFixture()
+        let bookID = fixture.book.id
+        let secondChapterID = fixture.chapters[1].id
+        let bridge = ReaderProgressBridge(book: fixture.book, chapters: fixture.chapters)
+        let record = bridge.record(
+            from: ReadingProgress(
+                bookID: bookID,
+                chapterID: secondChapterID,
+                chapterOffset: 50,
+                globalProgress: 0.5
+            )
+        )
+
+        XCTAssertEqual(record.chapterIndex, 1)
+        XCTAssertEqual(record.chapterTitle, "第二章")
+        XCTAssertEqual(record.progress, 0.25, accuracy: 0.0001)
+    }
+
+    func testProgressBridgeFallsBackToGlobalProgressWhenChapterIDIsMissing() {
+        let fixture = makeBookFixture()
+        let bridge = ReaderProgressBridge(book: fixture.book, chapters: fixture.chapters)
+        let record = bridge.record(
+            from: ReadingProgress(
+                bookID: fixture.book.id,
+                chapterID: nil,
+                chapterOffset: 0,
+                globalProgress: 0.5
+            )
+        )
+
+        XCTAssertEqual(record.chapterIndex, 1)
+        XCTAssertEqual(record.chapterTitle, "第二章")
+        XCTAssertEqual(record.progress, 0.25, accuracy: 0.0001)
+    }
+
+    func testProgressBridgeIgnoresProgressFromAnotherBook() {
+        let fixture = makeBookFixture()
+        let bridge = ReaderProgressBridge(book: fixture.book, chapters: fixture.chapters)
+        let record = bridge.record(
+            from: ReadingProgress(
+                bookID: UUID(),
+                chapterID: fixture.chapters[1].id,
+                chapterOffset: 50,
+                globalProgress: 0.5
+            )
+        )
+
+        XCTAssertEqual(record.chapterIndex, 0)
+        XCTAssertEqual(record.chapterTitle, "第一章")
+        XCTAssertEqual(record.progress, 0)
+    }
+
+    func testProgressBridgeMapsReaderPageModelBackToStoredProgress() {
+        let fixture = makeBookFixture()
+        let bridge = ReaderProgressBridge(book: fixture.book, chapters: fixture.chapters)
+        let progress = bridge.readingProgress(
+            from: ReaderPageModel(
+                chapterCount: fixture.chapters.count,
+                chapterIndex: 1,
+                pageCount: 10,
+                pageIndex: 3,
+                chapterProgress: 0,
+                usesPageIndex: true
+            )
+        )
+
+        XCTAssertEqual(progress?.bookID, fixture.book.id)
+        XCTAssertEqual(progress?.chapterID, fixture.chapters[1].id)
+        XCTAssertEqual(progress?.chapterOffset, 66)
+        XCTAssertEqual(progress?.globalProgress ?? 0, Double(166) / Double(300), accuracy: 0.0001)
+        XCTAssertEqual(progress?.pageIndex, 3)
+        XCTAssertEqual(progress?.pageCount, 10)
+        XCTAssertEqual(progress?.usesPageIndex, true)
+    }
+
+    func testProgressBridgeDoesNotPersistNonNormalPageStatus() {
+        let fixture = makeBookFixture()
+        let bridge = ReaderProgressBridge(book: fixture.book, chapters: fixture.chapters)
+        let progress = bridge.readingProgress(
+            from: ReaderPageModel(
+                chapterCount: fixture.chapters.count,
+                chapterIndex: 1,
+                pageCount: 10,
+                pageIndex: 3,
+                chapterProgress: 0,
+                usesPageIndex: true,
+                pageStatus: .loading
+            )
+        )
+
+        XCTAssertNil(progress)
+    }
+
+    func testPaibanManagerBuildsTitleAndBodyAttributes() {
+        var layout = ReaderLayout.phone
+        layout.fontSize = 22
+        layout.fontWeight = 0
+        layout.titleFontWeight = 3
+        layout.wordSpacing = 1.5
+        layout.titleWordSpacing = 2.5
+        let manager = PaibanManager(layout: layout, theme: .standard)
+        let attributed = manager.attributedText(
+            text: "正文第一行\n正文第二行",
+            chapterTitle: "标题"
+        )
+        let titleAttributes = attributed.attributes(at: 0, effectiveRange: nil)
+        let bodyIndex = ("标题\n" as NSString).length
+        let bodyAttributes = attributed.attributes(at: bodyIndex, effectiveRange: nil)
+
+        XCTAssertEqual((titleAttributes[.font] as? UIFont)?.pointSize ?? 0, 23, accuracy: 0.0001)
+        XCTAssertEqual((bodyAttributes[.font] as? UIFont)?.pointSize ?? 0, 22, accuracy: 0.0001)
+        XCTAssertNil(titleAttributes[.strokeWidth])
+        XCTAssertNil(bodyAttributes[.strokeWidth])
+        XCTAssertTrue((titleAttributes[.foregroundColor] as? UIColor)?.isEqual(ReaderTheme.standard.contentColor) == true)
+        XCTAssertTrue((bodyAttributes[.foregroundColor] as? UIColor)?.isEqual(ReaderTheme.standard.contentColor) == true)
+        XCTAssertEqual((titleAttributes[.kern] as? NSNumber)?.doubleValue ?? 0, 2.5, accuracy: 0.0001)
+        XCTAssertEqual((bodyAttributes[.kern] as? NSNumber)?.doubleValue ?? 0, 1.5, accuracy: 0.0001)
+
+        let bodyParagraph = bodyAttributes[.paragraphStyle] as? NSParagraphStyle
+        XCTAssertEqual(bodyParagraph?.firstLineHeadIndent ?? 0, 44, accuracy: 0.0001)
+    }
+
+    func testPaibanManagerRemovesDuplicateBodyTitleAndLeadingWhitespace() {
+        let manager = PaibanManager(layout: .phone, theme: .standard)
+        let attributed = manager.attributedText(
+            text: "  Chapter 1  \n\u{3000}\tFirst paragraph\n  Second paragraph",
+            chapterTitle: "Chapter 1"
+        )
+
+        XCTAssertEqual(
+            attributed.string,
+            "Chapter 1\nFirst paragraph\nSecond paragraph"
+        )
+        XCTAssertFalse(attributed.string.contains("Chapter 1\nChapter 1"))
+        XCTAssertEqual(
+            manager.attributedText(text: " Chapter 1 ", chapterTitle: "Chapter 1").string,
+            "Chapter 1"
+        )
+    }
+
+    func testPaibanManagerRemovesContinuationPageFirstLineIndent() {
+        var layout = ReaderLayout.phone
+        layout.fontSize = 20
+        layout.headIndent = 2
+        layout.lineSpacing = 0
+        layout.paragraphSpacing = 0
+        let manager = PaibanManager(layout: layout, theme: .standard)
+        let text = Array(repeating: "word", count: 160).joined(separator: " ")
+        let result = manager.divideText(
+            text,
+            chapterTitle: "",
+            chapterIndex: 0,
+            pageSize: CGSize(width: 180, height: 42)
+        )
+
+        let sourceText = result.pages.map { $0.attributedText.string }.joined()
+        guard let continuationPage = result.pages.first(where: { page in
+            guard page.displayRange.location > 0 else {
+                return false
+            }
+            let previous = (sourceText as NSString).substring(
+                with: NSRange(location: page.displayRange.location - 1, length: 1)
+            )
+            return previous != "\n"
+        }) else {
+            XCTFail("Expected at least one continuation page")
+            return
+        }
+
+        let continuationParagraph = continuationPage.attributedText.attribute(
+            .paragraphStyle,
+            at: 0,
+            effectiveRange: nil
+        ) as? NSParagraphStyle
+        XCTAssertEqual(continuationParagraph?.firstLineHeadIndent ?? -1, 0, accuracy: 0.0001)
+
+        let originalParagraph = manager.attributedText(text: text, chapterTitle: "").attribute(
+            .paragraphStyle,
+            at: continuationPage.displayRange.location,
+            effectiveRange: nil
+        ) as? NSParagraphStyle
+        XCTAssertEqual(originalParagraph?.firstLineHeadIndent ?? 0, 40, accuracy: 0.0001)
+    }
+
+    func testPaibanManagerNormalizesScrollPageTailSpacingForContinuation() {
+        var layout = ReaderLayout.phone
+        layout.fontSize = 20
+        layout.headIndent = 2
+        layout.lineSpacing = 6
+        layout.paragraphSpacing = 30
+        let manager = PaibanManager(layout: layout, theme: .standard)
+        let text = Array(repeating: "word", count: 180).joined(separator: " ")
+        let result = manager.divideText(
+            text,
+            chapterTitle: "",
+            chapterIndex: 0,
+            pageSize: CGSize(width: 180, height: 48),
+            returnsHeights: true
+        )
+
+        guard let firstPage = result.pages.first,
+              result.pages.count > 1 else {
+            XCTFail("Expected a continued paragraph split across pages")
+            return
+        }
+
+        let tailParagraph = firstPage.attributedText.attribute(
+            .paragraphStyle,
+            at: firstPage.attributedText.length - 1,
+            effectiveRange: nil
+        ) as? NSParagraphStyle
+        XCTAssertEqual(tailParagraph?.paragraphSpacing ?? -1, 0, accuracy: 0.0001)
+        let textHeight = readerV2MeasuredTextHeight(
+            firstPage.attributedText,
+            fittingWidth: 180,
+            fallback: 48
+        )
+        XCTAssertEqual(
+            firstPage.usedHeight,
+            ceil(textHeight) + layout.lineSpacing,
+            accuracy: 0.0001
+        )
+        XCTAssertLessThan(
+            firstPage.usedHeight - ceil(textHeight),
+            layout.paragraphSpacing
+        )
+
+        let continuationParagraph = result.pages[1].attributedText.attribute(
+            .paragraphStyle,
+            at: 0,
+            effectiveRange: nil
+        ) as? NSParagraphStyle
+        XCTAssertEqual(continuationParagraph?.firstLineHeadIndent ?? -1, 0, accuracy: 0.0001)
+    }
+
+    func testPaibanManagerUsesParagraphSpacingForScrollParagraphBoundary() {
+        var layout = ReaderLayout.phone
+        layout.fontSize = 20
+        layout.headIndent = 2
+        layout.lineSpacing = 4
+        layout.paragraphSpacing = 32
+        let manager = PaibanManager(layout: layout, theme: .standard)
+        let text = [
+            "第一段短句。",
+            "第二段短句。",
+            "第三段短句。",
+            "第四段短句。"
+        ].joined(separator: "\n")
+        let result = manager.divideText(
+            text,
+            chapterTitle: "",
+            chapterIndex: 0,
+            pageSize: CGSize(width: 260, height: 32),
+            returnsHeights: true
+        )
+        let source = result.pages.map { $0.attributedText.string }.joined()
+        let nsSource = source as NSString
+
+        guard let boundaryPage = result.pages.first(where: { page in
+            let end = page.displayRange.location + page.displayRange.length
+            guard end > page.displayRange.location,
+                  end < nsSource.length else {
+                return false
+            }
+            let previous = nsSource.substring(with: NSRange(location: end - 1, length: 1))
+            let current = nsSource.substring(with: NSRange(location: end, length: 1))
+            return previous.rangeOfCharacter(from: .newlines) != nil
+                || current.rangeOfCharacter(from: .newlines) != nil
+        }) else {
+            XCTFail("Expected a scroll page ending at a paragraph boundary")
+            return
+        }
+
+        let tailParagraph = boundaryPage.attributedText.attribute(
+            .paragraphStyle,
+            at: boundaryPage.attributedText.length - 1,
+            effectiveRange: nil
+        ) as? NSParagraphStyle
+        XCTAssertEqual(
+            tailParagraph?.paragraphSpacing ?? -1,
+            0,
+            accuracy: 0.0001
+        )
+        let textHeight = readerV2MeasuredTextHeight(
+            boundaryPage.attributedText,
+            fittingWidth: 260,
+            fallback: 32
+        )
+        XCTAssertEqual(
+            boundaryPage.usedHeight,
+            ceil(textHeight) + layout.lineSpacing + layout.paragraphSpacing,
+            accuracy: 0.0001
+        )
+    }
+
+    func testScrollParagraphBoundariesUseActualBodyAndTitleSpacingWithoutClippingText() throws {
+        for (lineSpacing, paragraphSpacing) in [(CGFloat(12), CGFloat(0)), (16, 4), (14, 14)] {
+            var layout = ReaderLayout.phone
+            layout.fontSize = 20
+            layout.lineSpacing = lineSpacing
+            layout.paragraphSpacing = paragraphSpacing
+            layout.titleLineSpacing = 3
+            layout.titleParagraphSpacing = 27
+            let result = PaibanManager(layout: layout).divideText(
+                Array(repeating: "短句正文。", count: 8).joined(separator: "\n"),
+                chapterTitle: "标题", chapterIndex: 0,
+                pageSize: CGSize(width: 260, height: 40), returnsHeights: true)
+            let source = PaibanManager(layout: layout).attributedText(
+                text: Array(repeating: "短句正文。", count: 8).joined(separator: "\n"), chapterTitle: "标题")
+            let nsText = source.string as NSString
+            var checkedBody = false
+            var checkedTitle = false
+            for page in result.pages {
+                // 用交付给绘制器的真实切片和高度建帧，验证去掉建议尺寸测量后仍完整容纳正文。
+                let framesetter = CTFramesetterCreateWithAttributedString(page.attributedText)
+                let path = CGPath(rect: CGRect(x: 0, y: 0, width: 260, height: page.usedHeight), transform: nil)
+                let frame = CTFramesetterCreateFrame(framesetter,
+                    CFRange(location: 0, length: page.attributedText.length), path, nil)
+                XCTAssertEqual(CTFrameGetVisibleStringRange(frame).length, page.attributedText.length)
+                let end = NSMaxRange(page.displayRange)
+                guard end < source.length else { continue }
+                let boundary = nsText.substring(with: NSRange(location: end - 1, length: 1)) == "\n"
+                    || nsText.substring(with: NSRange(location: end, length: 1)) == "\n"
+                guard boundary else { continue }
+                let style = try XCTUnwrap(source.attribute(.paragraphStyle, at: end - 1, effectiveRange: nil) as? NSParagraphStyle)
+                let textHeight = readerV2MeasuredTextHeight(page.attributedText, fittingWidth: 260, fallback: 40)
+                XCTAssertEqual(page.usedHeight - ceil(textHeight), style.lineSpacing + style.paragraphSpacing, accuracy: 0.0001)
+                if end <= "标题\n".utf16.count { checkedTitle = true } else { checkedBody = true }
+            }
+            XCTAssertTrue(checkedBody, "应覆盖正文段落跨切片")
+            XCTAssertTrue(checkedTitle, "标题跨切片应使用标题的行距和段距")
+        }
+    }
+
+    func testPaibanManagerPaginatesSingleChapterIntoContinuousRanges() {
+        let manager = PaibanManager(layout: .phone, theme: .standard)
+        let text = readerV2LongText(repeating: 90)
+        let result = manager.divideText(
+            text,
+            chapterTitle: "第一章",
+            chapterIndex: 0,
+            pageSize: CGSize(width: 240, height: 320)
+        )
+
+        XCTAssertGreaterThan(result.pageCount, 1)
+        XCTAssertEqual(result.pages.first?.displayRange.location, 0)
+        for index in 1..<result.pages.count {
+            let previous = result.pages[index - 1].displayRange
+            let current = result.pages[index].displayRange
+            XCTAssertEqual(current.location, previous.location + previous.length)
+        }
+        XCTAssertEqual(
+            result.pages.map(\.attributedText.string).joined(),
+            manager.attributedText(text: text, chapterTitle: "第一章").string
+        )
+    }
+
+    func testPaibanManagerReturnsPlaceholderPageForEmptyChapter() {
+        let manager = PaibanManager(layout: .phone, theme: .standard)
+        let result = manager.divideText(
+            "",
+            chapterTitle: "Empty",
+            chapterIndex: 0,
+            pageSize: CGSize(width: 260, height: 360)
+        )
+
+        XCTAssertGreaterThan(result.pageCount, 0)
+        XCTAssertGreaterThan(result.pages[0].attributedText.length, 0)
+        XCTAssertGreaterThan(result.pages[0].displayRange.length, 0)
+    }
+
+    func testPaibanManagerReflowsWhenFontMarginsOrLineSpacingChange() {
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let text = readerV2LongText(repeating: 160)
+        let baseLayout = ReaderLayout.phone
+        let baseResult = PaibanManager(layout: baseLayout, theme: .standard).divideText(
+            text,
+            chapterTitle: "重排测试",
+            chapterIndex: 0,
+            pageSize: baseLayout.contentRect(in: bounds).size
+        )
+
+        var largeLayout = baseLayout
+        largeLayout.fontSize = 28
+        largeLayout.lineSpacing = 18
+        let largeResult = PaibanManager(layout: largeLayout, theme: .standard).divideText(
+            text,
+            chapterTitle: "重排测试",
+            chapterIndex: 0,
+            pageSize: largeLayout.contentRect(in: bounds).size
+        )
+
+        var narrowLayout = baseLayout
+        narrowLayout.leftMargin = 64
+        narrowLayout.rightMargin = 64
+        let narrowSize = narrowLayout.contentRect(in: bounds).size
+        let narrowResult = PaibanManager(layout: narrowLayout, theme: .standard).divideText(
+            text,
+            chapterTitle: "重排测试",
+            chapterIndex: 0,
+            pageSize: narrowSize
+        )
+
+        XCTAssertGreaterThan(largeResult.pageCount, baseResult.pageCount)
+        XCTAssertLessThan(narrowSize.width, baseLayout.contentRect(in: bounds).width)
+        XCTAssertGreaterThanOrEqual(narrowResult.pageCount, baseResult.pageCount)
+    }
+
+    func testPaibanManagerReturnsMeasuredHeightsForVerticalMode() {
+        let manager = PaibanManager(layout: .phone, theme: .standard)
+        let fixed = manager.divideText(
+            "短正文。",
+            chapterTitle: "高度",
+            chapterIndex: 0,
+            pageSize: CGSize(width: 260, height: 360),
+            returnsHeights: false
+        )
+        let measured = manager.divideText(
+            "短正文。",
+            chapterTitle: "高度",
+            chapterIndex: 0,
+            pageSize: CGSize(width: 260, height: 360),
+            returnsHeights: true
+        )
+
+        XCTAssertEqual(fixed.pageHeights.first ?? 0, 360, accuracy: 0.0001)
+        XCTAssertEqual(measured.pageHeights.count, measured.pageCount)
+        XCTAssertTrue(measured.pageHeights.allSatisfy { $0 > 0 })
+        XCTAssertGreaterThan(measured.pageHeights.first ?? 0, 90)
+        XCTAssertLessThan(measured.pageHeights.first ?? 360, 360)
+    }
+
+    @MainActor
+    func testPaibanManagerMeasuredVerticalHeightsFitRenderedText() {
+        let manager = PaibanManager(layout: .phone, theme: .standard)
+        let result = manager.divideText(
+            readerV2LongText(repeating: 30),
+            chapterTitle: "高度验证",
+            chapterIndex: 0,
+            pageSize: CGSize(width: 180, height: 260),
+            returnsHeights: true
+        )
+
+        XCTAssertFalse(result.pages.isEmpty)
+        for page in result.pages.prefix(6) {
+            let view = TextReadView(
+                frame: CGRect(x: 0, y: 0, width: 180, height: page.usedHeight)
+            )
+            view.contentRectOverride = view.bounds
+            view.setAttributedText(page.attributedText)
+            view.layoutIfNeeded()
+
+            view.ensureFrameForCurrentLayout()
+            guard let frame = view.frameRef else {
+                XCTFail("Expected text frame for measured scroll page")
+                continue
+            }
+            let visible = CTFrameGetVisibleStringRange(frame)
+            XCTAssertEqual(visible.location, 0)
+            XCTAssertGreaterThanOrEqual(
+                visible.location + visible.length,
+                page.attributedText.length
+            )
+        }
+    }
+
+    func testPaibanManagerKeepsDoubleColumnAPIAsSingleColumnFallback() {
+        let manager = PaibanManager(layout: .phone, theme: .standard)
+        let text = readerV2LongText(repeating: 60)
+        let single = manager.divideText(
+            text,
+            chapterTitle: "双栏接口",
+            chapterIndex: 0,
+            pageSize: CGSize(width: 260, height: 360),
+            doubleColumn: false
+        )
+        let requestedDouble = manager.divideText(
+            text,
+            chapterTitle: "双栏接口",
+            chapterIndex: 0,
+            pageSize: CGSize(width: 260, height: 360),
+            doubleColumn: true
+        )
+
+        XCTAssertFalse(single.requestedDoubleColumn)
+        XCTAssertTrue(requestedDouble.requestedDoubleColumn)
+        XCTAssertFalse(requestedDouble.usesDoubleColumn)
+        XCTAssertEqual(requestedDouble.pageSize, CGSize(width: 260, height: 360))
+        XCTAssertEqual(requestedDouble.pageCount, single.pageCount)
+    }
+
+    func testPaibanManagerTinyPageStillConsumesText() {
+        let manager = PaibanManager(layout: .phone, theme: .standard)
+        let text = "一二三四五六"
+        let result = manager.divideText(
+            text,
+            chapterTitle: "",
+            chapterIndex: 0,
+            pageSize: CGSize(width: 0, height: 0)
+        )
+
+        XCTAssertGreaterThan(result.pageCount, 0)
+        XCTAssertTrue(result.pages.allSatisfy { $0.displayRange.length > 0 })
+        XCTAssertEqual(
+            result.pages.map(\.attributedText.string).joined(),
+            manager.attributedText(text: text, chapterTitle: "").string
+        )
+    }
+
+    func testPaibanManagerExposesPageProgressConversion() {
+        let manager = PaibanManager(layout: .phone, theme: .standard)
+
+        XCTAssertEqual(
+            manager.pageIndex(
+                pageCount: 10,
+                pageIndex: 0,
+                progress: 0.5,
+                usesPageIndex: false
+            ),
+            5
+        )
+        XCTAssertEqual(
+            manager.pageProgress(
+                pageCount: 10,
+                pageIndex: 5,
+                progress: 0,
+                usesPageIndex: true
+            ),
+            Double(5) / Double(9),
+            accuracy: 0.0001
+        )
+    }
+
+    @MainActor
+    func testTextReadViewRefreshesContentColor() {
+        let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        view.contentColor = .red
+        view.setAttributedText(NSAttributedString(string: "正文颜色"))
+
+        let red = view.attributedText.attribute(
+            .foregroundColor,
+            at: 0,
+            effectiveRange: nil
+        ) as? UIColor
+        XCTAssertTrue(red?.isEqual(UIColor.red) ?? false)
+
+        view.contentColor = .blue
+        let blue = view.attributedText.attribute(
+            .foregroundColor,
+            at: 0,
+            effectiveRange: nil
+        ) as? UIColor
+        XCTAssertTrue(blue?.isEqual(UIColor.blue) ?? false)
+    }
+
+    @MainActor
+    func testTextReadViewReusesFrameUntilGeometryOrTextChanges() throws {
+        let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        view.usesBoundsAsContentRect = true
+        view.setAttributedText(NSAttributedString(string: readerV2LongText(repeating: 20)))
+        view.layoutIfNeeded()
+        XCTAssertNil(view.frameRef, "配置与布局只置脏，首次查询或绘制才创建排版")
+        view.ensureFrameForCurrentLayout()
+        let originalFrame = try XCTUnwrap(view.frameRef)
+        for _ in 0..<60 {
+            view.setNeedsLayout()
+            view.layoutIfNeeded()
+            view.ensureFrameForCurrentLayout()
+            XCTAssertTrue(view.frameRef === originalFrame)
+        }
+        view.bounds.size.width = 240
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+        XCTAssertNil(view.frameRef)
+        view.ensureFrameForCurrentLayout()
+        let resizedFrame = try XCTUnwrap(view.frameRef)
+        XCTAssertFalse(resizedFrame === originalFrame)
+        view.setAttributedText(NSAttributedString(string: "新的正文"))
+        XCTAssertFalse(view.frameRef === resizedFrame)
+    }
+
+    @MainActor
+    func testTextReadViewBuildsDecorationRectsAndReflowsOnBoundsChange() {
+        let manager = PaibanManager(layout: .phone, theme: .standard)
+        let attributed = manager.attributedText(
+            text: readerV2LongText(repeating: 20),
+            chapterTitle: "绘制测试"
+        )
+        let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 340, height: 520))
+        view.layout = .phone
+        view.setAttributedText(attributed)
+        view.layoutIfNeeded()
+
+        let range = NSRange(location: 0, length: min(220, view.attributedText.length))
+        let wideRects = view.textRects(for: range)
+
+        XCTAssertNotNil(view.frameRef)
+        XCTAssertFalse(wideRects.isEmpty)
+        XCTAssertTrue(wideRects.allSatisfy { view.bounds.insetBy(dx: -1, dy: -1).intersects($0) })
+
+        view.frame = CGRect(x: 0, y: 0, width: 220, height: 520)
+        view.layoutIfNeeded()
+        let narrowRects = view.textRects(for: range)
+
+        XCTAssertNotNil(view.frameRef)
+        XCTAssertFalse(narrowRects.isEmpty)
+        XCTAssertTrue(narrowRects.allSatisfy { view.bounds.insetBy(dx: -1, dy: -1).intersects($0) })
+        XCTAssertGreaterThanOrEqual(narrowRects.count, wideRects.count)
+    }
+
+    @MainActor
+    func testTextReadViewSupportsOriginalDisplayRangeForSelectablePageViews() {
+        let manager = PaibanManager(layout: .phone, theme: .standard)
+        let result = manager.divideText(
+            readerV2LongText(repeating: 80),
+            chapterTitle: "Display Range",
+            chapterIndex: 0,
+            pageSize: CGSize(width: 220, height: 260)
+        )
+        guard result.pages.count > 1 else {
+            XCTFail("Expected multiple pages")
+            return
+        }
+        let page = result.pages[1]
+        let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 220, height: 260))
+        view.contentRectOverride = view.bounds
+        view.setAttributedText(manager.attributedText(text: readerV2LongText(repeating: 80),
+            chapterTitle: "Display Range"), displayRange: page.displayRange)
+        view.layoutIfNeeded()
+
+        let rects = view.textRects(for: NSRange(location: page.displayRange.location, length: 1))
+
+        XCTAssertNotNil(view.frameRef)
+        XCTAssertEqual(view.displayRange, Optional(page.displayRange))
+        XCTAssertFalse(rects.isEmpty)
+    }
+
+    @MainActor
+    func testVerticalLineAnchorFindsIndentedShortDialogueAndAlwaysUsesLineStart() throws {
+        let style = NSMutableParagraphStyle()
+        style.firstLineHeadIndent = 44
+        let text = "“好。”\n" + String(repeating: "这是一整行用于验证不会锚定行中的正文。", count: 5)
+        let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 350, height: 400))
+        view.usesBoundsAsContentRect = true
+        view.setAttributedText(NSAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: 22), .paragraphStyle: style]))
+        let short = try XCTUnwrap(view.textRects(for: NSRange(location: 0, length: 1)).first)
+        XCTAssertEqual(view.textLineStart(atOrBelow: short.midY), 0)
+        let secondStart = ("“好。”\n" as NSString).length
+        let second = try XCTUnwrap(view.textRects(for: NSRange(location: secondStart, length: 1)).first)
+        XCTAssertEqual(view.textLineStart(atOrBelow: second.midY), secondStart)
+        let bottom = try XCTUnwrap(view.lastTextLineBottom)
+        let lastStart = try XCTUnwrap(view.textLineStart(atOrBelow: bottom + 40))
+        XCTAssertEqual(view.textLineRange(containingUTF16Index: lastStart)?.location, lastStart)
+    }
+
+    @MainActor
+    func testTextHitRectsUseFrameRelativeOriginsWithNegativeIndentAndNonzeroMargins() throws {
+        let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 320, height: 420))
+        view.contentRectOverride = CGRect(x: 42, y: 63, width: 230, height: 280)
+        let style = NSMutableParagraphStyle()
+        style.firstLineHeadIndent = -16
+        style.headIndent = -16
+        let text = NSAttributedString(string: "斜体与负缩进的命中定位正文。", attributes: [
+            .font: UIFont.italicSystemFont(ofSize: 20), .paragraphStyle: style
+        ])
+        view.setAttributedText(text)
+        view.ensureFrameForCurrentLayout()
+        let frame = try XCTUnwrap(view.frameRef)
+        let lines = CTFrameGetLines(frame)
+        XCTAssertGreaterThan(CFArrayGetCount(lines), 0)
+        let line = unsafeBitCast(CFArrayGetValueAtIndex(lines, 0), to: CTLine.self)
+        var origin = CGPoint.zero
+        CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 1), &origin)
+        let bounds = CTFrameGetPath(frame).boundingBox
+        let range = CTLineGetStringRange(line)
+        let rect = try XCTUnwrap(view.textRects(for: NSRange(location: range.location, length: 1)).first)
+        var ascent: CGFloat = 0
+        CTLineGetTypographicBounds(line, &ascent, nil, nil)
+        XCTAssertEqual(rect.minX, bounds.minX + origin.x + CTLineGetOffsetForStringIndex(line, range.location, nil), accuracy: 1)
+        XCTAssertEqual(rect.minY, view.bounds.height - bounds.minY - origin.y - ascent - 1, accuracy: 2)
+        XCTAssertEqual(view.textLineStart(atOrBelow: rect.midY), range.location)
+    }
+
+    @MainActor
+    func testDeferredTextFramePreservesUniformColorAndSupportsQueriesBeforeDrawing() throws {
+        let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        view.usesBoundsAsContentRect = true
+        view.contentColor = .red
+        let uniform = NSAttributedString(string: "第一行正文\n第二行正文", attributes: [.font: UIFont.systemFont(ofSize: 18), .foregroundColor: UIColor.red])
+        view.setAttributedText(uniform)
+        XCTAssertTrue(view.attributedText === uniform, "整段颜色一致的不可变文本应复用")
+        XCTAssertNil(view.frameRef)
+        let rect = try XCTUnwrap(view.textRects(for: NSRange(location: 0, length: 1)).first)
+        XCTAssertNotNil(view.characterIndex(at: CGPoint(x: rect.midX, y: rect.midY)))
+        let frame = try XCTUnwrap(view.frameRef)
+        let unchangedLayout = view.layout
+        view.layout = unchangedLayout
+        view.contentRectOverride = nil
+        view.layoutIfNeeded()
+        XCTAssertTrue(view.frameRef === frame, "等值布局设置不应废弃排版")
+        let mixed = NSMutableAttributedString(attributedString: uniform)
+        mixed.addAttribute(.foregroundColor, value: UIColor.blue, range: NSRange(location: 1, length: 2))
+        view.setAttributedText(mixed)
+        XCTAssertNil(view.frameRef)
+        XCTAssertEqual(view.attributedText.attribute(.foregroundColor, at: 1, effectiveRange: nil) as? UIColor, .red)
+        mixed.mutableString.setString("外部修改")
+        XCTAssertNotEqual(view.attributedText.string, mixed.string, "可变输入必须与外部写入隔离")
+    }
+
+    @MainActor
+    func testTextReadViewClampsHighlightRanges() {
+        let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        view.setAttributedText(NSAttributedString(string: "abcdef"))
+
+        view.setHighlightedRanges([
+            NSRange(location: 2, length: 99),
+            NSRange(location: 20, length: 1)
+        ])
+
+        XCTAssertEqual(view.highlightedRanges, [NSRange(location: 2, length: 4)])
+    }
+
+    @MainActor
+    func testSelectionHandleCrossingStopsAtFixedEndAndCanMoveBack() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        let root = UIViewController()
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        let textView = TextReadView(frame: root.view.bounds)
+        textView.usesBoundsAsContentRect = true
+        textView.setAttributedText(NSAttributedString(string: "ABCDEFGH", attributes: [
+            .font: UIFont.monospacedSystemFont(ofSize: 24, weight: .regular)
+        ]))
+        root.view.addSubview(textView)
+        let controller = ReaderTextSelectionController(
+            hostView: root.view, menuResponder: root,
+            targetProvider: { _ in textView }, isSelectionEnabled: { true }, menuItems: []
+        )
+        defer { controller.clearSelection(); window.isHidden = true }
+        func point(at index: Int) throws -> CGPoint {
+            let rect = try XCTUnwrap(textView.textRects(for: NSRange(location: index, length: 1)).first)
+            textView.ensureFrameForCurrentLayout()
+            let frame = try XCTUnwrap(textView.frameRef)
+            let lines = CTFrameGetLines(frame)
+            let line = unsafeBitCast(CFArrayGetValueAtIndex(lines, 0), to: CTLine.self)
+            // 使用实际字边界，避免选区矩形取整后把测试落点移到前一个字符。
+            return CGPoint(x: CTLineGetOffsetForStringIndex(line, index, nil) + 0.01, y: rect.midY)
+        }
+        // 注入长按起手，再通过真实覆盖层回调走控制器的拖动生命周期。
+        let press = ReaderSelectionLongPressTestGesture()
+        press.testPoint = try point(at: 0)
+        let selector = NSSelectorFromString("longPressRecognized:")
+        XCTAssertTrue(controller.responds(to: selector))
+        _ = controller.perform(selector, with: press)
+        let overlay = try XCTUnwrap(textView.subviews.compactMap { $0 as? ReaderTextSelectionOverlayView }.first)
+        XCTAssertEqual(controller.selectedTextForCopy(), "ABCDEFGH")
+        overlay.onHandlePan?(.end, try point(at: 7), .began)
+        overlay.onHandlePan?(.end, try point(at: 4), .changed)
+        overlay.onHandlePan?(.end, try point(at: 4), .ended)
+        XCTAssertEqual(controller.selectedTextForCopy(), "ABCD")
+        overlay.onHandlePan?(.start, try point(at: 0), .began)
+        for index in [4, 6, 7] {
+            overlay.onHandlePan?(.start, try point(at: index), .changed)
+            XCTAssertEqual(controller.selectedTextForCopy(), "D", "左端越界不能推着固定右端移动")
+        }
+        overlay.onHandlePan?(.start, try point(at: 1), .changed)
+        XCTAssertEqual(controller.selectedTextForCopy(), "BCD")
+        overlay.onHandlePan?(.start, try point(at: 1), .cancelled)
+        // 新一次拖动必须固定当前的左端 1，不能沿用上次固定的右端 4。
+        overlay.onHandlePan?(.end, try point(at: 4), .began)
+        for index in [1, 0, 0] {
+            overlay.onHandlePan?(.end, try point(at: index), .changed)
+            XCTAssertEqual(controller.selectedTextForCopy(), "B")
+        }
+        overlay.onHandlePan?(.end, try point(at: 5), .changed)
+        XCTAssertEqual(controller.selectedTextForCopy(), "BCDE")
+        overlay.onHandlePan?(.end, try point(at: 5), .ended)
+    }
+
+    @MainActor
+    func testSelectionHandleMinimumRangePreservesEmojiAndCombiningCharactersOnDisplayedPage() throws {
+        for character in ["🙂", "e\u{301}", "👨‍👩‍👧‍👦"] {
+            let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+            let range = NSRange(location: 1, length: character.utf16.count)
+            view.setAttributedText(NSAttributedString(string: "A" + character + "Z"), displayRange: range)
+            for index in [NSMaxRange(range), NSMaxRange(range) + 1, 100] {
+                let actual = try XCTUnwrap(view.selectionRange(dragging: .start, to: index, fixedBoundary: NSMaxRange(range)))
+                XCTAssertEqual(actual, range)
+                XCTAssertEqual(view.selectedString(in: actual), character)
+            }
+            for index in [-100, 0, range.location] {
+                let actual = try XCTUnwrap(view.selectionRange(dragging: .end, to: index, fixedBoundary: range.location))
+                XCTAssertEqual(actual, range)
+                XCTAssertEqual(view.selectedString(in: actual), character)
+            }
+        }
+    }
+
+    @MainActor
+    func testSelectionDragClampsMarginsAndLineGapsWithoutChangingLongPressHitTesting() throws {
+        let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 320, height: 500))
+        view.contentRectOverride = CGRect(x: 40, y: 40, width: 240, height: 420)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 40
+        let text = "第一行\n末行🙂"
+        view.setAttributedText(NSAttributedString(string: text, attributes: [
+            .font: UIFont.systemFont(ofSize: 24), .paragraphStyle: paragraph
+        ]))
+        view.layoutIfNeeded()
+        let first = try XCTUnwrap(view.textRects(for: NSRange(location: 0, length: 3)).first)
+        let last = try XCTUnwrap(view.textRects(for: NSRange(location: 4, length: 4)).last)
+        XCTAssertGreaterThan(last.minY, first.maxY)
+        // 严格长按仍拒绝空白和页边距；拖动在相同位置必须吸附当前行，而不是整页首尾。
+        for x in [CGFloat(-100), 300, 1000] {
+            XCTAssertNil(view.characterIndex(at: CGPoint(x: x, y: first.midY)))
+            XCTAssertEqual(view.selectionInsertionIndex(at: CGPoint(x: x, y: first.midY)), x < 0 ? 0 : 4)
+            XCTAssertEqual(view.selectionInsertionIndex(at: CGPoint(x: x, y: last.midY)), x < 0 ? 4 : 8)
+        }
+        let gap = last.minY - first.maxY
+        XCTAssertEqual(view.selectionInsertionIndex(at: CGPoint(x: -100, y: first.maxY + gap * 0.25)), 0)
+        XCTAssertEqual(view.selectionInsertionIndex(at: CGPoint(x: -100, y: first.maxY + gap * 0.75)), 4)
+        XCTAssertEqual(view.selectionInsertionIndex(at: CGPoint(x: 1000, y: first.minY - 30)), 0)
+        XCTAssertEqual(view.selectionInsertionIndex(at: CGPoint(x: -100, y: last.maxY + 30)), 8)
+        let range = try XCTUnwrap(view.normalizedSelectionRange(start: 4, end: 7))
+        XCTAssertEqual(view.selectedString(in: range), "末行🙂")
+    }
+
+    @MainActor
+    func testSelectionHandlesFollowTextHeightAndChooseNearestOverlappingTouchArea() throws {
+        let overlay = ReaderTextSelectionOverlayView(frame: CGRect(x: 0, y: 0, width: 320, height: 500))
+        for height in [CGFloat(18), 48, 72] {
+            let first = CGRect(x: 80, y: 100, width: 120, height: height)
+            let last = CGRect(x: 80, y: 260, width: 80, height: height)
+            overlay.update(rects: [first, last])
+            let start = try XCTUnwrap(overlay.subviews.first)
+            let end = try XCTUnwrap(overlay.subviews.last)
+            XCTAssertEqual(start.frame.midX, first.minX - 1)
+            XCTAssertEqual(start.frame.minY, first.minY - 11)
+            XCTAssertEqual(start.frame.maxY, first.maxY)
+            XCTAssertEqual(end.frame.midX, last.maxX + 1)
+            XCTAssertEqual(end.frame.minY, last.minY)
+            XCTAssertEqual(end.frame.maxY, last.maxY + 11)
+            XCTAssertEqual(overlay.handle(at: CGPoint(x: first.minX - 21, y: first.minY - 12)), .start)
+            XCTAssertEqual(overlay.handle(at: CGPoint(x: last.maxX + 21, y: last.maxY + 12)), .end)
+        }
+        overlay.update(rects: [CGRect(x: 80, y: 100, width: 8, height: 20)])
+        XCTAssertEqual(overlay.handle(at: CGPoint(x: 80, y: 110)), .start)
+        XCTAssertEqual(overlay.handle(at: CGPoint(x: 88, y: 110)), .end)
+        XCTAssertNil(overlay.handle(at: CGPoint(x: 200, y: 110)))
+        let pan = try XCTUnwrap(overlay.gestureRecognizers?.compactMap { $0 as? UIPanGestureRecognizer }.first)
+        let scroll = UIScrollView(frame: overlay.bounds)
+        scroll.addSubview(overlay)
+        XCTAssertTrue(overlay.gestureRecognizer(pan, shouldBeRequiredToFailBy: scroll.panGestureRecognizer))
+        overlay.update(rects: [])
+        XCTAssertNil(overlay.handle(at: CGPoint(x: 80, y: 110)))
+    }
+
+    @MainActor
+    func testSelectionMagnifierIncludesBlueSelectionAndHandleAndExcludesItself() throws {
+        let source = UIView(frame: CGRect(x: 0, y: 0, width: 400, height: 400))
+        source.backgroundColor = .white
+        source.overrideUserInterfaceStyle = .light
+        let overlay = ReaderTextSelectionOverlayView(frame: source.bounds)
+        source.addSubview(overlay)
+        overlay.update(rects: [CGRect(x: 150, y: 180, width: 40, height: 40)])
+        source.layer.displayIfNeeded()
+        overlay.layer.displayIfNeeded()
+        overlay.subviews.forEach { $0.layer.displayIfNeeded() }
+        let lens = ReaderSelectionMagnifierView()
+        lens.backgroundColor = .red
+        lens.center = CGPoint(x: 170, y: 200)
+        source.addSubview(lens)
+        lens.isHidden = true
+        lens.update(sourceView: source, sourcePoint: lens.center)
+        XCTAssertTrue(lens.isHidden)
+        XCTAssertFalse(overlay.isHidden)
+        lens.isHidden = false
+        // 放大镜位于采样范围内，连续更新也不能将自身红底或上一帧镜片拍进去。
+        for _ in 0..<2 { lens.update(sourceView: source, sourcePoint: lens.center) }
+        XCTAssertFalse(lens.isHidden)
+        lens.layer.displayIfNeeded()
+        let image = UIGraphicsImageRenderer(bounds: lens.bounds).image { lens.layer.render(in: $0.cgContext) }
+        let cgImage = try XCTUnwrap(image.cgImage)
+        func pixel(_ point: CGPoint) throws -> [UInt8] {
+            let cropped = try XCTUnwrap(cgImage.cropping(to: CGRect(
+                x: point.x * image.scale, y: point.y * image.scale, width: 1, height: 1
+            )))
+            var rgba = [UInt8](repeating: 0, count: 4)
+            try rgba.withUnsafeMutableBytes { bytes in
+                let context = try XCTUnwrap(CGContext(data: bytes.baseAddress, width: 1, height: 1,
+                    bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                context.draw(cropped, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            }
+            return rgba
+        }
+        let blue = try pixel(CGPoint(x: 56, y: 56))
+        XCTAssertGreaterThan(Int(blue[2]) - Int(blue[0]), 30)
+        let handle = try pixel(CGPoint(x: 24.5, y: 56))
+        XCTAssertGreaterThan(Int(handle[2]) - Int(handle[0]), 100)
+        let outside = try pixel(CGPoint(x: 91, y: 56))
+        XCTAssertGreaterThan(outside[0], 240)
+        XCTAssertGreaterThan(outside[1], 240)
+        XCTAssertGreaterThan(outside[2], 240)
+    }
+
+    @MainActor
+    func testTextReadViewSelectionTextTrimsEdgesAndKeepsInternalWhitespace() {
+        let text = "  first line\nsecond line  "
+        let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        view.setAttributedText(NSAttributedString(string: text))
+
+        let range = NSRange(location: 0, length: (text as NSString).length)
+
+        XCTAssertEqual(
+            view.selectedString(in: range),
+            "first line\nsecond line"
+        )
+    }
+
+    @MainActor
+    func testTextReadViewParagraphSelectionTrimsVisibleParagraphEdges() {
+        let text = "  first paragraph  \nsecond paragraph"
+        let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        view.setAttributedText(NSAttributedString(string: text))
+
+        let firstIndex = (text as NSString).range(of: "first").location
+        let range = view.paragraphRange(containing: firstIndex)
+
+        XCTAssertEqual(
+            range.map { view.selectedString(in: $0, trimsWhitespace: false) },
+            Optional("first paragraph")
+        )
+    }
+
+    @MainActor
+    func testTextReadViewSelectionRangeKeepsComposedCharactersWhole() {
+        let flag = "\u{1F1E8}\u{1F1F3}"
+        let text = "A\(flag)B"
+        let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        view.setAttributedText(NSAttributedString(string: text))
+
+        let flagRange = (text as NSString).range(of: flag)
+        let range = view.normalizedSelectionRange(
+            start: flagRange.location + 1,
+            end: flagRange.location + 2
+        )
+
+        XCTAssertEqual(
+            range.map { view.selectedString(in: $0, trimsWhitespace: false) },
+            Optional(flag)
+        )
+    }
+
+    @MainActor
+    func testReaderPageViewControllerAppliesThemeAndDecorationRanges() {
+        let manager = PaibanManager(layout: .phone, theme: .standard)
+        let result = manager.divideText(
+            readerV2LongText(repeating: 10),
+            chapterTitle: "页面",
+            chapterIndex: 0,
+            pageSize: CGSize(width: 260, height: 360)
+        )
+        guard let page = result.pages.first else {
+            XCTFail("Expected at least one rendered page")
+            return
+        }
+        let model = ReaderPageModel(
+            chapterCount: 1,
+            chapterIndex: 0,
+            pageCount: result.pageCount,
+            pageIndex: 0,
+            chapterProgress: 0,
+            usesPageIndex: true
+        )
+        let controller = ReaderPageViewController()
+
+        controller.configure(
+            page: page,
+            pageModel: model,
+            layout: .phone,
+            theme: .standard
+        )
+        controller.loadViewIfNeeded()
+        controller.setHighlightedRanges([NSRange(location: 0, length: 8)])
+
+        XCTAssertEqual(controller.backgroundView.displayedImageName, "theme_bg5")
+        XCTAssertTrue(controller.view.backgroundColor?.isEqual(ReaderTheme.standard.backgroundColor) ?? false)
+        XCTAssertTrue(controller.view.isOpaque)
+        XCTAssertTrue(controller.textView.contentColor.isEqual(ReaderTheme.standard.contentColor))
+        XCTAssertEqual(controller.textView.highlightedRanges, [NSRange(location: 0, length: 8)])
+
+        controller.configure(
+            page: page,
+            pageModel: model,
+            layout: .phone,
+            theme: .dark
+        )
+
+        XCTAssertNil(controller.backgroundView.displayedImageName)
+        XCTAssertTrue(controller.view.backgroundColor?.isEqual(ReaderTheme.dark.backgroundColor) ?? false)
+        XCTAssertTrue(controller.view.isOpaque)
+        XCTAssertTrue(controller.textView.contentColor.isEqual(ReaderTheme.dark.contentColor))
+    }
+
+    func testBookAdapterExposesReaderV2BridgeComponents() throws {
+        let fixture = try makeFileBackedBookFixture()
+        let adapter = ReaderBookAdapter(
+            book: fixture.book,
+            chapters: fixture.chapters,
+            fileStore: fixture.fileStore
+        )
+
+        XCTAssertEqual(adapter.chapterProvider.chapterCount, 2)
+        XCTAssertEqual(adapter.progressBridge.record(from: nil).chapterTitle, "Chapter One")
+        XCTAssertEqual(adapter.recordBridge.record(chapterIndex: 1)?.chapterTitle, "Chapter Two")
+    }
+
+    func testChapterProviderReadsUTF8ChapterText() throws {
+        let fixture = try makeFileBackedBookFixture()
+        let provider = ReaderChapterProvider(
+            book: fixture.book,
+            chapters: fixture.chapters,
+            fileStore: fixture.fileStore
+        )
+
+        XCTAssertEqual(try provider.text(forChapterAt: 0), fixture.firstText)
+        XCTAssertEqual(try provider.text(forChapterAt: 1), fixture.secondText)
+    }
+
+    func testChapterProviderThrowsForMissingChapter() throws {
+        let fixture = try makeFileBackedBookFixture()
+        let provider = ReaderChapterProvider(
+            book: fixture.book,
+            chapters: fixture.chapters,
+            fileStore: fixture.fileStore
+        )
+
+        XCTAssertThrowsError(try provider.text(forChapterAt: 9)) { error in
+            XCTAssertEqual(error as? ReaderChapterProviderError, .missingChapter)
+        }
+    }
+
+    func testRecordBridgeMapsChaptersTargetsAndBookmarksToReaderRecords() {
+        let fixture = makeBookFixture()
+        let bridge = ReaderRecordBridge(chapters: fixture.chapters)
+        let target = ReaderContentTarget(
+            chapterID: fixture.chapters[1].id,
+            offset: 50
+        )
+        let bookmark = Bookmark(
+            id: UUID(),
+            bookID: fixture.book.id,
+            chapterID: fixture.chapters[1].id,
+            offset: 50,
+            preview: "Preview",
+            createdAt: Date(timeIntervalSince1970: 0)
+        )
+        let legacyBookmark = Bookmark(
+            id: UUID(),
+            bookID: fixture.book.id,
+            chapterID: nil,
+            offset: 50,
+            preview: "Legacy",
+            createdAt: Date(timeIntervalSince1970: 0)
+        )
+
+        XCTAssertEqual(bridge.record(chapterIndex: 0)?.chapterTitle, "第一章")
+        XCTAssertEqual(bridge.record(from: target)?.chapterIndex, 1)
+        XCTAssertEqual(bridge.record(from: target)?.progress ?? 0, 0.25, accuracy: 0.0001)
+        XCTAssertEqual(bridge.record(from: bookmark)?.chapterTitle, "第二章")
+        XCTAssertNil(bridge.record(from: legacyBookmark))
+    }
+}
