@@ -40,7 +40,8 @@ enum BookQuery {
         let importedAtColumn = usesFavoriteDateForImportedAt ? "books.favoriteAt" : "books.importedAt"
         switch sortOrder {
         case .lastReadAt:
-            return "ORDER BY books.pinnedAt DESC, books.lastReadAt DESC, \(importedAtColumn) DESC"
+            // 新导入与阅读同样参与最近活动排序，不伪造 lastReadAt 或阅读足迹；置顶始终优先。
+            return "ORDER BY books.pinnedAt DESC, MAX(books.importedAt, COALESCE(books.lastReadAt, books.importedAt)) DESC, \(importedAtColumn) DESC"
         case .importedAt:
             return "ORDER BY books.pinnedAt DESC, \(importedAtColumn) DESC"
         }

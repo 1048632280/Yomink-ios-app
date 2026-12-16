@@ -127,6 +127,39 @@ final class AppDatabaseConstraintsTests: XCTestCase {
         XCTAssertEqual(grouped.map(\.id), [outside.id])
     }
 
+    func testNewImportsLeadPreviouslyReadBooksWithoutCreatingReadingHistoryAndPinsStayFirst() async throws {
+        let database = try AppDatabase.inMemory()
+        let repository = GRDBLibraryRepository(database: database)
+        let pinned = try await insertBook(title: "排序置顶", contentHash: "sort-pin", repository: repository)
+        let unread = try await insertBook(title: "排序旧未读", contentHash: "sort-unread",
+            importedAt: Date(timeIntervalSince1970: 50), repository: repository)
+        let read = try await insertBook(title: "排序读过", contentHash: "sort-read",
+            importedAt: Date(timeIntervalSince1970: 100), repository: repository)
+        try await repository.markBookOpened(id: read.id, at: Date(timeIntervalSince1970: 200))
+        try await repository.setBookPinned(id: pinned.id, isPinned: true)
+        let imported = try await insertBook(title: "排序新导入", contentHash: "sort-new",
+            importedAt: Date(timeIntervalSince1970: 300), repository: repository)
+        let fresh = GRDBLibraryRepository(database: database)
+        for order in [LibrarySettings.SortOrder.importedAt, .lastReadAt] {
+            let books = try await fresh.fetchBooks(scope: .all, sortOrder: order)
+            XCTAssertEqual(books.map(\.id), [pinned.id, imported.id, read.id, unread.id])
+            XCTAssertNil(books.first { $0.id == imported.id }?.lastReadAt, "新书提前不能伪造阅读时间")
+        }
+        try await repository.markBookOpened(id: read.id, at: Date(timeIntervalSince1970: 400))
+        let recentRead = try await fresh.fetchBooks(scope: .all, sortOrder: .lastReadAt)
+        XCTAssertEqual(recentRead.map(\.id), [pinned.id, read.id, imported.id, unread.id], "后续阅读仍能回到未置顶区域最前面")
+        let recentImport = try await fresh.fetchBooks(scope: .all, sortOrder: .importedAt)
+        XCTAssertEqual(recentImport.map(\.id), [pinned.id, imported.id, read.id, unread.id])
+        let searched = try await fresh.searchBooks(keyword: "排序", sortOrder: .lastReadAt)
+        XCTAssertEqual(searched.map(\.id), recentRead.map(\.id), "搜索结果与书架使用同一排序")
+        let history = try await fresh.fetchReadingHistory(limit: 20)
+        XCTAssertTrue(history.allSatisfy { $0.book.id == read.id }, "导入不能产生新书的阅读足迹")
+        let later = try await insertBook(title: "排序再次导入", contentHash: "sort-later",
+            importedAt: Date(timeIntervalSince1970: 500), repository: repository)
+        let refreshed = try await fresh.fetchBooks(scope: .all, sortOrder: .lastReadAt)
+        XCTAssertEqual(refreshed.map(\.id), [pinned.id, later.id, read.id, imported.id, unread.id])
+    }
+
     func testGroupNamesRejectDuplicatesReservedAndEmptyWithoutChangingRelations() async throws {
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let first = try await repository.createGroup(name: "  Fantasy  ")
@@ -1369,6 +1402,7 @@ final class BookSearchEscapingTests: XCTestCase {
 private func insertBook(
     title: String,
     contentHash: String,
+    importedAt: Date = Date(timeIntervalSince1970: 0),
     repository: GRDBLibraryRepository
 ) async throws -> Book {
     let bookID = UUID()
@@ -1384,7 +1418,7 @@ private func insertBook(
             wordCount: 2,
             contentHash: contentHash,
             chapters: [],
-            importedAt: Date(timeIntervalSince1970: 0),
+            importedAt: importedAt,
             importSourceDisplayPath: nil,
             sourcePath: "Books/\(bookID.uuidString.lowercased())/content.txt"
         )

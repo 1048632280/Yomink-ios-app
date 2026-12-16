@@ -409,7 +409,6 @@ class BookShelfListController: UITableViewController {
     private var selectionPress: UILongPressGestureRecognizer?
     private var isSwiping = false
     private var pendingSwipeAction: (() -> Void)?
-    private var scrollInteractionGeneration = 0
     private var renderedBooks: [Book] = []
     private var renderedContext: String?
     private var isApplyingBooks = false
@@ -483,14 +482,11 @@ class BookShelfListController: UITableViewController {
         let retained = Set(source.snapshot().itemIdentifiers)
         let isInsertion = !previousIDs.isEmpty && nextIDs.count > previousIDs.count
             && nextIDs.filter { retained.contains($0) } == previousIDs
-        let anchor = isInsertion && isSameContext ? visibleBookAnchor() : nil
         var snapshot = NSDiffableDataSourceSnapshot<Int, UUID>()
         snapshot.appendSections([0])
         snapshot.appendItems(nextIDs)
         snapshot.reconfigureItems(next.books.filter { retained.contains($0.id) && previousBooks[$0.id] != $0 }.map(\.id))
         let context = next.positionContext
-        let interaction = scrollInteractionGeneration
-        let viewportSize = tableView.bounds.size
         let animates = renderedContext != nil && !isInsertion && !UIAccessibility.isReduceMotionEnabled
         booksByID = Dictionary(uniqueKeysWithValues: next.books.map { ($0.id, $0) })
         renderedBooks = next.books
@@ -499,16 +495,6 @@ class BookShelfListController: UITableViewController {
         source.apply(snapshot, animatingDifferences: animates) { [weak self] in
             guard let self else { return }
             self.isApplyingBooks = false
-            // 快照提交期间若用户开始新手势或切组，不再用旧锚点设置偏移。
-            if !self.isInteracting, self.model?.positionContext == context,
-               self.scrollInteractionGeneration == interaction, self.tableView.bounds.size == viewportSize,
-               let anchor, let path = self.source.indexPath(for: anchor.id) {
-                self.tableView.layoutIfNeeded()
-                let y = self.tableView.rectForRow(at: path).minY - anchor.offset
-                let minY = -self.tableView.adjustedContentInset.top
-                let maxY = max(minY, self.tableView.contentSize.height - self.tableView.bounds.height + self.tableView.adjustedContentInset.bottom)
-                self.tableView.setContentOffset(CGPoint(x: self.tableView.contentOffset.x, y: min(maxY, max(minY, y))), animated: false)
-            }
             self.synchronizeSelection()
             self.scheduleBookUpdate()
         }
@@ -524,15 +510,6 @@ class BookShelfListController: UITableViewController {
         scheduleBookUpdate()
     }
 
-    override func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
-        scrollInteractionGeneration += 1
-    }
-
-    override func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
-        scrollInteractionGeneration += 1
-        return true
-    }
-
     override func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
         scheduleBookUpdate()
     }
@@ -543,14 +520,6 @@ class BookShelfListController: UITableViewController {
 
     override func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
         scheduleBookUpdate()
-    }
-
-    private func visibleBookAnchor() -> (id: UUID, offset: CGFloat)? {
-        // 顶部用户应直接看到新书；已经向下浏览时保持同一本书在屏幕中的位置。
-        guard tableView.contentOffset.y > -tableView.adjustedContentInset.top + 1,
-              let path = tableView.indexPathsForVisibleRows?.sorted().first,
-              let id = source.itemIdentifier(for: path) else { return nil }
-        return (id, tableView.rectForRow(at: path).minY - tableView.contentOffset.y)
     }
 
     private func configure(_ cell: UITableViewCell, id: UUID) {
@@ -732,7 +701,6 @@ class BookShelfGridController: UICollectionViewController, UICollectionViewDeleg
     private var renderedBooks: [Book] = []
     private var booksByID: [UUID: Book] = [:]
     private var renderedContext: String?
-    private var scrollInteractionGeneration = 0
     private var isApplyingBooks = false
     private var isInteracting: Bool { collectionView.isDragging || collectionView.isTracking || collectionView.isDecelerating }
     private var selectionPress: UILongPressGestureRecognizer?
@@ -863,7 +831,6 @@ class BookShelfGridController: UICollectionViewController, UICollectionViewDeleg
         let retained = Set(previousIDs)
         let isInsertion = !previousIDs.isEmpty && nextIDs.count > previousIDs.count
             && nextIDs.filter { retained.contains($0) } == previousIDs
-        let anchor = sameContext && isInsertion ? visibleBookAnchor() : nil
         var snapshot = NSDiffableDataSourceSnapshot<Int, UUID>()
         snapshot.appendSections([0])
         snapshot.appendItems(displayed.map(\.id))
@@ -876,36 +843,12 @@ class BookShelfGridController: UICollectionViewController, UICollectionViewDeleg
         renderedContext = next.positionContext
         booksByID = Dictionary(uniqueKeysWithValues: displayed.map { ($0.id, $0) })
         isApplyingBooks = true
-        let context = next.positionContext
-        let interaction = scrollInteractionGeneration
-        let viewportSize = collectionView.bounds.size
         source.apply(snapshot, animatingDifferences: animates) { [weak self] in
             guard let self else { return }
             self.isApplyingBooks = false
-            // 静默新增只在手势仍停稳且分组未改变时还原锚点，不能覆盖新一轮拖动。
-            if !self.isInteracting, self.model?.positionContext == context,
-               self.collectionView.bounds.size == viewportSize, self.scrollInteractionGeneration == interaction,
-               let anchor, let path = self.source.indexPath(for: anchor.id) {
-                self.collectionView.layoutIfNeeded()
-                if let attributes = self.collectionView.layoutAttributesForItem(at: path) {
-                    let minimum = -self.collectionView.adjustedContentInset.top
-                    let maximum = max(minimum, self.collectionView.contentSize.height - self.collectionView.bounds.height
-                        + self.collectionView.adjustedContentInset.bottom)
-                    let y = min(maximum, max(minimum, attributes.frame.minY - anchor.offset))
-                    self.collectionView.setContentOffset(CGPoint(x: self.collectionView.contentOffset.x, y: y), animated: false)
-                }
-            }
             self.refreshVisibleCells()
             self.scheduleBookUpdate()
         }
-    }
-
-    private func visibleBookAnchor() -> (id: UUID, offset: CGFloat)? {
-        guard collectionView.contentOffset.y > -collectionView.adjustedContentInset.top + 1,
-              let path = collectionView.indexPathsForVisibleItems.sorted().first,
-              let id = source.itemIdentifier(for: path),
-              let attributes = collectionView.layoutAttributesForItem(at: path) else { return nil }
-        return (id, attributes.frame.minY - collectionView.contentOffset.y)
     }
 
     private func scheduleBookUpdate() {
@@ -917,17 +860,8 @@ class BookShelfGridController: UICollectionViewController, UICollectionViewDeleg
         scheduleBookUpdate()
     }
 
-    override func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
-        scrollInteractionGeneration += 1
-    }
-
     override func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         if !decelerate { scheduleBookUpdate() }
-    }
-
-    override func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
-        scrollInteractionGeneration += 1
-        return true
     }
 
     override func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { scheduleBookUpdate() }

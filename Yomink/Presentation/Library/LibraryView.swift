@@ -150,7 +150,7 @@ struct LibraryView: View {
             else { viewModel.batchImportWillResignActive() }
         }
         .onChange(of: isShelfAtFront) { viewModel.setShelfVisible($0) }
-        .onChange(of: viewModel.batchRefreshRevision) { _ in reloadBooksIfReady(preservingPosition: true) }
+        .onChange(of: viewModel.batchRefreshRevision) { _ in reloadBooksIfReady(coalescingBatchUpdates: true) }
         // AppDelegate 窗口使用 UIKit 生命周期；不能依赖 SwiftUI Scene 的默认环境值。
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             viewModel.resumeBatchImportIfNeeded()
@@ -1122,9 +1122,9 @@ struct LibraryView: View {
         closeImportRoute()
     }
 
-    private func reloadBooksIfReady(preservingPosition: Bool = false) {
+    private func reloadBooksIfReady(coalescingBatchUpdates: Bool = false) {
         guard case let .ready(services) = environment.bootstrapState else { return }
-        if preservingPosition {
+        if coalescingBatchUpdates {
             guard batchShelfReloadTask == nil else { return }
             batchShelfReloadTask = Task {
                 var observedRevision: Int

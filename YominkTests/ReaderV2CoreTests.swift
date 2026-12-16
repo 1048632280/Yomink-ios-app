@@ -264,13 +264,15 @@ final class ReaderV2CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testShelfInsertionKeepsVisibleBookAndCurrentSortOrder() async throws {
-        let books = (0..<30).map { index in
+    func testShelfInsertionUsesFullSortedSnapshotWithoutBookAnchor() async throws {
+        var books = (0..<30).map { index in
             Book(id: UUID(), title: "原有书籍 \(index)", author: nil, intro: nil,
                 fileName: "\(index).txt", fileSize: 10, encoding: "utf-8", wordCount: 10,
                 importedAt: Date(timeIntervalSince1970: Double(index)), lastReadAt: nil,
                 groupID: nil, progressPercentage: 0, contentHash: nil, sourcePath: "test.txt")
         }
+        books[0].pinnedAt = Date()
+        books[1].pinnedAt = Date()
         let controller = BookShelfListController()
         func render(_ books: [Book], context: String = "all") {
             controller.render(BookShelfList(books: books, isSelecting: false, selectedIDs: [],
@@ -289,29 +291,22 @@ final class ReaderV2CoreTests: XCTestCase {
         table.layoutIfNeeded()
         table.setContentOffset(CGPoint(x: 0, y: table.rectForRow(at: IndexPath(row: 8, section: 0)).minY + 13), animated: false)
         table.layoutIfNeeded()
-        let anchorPath = try XCTUnwrap(table.indexPathsForVisibleRows?.sorted().first)
-        let anchorBook = books[anchorPath.row]
-        let originalY = table.rectForRow(at: anchorPath).minY - table.contentOffset.y
         let inserted = Array(books.suffix(3)).map { old in
             Book(id: UUID(), title: "新书 " + old.title, author: nil, intro: nil, fileName: old.fileName,
                 fileSize: 10, encoding: "utf-8", wordCount: 10, importedAt: Date(), lastReadAt: nil,
                 groupID: nil, progressPercentage: 0, contentHash: nil, sourcePath: "new.txt")
         }
-        let sorted = inserted + books
+        let sorted = Array(books.prefix(2)) + inserted + books.dropFirst(2)
         render(sorted)
-        let index = try XCTUnwrap(sorted.firstIndex { $0.id == anchorBook.id })
-        try await waitForImportUI {
-            table.layoutIfNeeded()
-            return table.numberOfRows(inSection: 0) == sorted.count
-                && abs(table.rectForRow(at: IndexPath(row: index, section: 0)).minY - table.contentOffset.y - originalY) < 1
-        }
+        try await waitForImportUI { table.numberOfRows(inSection: 0) == sorted.count }
         let source = try XCTUnwrap(table.dataSource as? UITableViewDiffableDataSource<Int, UUID>)
-        XCTAssertEqual(source.snapshot().itemIdentifiers, sorted.map(\.id), "保持视口不能改变排序结果")
+        XCTAssertEqual(source.snapshot().itemIdentifiers, sorted.map(\.id), "导入后直接采用完整排序结果，不根据可见书重新排列")
         table.setContentOffset(.zero, animated: false)
         var newest = makeBookFixture().book
         newest.title = "最新导入"
-        render([newest] + sorted)
-        // 顶部看到新书，不自动滚过刚导入的内容。
+        render(Array(sorted.prefix(2)) + [newest] + sorted.dropFirst(2))
+        XCTAssertEqual(source.snapshot().itemIdentifiers.prefix(2), books.prefix(2).map(\.id)[...], "置顶书始终留在新导入书之前")
+        // 顶部保持正常滚动位置，不自动滚过新书。
         XCTAssertEqual(table.contentOffset.y, 0, accuracy: 1)
     }
 
@@ -413,7 +408,7 @@ final class ReaderV2CoreTests: XCTestCase {
         render(books)
         XCTAssertTrue(collection.isScrollEnabled)
         XCTAssertTrue(collection.panGestureRecognizer.isEnabled)
-        // 等待新书提交期间继续滚动，停稳后必须使用最新的可见锚点。
+        // 新书等待提交期间允许继续滚动，停稳后直接应用完整快照。
         collection.setContentOffset(CGPoint(x: 0, y: 950), animated: false)
         XCTAssertEqual(source.snapshot().itemIdentifiers, Array(books[6...]).map(\.id), "触摸追踪期间只合并模型，不刷新网格")
         XCTAssertEqual(collection.contentOffset.y, 950, accuracy: 1)
@@ -422,17 +417,9 @@ final class ReaderV2CoreTests: XCTestCase {
         controller.scrollViewDidEndDragging(collection, willDecelerate: true)
         XCTAssertEqual(source.snapshot().itemIdentifiers.count, 30, "惯性阶段继续等待")
         collection.layoutIfNeeded()
-        let anchorPath = try XCTUnwrap(collection.indexPathsForVisibleItems.sorted().first)
-        let anchorID = try XCTUnwrap(source.itemIdentifier(for: anchorPath))
-        let oldOffset = try XCTUnwrap(collection.layoutAttributesForItem(at: anchorPath)).frame.minY - collection.contentOffset.y
         interactionCollection.simulatesDecelerating = false
         controller.scrollViewDidEndDecelerating(collection)
         try await waitForImportUI { source.snapshot().itemIdentifiers == books.map(\.id) }
-        let newPath = try XCTUnwrap(source.indexPath(for: anchorID))
-        try await waitForImportUI {
-            guard let attributes = collection.layoutAttributesForItem(at: newPath) else { return false }
-            return abs(attributes.frame.minY - collection.contentOffset.y - oldOffset) < 1
-        }
         XCTAssertTrue(collection.isScrollEnabled)
         render(Array(books[1...]))
         render([books[0]], context: "new-group")
