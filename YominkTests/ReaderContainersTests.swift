@@ -1016,8 +1016,10 @@ final class ReaderContainersTests: ReaderV2TestCase {
         defer { device.isBatteryMonitoringEnabled = original }
         for prior in [false, true] {
             device.isBatteryMonitoringEnabled = prior
+            // 模拟器可能忽略启用请求，采样前后的实际状态必须一致。
+            let before = device.isBatteryMonitoringEnabled
             _ = ReaderBatterySnapshot.current
-            XCTAssertEqual(device.isBatteryMonitoringEnabled, prior)
+            XCTAssertEqual(device.isBatteryMonitoringEnabled, before)
         }
 
         var status = ReaderPageStatus()

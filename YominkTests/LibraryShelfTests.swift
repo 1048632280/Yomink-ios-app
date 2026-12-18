@@ -708,8 +708,11 @@ final class LibraryShelfTests: ReaderV2TestCase {
                 appearances += 1
             }
         }
-        let host = ReaderHost(rootView: ReaderV2HostView(book: fixture.book, fileStore: fixture.fileStore,
-            repository: PreviewLibraryRepository(), onClose: { closes += 1 }))
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let host = ReaderHost(rootView: ReaderV2HostView(book: book, fileStore: fixture.fileStore,
+            repository: repository, onClose: { closes += 1 }))
         let shelf = UIViewController()
         let navigation = UINavigationController(rootViewController: shelf)
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
@@ -717,13 +720,16 @@ final class LibraryShelfTests: ReaderV2TestCase {
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
         func hasMountedReader(_ controller: UIViewController) -> Bool {
-            if let reader = controller as? ReaderV2ViewController { return reader.viewIfLoaded?.window != nil }
+            if let reader = controller as? ReaderV2ViewController {
+                return reader.viewIfLoaded?.window === window && reader.currentPageModel != nil
+            }
             return controller.children.contains { hasMountedReader($0) }
         }
+        try await waitForImportUI { shelf.viewIfLoaded?.window === window && navigation.transitionCoordinator == nil }
         navigation.pushViewController(host, animated: false)
         try await waitForImportUI {
             host.view.layoutIfNeeded()
-            return host.appearances >= 1 && hasMountedReader(host)
+            return host.appearances >= 1 && hasMountedReader(host) && navigation.transitionCoordinator == nil
         }
         let detail = UIViewController()
         navigation.pushViewController(detail, animated: false)
@@ -734,7 +740,8 @@ final class LibraryShelfTests: ReaderV2TestCase {
         let appearancesBeforeReturn = host.appearances
         navigation.popViewController(animated: false)
         try await waitForImportUI {
-            navigation.topViewController === host && host.appearances > appearancesBeforeReturn && hasMountedReader(host)
+            navigation.topViewController === host && host.appearances > appearancesBeforeReturn
+                && hasMountedReader(host) && navigation.transitionCoordinator == nil
         }
         navigation.popViewController(animated: false)
         try await waitForImportUI { closes == 1 }

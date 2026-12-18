@@ -214,16 +214,24 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
         panel.homeIndicatorSwitch.sendActions(for: .valueChanged)
         XCTAssertEqual(root.preferredScreenEdgesDeferringSystemGestures, .bottom)
         let alert = UIAlertController(title: "临时提示", message: nil, preferredStyle: .alert)
-        root.present(alert, animated: false)
+        // 即使禁用了动画，UIKit 也要到转场完成后才会解除呈现关系。
+        await withCheckedContinuation { continuation in
+            root.present(alert, animated: false) { continuation.resume() }
+        }
         XCTAssertNil(root.readerGestureBridge.activeReader(in: root))
-        alert.dismiss(animated: false)
+        await withCheckedContinuation { continuation in
+            alert.dismiss(animated: false) { continuation.resume() }
+        }
+        XCTAssertTrue(root.readerGestureBridge.activeReader(in: root) === reader)
         XCTAssertEqual(root.preferredScreenEdgesDeferringSystemGestures, .bottom)
         reader.beginAppearanceTransition(false, animated: false)
         reader.endAppearanceTransition()
         XCTAssertNil(root.readerGestureBridge.activeReader(in: root))
-        XCTAssertEqual(root.preferredScreenEdgesDeferringSystemGestures, [])
+        // SwiftUI 宿主可能自行延迟左右边缘，离场时必须释放阅读器独占的底部边缘。
+        XCTAssertFalse(root.preferredScreenEdgesDeferringSystemGestures.contains(.bottom))
         reader.beginAppearanceTransition(true, animated: false)
         reader.endAppearanceTransition()
+        XCTAssertTrue(root.readerGestureBridge.activeReader(in: root) === reader)
         XCTAssertEqual(root.preferredScreenEdgesDeferringSystemGestures, .bottom, "取消侧滑后恢复偏好")
     }
 

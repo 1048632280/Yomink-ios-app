@@ -394,17 +394,14 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
         try await waitForImportUI { reader.isAutoReading }
         let scroll = try XCTUnwrap(reader.children.compactMap { $0 as? ReaderScrollContainer }.first)
         try await waitForImportUI { scroll.sections.contains { $0.chapterIndex == 1 } }
-        // 先进入第二章，让第三章处于真实的预载及缓存保留范围，避免在章首空等预载阈值。
-        let secondSection = try XCTUnwrap(scroll.sections.firstIndex { $0.chapterIndex == 1 })
-        let secondChapterRow = scroll.tableView.rectForRow(at: IndexPath(row: 0, section: secondSection))
-        scroll.tableView.setContentOffset(CGPoint(x: 0,
-            y: secondChapterRow.minY - scroll.tableView.adjustedContentInset.top), animated: false)
-        scroll.tableView.layoutIfNeeded()
-        scroll.notifyVisiblePageFromAutoRead()
-        _ = scroll.onLoadChapter?(1)
-        try await waitForImportUI { scroll.sections.last?.chapterIndex == 2 }
         NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
-        // 已显示章节保留在内存，下一章从文件读取时失败。
+        // 开书和启动自动阅读都可能预读邻章。暂停后等在途任务完成，以真实缓存末尾为准。
+        try await waitForImportUI {
+            !reader.chapters.indices.contains { reader.pagination.isLoading($0) }
+        }
+        let next = try XCTUnwrap(scroll.sections.last?.chapterIndex) + 1
+        XCTAssertTrue(reader.chapters.indices.contains(next))
+        XCTAssertNil(reader.pagination.cache[next])
         try FileManager.default.removeItem(at: fixture.fileStore.contentURL(for: book.id))
         let table = scroll.tableView
         let bottom = max(-table.adjustedContentInset.top, table.contentSize.height + table.adjustedContentInset.bottom - table.bounds.height)
@@ -412,7 +409,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
         table.layoutIfNeeded()
         scroll.notifyVisiblePageFromAutoRead()
         _ = scroll.onLoadChapter?(1)
-        try await Task.sleep(nanoseconds: 300_000_000)
+        try await waitForImportUI { reader.pagination.failures[next] != nil }
         XCTAssertNil(reader.presentedViewController, "后台失败不能弹出阅读错误框")
         XCTAssertTrue(reader.isAutoReading, "后台只记录错误，前台触底再停止")
         NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
