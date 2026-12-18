@@ -20,7 +20,7 @@ extension ReaderV2ViewController {
         }
         clearTextSelection()
         closeReaderMenuOverlays(animated: true)
-        guard currentPageModel != nil, let record = recordForCurrentPage() else {
+        guard let page = currentPageModel else {
             showError(ReaderV2Error.pageUnavailable)
             return
         }
@@ -33,11 +33,12 @@ extension ReaderV2ViewController {
             updateCurrentPageModelFromTopVisibleScrollAnchor()
             startAutoReadingIfPossible()
         } else {
-            prepareVerticalContainerAndStartAutoRead(record: record)
+            // 主动从翻页模式启动时以当前排版页首为准，暂停恢复仍沿用精确行。
+            prepareVerticalContainerAndStartAutoRead(page: page)
         }
     }
 
-    private func prepareVerticalContainerAndStartAutoRead(record: ReaderRecord) {
+    private func prepareVerticalContainerAndStartAutoRead(page: ReaderPageModel) {
         isPreparingAutoRead = true
         let generation = beginOpenOperation()
         pagination.cancelAll()
@@ -49,11 +50,12 @@ extension ReaderV2ViewController {
             }
             do {
                 guard let pageSize = self.currentPaginationSize(for: .verticalContinuous) else { throw ReaderV2Error.layoutUnavailable }
-                let chapterIndex = record.chapterIndex
+                let chapterIndex = page.chapterIndex
                 let result = try await self.makeDivisionResult(forChapterAt: chapterIndex, pageSize: pageSize, returnsHeights: true)
                 try Task.checkCancellation()
                 guard self.canFinishAutoReadPreparation(generation: generation), !result.pages.isEmpty else { return }
-                let model = self.pageModel(from: record, chapterIndex: chapterIndex, result: result)
+                guard result.pages.indices.contains(page.pageIndex) else { throw ReaderV2Error.pageUnavailable }
+                let model = self.makePageModel(chapterIndex: chapterIndex, pageIndex: page.pageIndex, result: result)
                 let insets = ReaderScrollContainer.readingInsets(in: self.view.bounds.size, layout: self.layout,
                     visibility: self.readerSettings.widgetVisibility)
                 if chapterIndex == self.chapters.count - 1, model.pageIndex == result.pageCount - 1,
@@ -78,7 +80,7 @@ extension ReaderV2ViewController {
                 }
                 try Task.checkCancellation()
                 guard self.canFinishAutoReadPreparation(generation: generation) else { return }
-                try self.installPreparedContainer(record: record, results: results, turnPageType: .verticalContinuous)
+                try self.installPreparedContainer(model: model, results: results, turnPageType: .verticalContinuous)
                 self.startAutoReadingIfPossible()
             } catch is CancellationError {
             } catch {
@@ -89,11 +91,9 @@ extension ReaderV2ViewController {
     }
 
     private func installPreparedContainer(
-        record: ReaderRecord, results: [Int: ReaderDivisionResult], turnPageType: ReaderTurnPageType
+        model: ReaderPageModel, results: [Int: ReaderDivisionResult], turnPageType: ReaderTurnPageType
     ) throws {
-        guard let result = results[record.chapterIndex], !result.pages.isEmpty else { throw ReaderV2Error.pageUnavailable }
-        let model = pageModel(from: record, chapterIndex: record.chapterIndex, result: result)
-        guard result.pages.indices.contains(model.pageIndex) else { throw ReaderV2Error.pageUnavailable }
+        guard results[model.chapterIndex]?.pages.indices.contains(model.pageIndex) == true else { throw ReaderV2Error.pageUnavailable }
         pagination.installLayout(results)
         currentPageModel = nil
         configureContainer(for: turnPageType)
@@ -210,7 +210,9 @@ extension ReaderV2ViewController {
                 guard self.pagination.generation == generation else { return }
                 // 后台保留当前快照，返回阅读页时重新完成恢复。
                 guard self.isViewVisible, self.isApplicationActive else { return }
-                try self.installPreparedContainer(record: record, results: [record.chapterIndex: result], turnPageType: target)
+                guard !result.pages.isEmpty else { throw ReaderV2Error.pageUnavailable }
+                let model = self.pageModel(from: record, chapterIndex: record.chapterIndex, result: result)
+                try self.installPreparedContainer(model: model, results: [record.chapterIndex: result], turnPageType: target)
                 self.isRestoringAutoReadMode = false
                 self.pendingModeRestoreRecord = nil
                 self.autoReadEntryPageMode = nil

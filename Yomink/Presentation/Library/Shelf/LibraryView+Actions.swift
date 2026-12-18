@@ -44,13 +44,11 @@ extension LibraryView {
                     repository: services.libraryRepository,
                     initialSnapshot: viewModel.hasLoadedInitialData ? (viewModel.groups, viewModel.counts) : nil,
                     onGroupsChanged: { deletedGroupID in
-                        if let deletedGroupID,
-                           selectedScope == .group(deletedGroupID) {
-                            viewModel.exitSelection()
-                            viewModel.selectScope(.ungrouped, repository: services.libraryRepository)
-                            return
+                        if let deletedGroupID {
+                            viewModel.didDeleteGroup(deletedGroupID, repository: services.libraryRepository)
+                        } else {
+                            reloadBooksIfReady()
                         }
-                        reloadBooksIfReady()
                     }
                 )
                 .navigationBarHidden(false)
@@ -373,7 +371,7 @@ extension LibraryView {
         Task {
             do {
                 let export = try await viewModel.exportURLs(fileStore: fileStore)
-                guard exportGeneration == generation, environment.localTextImport == nil, !export.urls.isEmpty else {
+                guard exportGeneration == generation, !environment.hasLocalTextImport, !export.urls.isEmpty else {
                     BookExportService.scheduleCleanup(of: export.directoryURL)
                     return
                 }
@@ -408,7 +406,7 @@ extension LibraryView {
     }
 
     func requestNavigation(_ destination: LibraryDestination) {
-        if environment.localTextImport != nil {
+        if environment.hasLocalTextImport {
             switch destination {
             case .external: break
             case let .reader(_, completion): completion?(); return
@@ -433,12 +431,12 @@ extension LibraryView {
         pendingNavigation = nil
         switch destination {
         case let .reader(book, completion):
-            guard environment.localTextImport == nil else { completion?(); return }
+            guard !environment.hasLocalTextImport else { completion?(); return }
             readerDidOpen = completion
             readerNavigationSessionID = UUID()
             activeReaderBook = book
         case let .route(route):
-            guard environment.localTextImport == nil else { return }
+            guard !environment.hasLocalTextImport else { return }
             activeRoute = route
         case let .external(route):
             guard environment.localTextImport?.id == route.id else { return }

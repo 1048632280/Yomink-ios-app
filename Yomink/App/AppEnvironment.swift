@@ -17,7 +17,9 @@ final class AppEnvironment: ObservableObject {
 
     @Published private(set) var bootstrapState: BootstrapState
     @Published private(set) var appearance: LibrarySettings.Appearance = .system
+    @Published var preparingLocalTextImport: UUID?
     @Published var localTextImport: LocalTextImportRoute?
+    var hasLocalTextImport: Bool { preparingLocalTextImport != nil || localTextImport != nil }
     let localTextBookSelections = PassthroughSubject<LocalTextBookSelection, Never>()
     private(set) var receivedExternalDocument = false
     private(set) var initialLibrarySettings = LibrarySettings.default

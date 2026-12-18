@@ -7,11 +7,12 @@ final class LibraryViewModel: ObservableObject {
     @Published private(set) var settings = LibrarySettings.default
     @Published private var requestedScope: LibraryScope?
     private(set) var scopeRevision = 0
+    private var retryScope: LibraryScope = .ungrouped
 
     var books: [Book] { snapshot?.books ?? [] }
     var groups: [BookGroup] { snapshot?.groups ?? [] }
     var counts: LibraryCounts { snapshot?.counts ?? LibraryCounts() }
-    var currentScope: LibraryScope { snapshot?.scope ?? .ungrouped }
+    var currentScope: LibraryScope { snapshot?.scope ?? retryScope }
     var hasLoadedInitialData: Bool { snapshot != nil }
     var isChangingScope: Bool { requestedScope.map { $0 != currentScope } ?? false }
 
@@ -33,7 +34,8 @@ final class LibraryViewModel: ObservableObject {
     @Published private var batchJob: LibraryBatchImportJob?
     var isBatchImporting: Bool { batchJob != nil }
     @Published private(set) var isBatchImportPaused = false
-    @Published private(set) var showsBatchImportCard = false
+    @Published private(set) var batchCardID: UUID?
+    var showsBatchImportCard: Bool { batchCardID != nil }
     @Published private(set) var batchImportOutcome: LibraryBatchImportOutcome?
     @Published private(set) var batchRefreshRevision = 0
     private var batchShelfPublishTask: Task<Void, Never>?
@@ -167,6 +169,24 @@ final class LibraryViewModel: ObservableObject {
         }
     }
 
+    // 提交已改变列表归属，旧的读取、勾选和删除确认都不能再生效。
+    private func invalidateShelf(target: LibraryScope) {
+        scopeRevision += 1
+        loadGeneration += 1
+        retryScope = target
+        requestedScope = nil
+        exitSelection()
+        snapshot = nil
+    }
+
+    func didDeleteGroup(_ id: UUID, repository: any ShelfRepository) {
+        let removed = LibraryScope.group(id)
+        if currentScope == removed || requestedScope == removed {
+            invalidateShelf(target: .ungrouped)
+        }
+        selectScope(requestedScope ?? currentScope, repository: repository)
+    }
+
     func reloadCurrentBooks(repository: any ShelfRepository) async {
         await loadBooks(repository: repository, scope: requestedScope ?? currentScope)
     }
@@ -178,7 +198,7 @@ final class LibraryViewModel: ObservableObject {
                                         service: importService, targetGroupID: targetGroupID)
         batchImportOutcome = nil
         batchImportFileName = nil
-        showsBatchImportCard = true
+        batchCardID = UUID()
         batchImportProgress = ImportBatchProgress(phase: .scanning, processedCount: 0, totalCount: 0, currentFileName: nil)
         batchJob = job
         runBatchImport(job)
@@ -278,8 +298,8 @@ final class LibraryViewModel: ObservableObject {
             defer { isMutating = false }
             do {
                 try await repository.moveBooks(ids: ids, to: groupID)
+                invalidateShelf(target: requestedScope ?? currentScope)
                 await reloadCurrentBooks(repository: repository)
-                exitSelection()
             } catch {
                 showError(error, title: "library.move.error.title")
             }
@@ -326,15 +346,20 @@ final class LibraryViewModel: ObservableObject {
         guard !isBusy, currentScope != .favorites, scopeRevision == deletion.revision,
               !deletion.ids.isEmpty, deletion.ids.isSubset(of: books.lazy.map(\.id)) else { return }
 
+        let scope = currentScope
         isMutating = true
         Task {
             defer { isMutating = false }
             do {
                 try await BookDeletionService.deleteBooks(
-                    ids: deletion.ids, fileStore: fileStore, repository: repository
+                    ids: deletion.ids, scope: scope, fileStore: fileStore, repository: repository
                 )
-                exitSelection()
+                invalidateShelf(target: requestedScope ?? currentScope)
                 await reloadCurrentBooks(repository: repository)
+            } catch LibraryRepositoryError.staleBookSelection {
+                invalidateShelf(target: requestedScope ?? currentScope)
+                await reloadCurrentBooks(repository: repository)
+                showError(LibraryRepositoryError.staleBookSelection, title: "library.delete.error.title")
             } catch {
                 showError(error, title: "library.delete.error.title")
             }
@@ -355,7 +380,7 @@ final class LibraryViewModel: ObservableObject {
         targetGroupID: UUID?
     ) {
         guard !isBusy else { return }
-        showsBatchImportCard = false
+        batchCardID = nil
         isImporting = true
         importTargetGroupID = targetGroupID
         previewTask = Task {
@@ -375,21 +400,21 @@ final class LibraryViewModel: ObservableObject {
 
     func presentBatchImportCard() {
         guard batchImportProgress != nil || batchImportOutcome != nil else { return }
-        showsBatchImportCard = true
+        batchCardID = UUID()
     }
 
-    func minimizeBatchImport() { showsBatchImportCard = false }
+    func minimizeBatchImport() { batchCardID = nil }
 
     func dismissBatchImportOutcome() {
         guard !isBatchImporting else { return }
-        showsBatchImportCard = false
+        batchCardID = nil
         batchImportOutcome = nil
     }
 
     func setShelfVisible(_ visible: Bool) {
         isShelfVisible = visible
         if !visible {
-            showsBatchImportCard = false
+            batchCardID = nil
             batchShelfPublishTask?.cancel()
             batchShelfPublishTask = nil
         }
@@ -422,7 +447,7 @@ final class LibraryViewModel: ObservableObject {
         // 扫描还未进入逐本导入，取消后直接放弃，不留下取消汇总或顶部状态条。
         job.discardsResult = batchImportProgress?.phase == .scanning
         if job.discardsResult {
-            showsBatchImportCard = false
+            batchCardID = nil
             batchImportProgress = nil
         }
         if let task = job.task { task.cancel() }
@@ -497,8 +522,8 @@ final class LibraryViewModel: ObservableObject {
             && outcome.summary.duplicateCount == 0
             && outcome.summary.failedCount == 0 && outcome.summary.scanFailures.isEmpty
         batchImportOutcome = shouldDiscardResult ? nil : outcome
-        if shouldDiscardResult { showsBatchImportCard = false }
-        showsBatchImportCard = showsBatchImportCard && isShelfVisible
+        if shouldDiscardResult { batchCardID = nil }
+        if !isShelfVisible { batchCardID = nil }
         publishBatchShelfChanges(immediately: true)
     }
 

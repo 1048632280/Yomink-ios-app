@@ -82,17 +82,17 @@ extension ReaderV2ViewController {
             rules: filterRules,
             initialSource: initialSource
         ) { [weak self] rules in
-            guard let self else {
-                return
-            }
-            self.filterRules = rules
-            let record = self.recordForCurrentPage()
-            self.pagination.invalidateLayout()
-            if let record {
-                self.open(record: record)
-            }
+            self?.applyFilterRules(rules)
         }
         pushReaderPage(filterViewController)
+    }
+
+    func applyFilterRules(_ rules: [TextFilterRule]) {
+        filterRules = rules
+        // 首屏失败只在用户改规则时重试，布局回调不能反复触发同一错误。
+        let record = recordForCurrentPage() ?? failedOpeningRecord
+        pagination.invalidateLayout()
+        if let record { open(record: record) }
     }
 
     func showPageTouchAreas() {

@@ -78,6 +78,7 @@ struct ModuleReviewRepository: LibraryRepository {
     var missingHashGate: ModuleReviewGate? = nil
 
     var databaseMaintenance: DatabaseMaintenance? { base.databaseMaintenance }
+    var bookInsertions: BookInsertions { base.bookInsertions }
     var readerWrites: ReaderWriteQueue { base.readerWrites }
 
     func fetchGroupCounts() async throws -> LibraryCounts {
@@ -326,10 +327,10 @@ struct ModuleReviewRepository: LibraryRepository {
         return try await base.insertImportedBook(draft)
     }
 
-    func deleteBooks(ids: Set<UUID>) async throws {
+    func deleteBooks(ids: Set<UUID>, scope: LibraryScope) async throws {
         if let deletionGate { await deletionGate.wait() }
         try Task.checkCancellation()
-        try await base.deleteBooks(ids: ids)
+        try await base.deleteBooks(ids: ids, scope: scope)
     }
 }
 

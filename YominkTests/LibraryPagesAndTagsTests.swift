@@ -52,6 +52,43 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testRevisionBookmarkInsertionIsIdempotentAtSameOriginalOffset() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: base)
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let chapters = try await base.fetchChapters(bookID: book.id)
+        let chapter = try XCTUnwrap(chapters.first)
+        async let first = base.createBookmark(bookID: book.id, chapterID: chapter.id, offset: 0, preview: "第一页")
+        async let second = base.createBookmark(bookID: book.id, chapterID: chapter.id, offset: 0, preview: "第二页")
+        let pair = try await (first, second)
+        XCTAssertEqual(pair.0.id, pair.1.id)
+        let stored = try await base.fetchBookmarks(bookID: book.id)
+        XCTAssertEqual(stored.count, 1)
+    }
+
+    @MainActor
+    func testRevisionStorageDropsCachedBooksAfterCommittedImport() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let attempts = StartupSettingsReads()
+        let repo = ModuleReviewRepository(base: base, storageReadAttempts: attempts)
+        let loader = StorageUsageLoader(repository: repo, fileStore: fixture.fileStore)
+        let first = try await loader.load()
+        XCTAssertEqual(first.bookCount, 0)
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: base)
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        XCTAssertNil(loader.cached)
+        let model = StorageManagementModel(repository: repo, fileStore: fixture.fileStore, loader: loader)
+        await model.reloadStorage(force: false)
+        XCTAssertEqual(model.snapshot?.books.map(\.id), [book.id])
+        XCTAssertGreaterThan(model.snapshot?.books.first?.bytes ?? 0, 0)
+        _ = try await loader.load()
+        let reads = await attempts.count
+        XCTAssertEqual(reads, 2)
+    }
+
+    @MainActor
     func testSettingsAndStorageShareOneScanUntilExplicitRefresh() async throws {
         let fixture = try makeFileBackedBookFixture()
         let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
@@ -2190,7 +2227,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
             try db.execute(sql: "CREATE TRIGGER reject_book_deletion BEFORE DELETE ON books BEGIN SELECT RAISE(ABORT, '测试删除失败'); END")
         }
         do {
-            try await BookDeletionService.deleteBooks(ids: [book.id], fileStore: fixture.fileStore, repository: repository)
+            try await BookDeletionService.deleteBooks(ids: [book.id], scope: .all, fileStore: fixture.fileStore, repository: repository)
             XCTFail("数据库拒绝时应报告删除失败")
         } catch {
             XCTAssertEqual(try Data(contentsOf: contentURL), original)
@@ -2198,7 +2235,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
             XCTAssertEqual(remaining.map(\.id), [book.id])
         }
         try await database.writer.write { db in try db.execute(sql: "DROP TRIGGER reject_book_deletion") }
-        try await BookDeletionService.deleteBooks(ids: [book.id], fileStore: fixture.fileStore, repository: repository)
+        try await BookDeletionService.deleteBooks(ids: [book.id], scope: .all, fileStore: fixture.fileStore, repository: repository)
         let remaining = try await repository.fetchBooks(scope: .all, sortOrder: .lastReadAt)
         XCTAssertTrue(remaining.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: contentURL.path))
@@ -2213,7 +2250,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         addTeardownBlock { await gate.release() }
         let delayed = ModuleReviewRepository(base: repository, deletionGate: gate)
         let deletion = Task {
-            try await BookDeletionService.deleteBooks(ids: [book.id], fileStore: fixture.fileStore, repository: delayed)
+            try await BookDeletionService.deleteBooks(ids: [book.id], scope: .all, fileStore: fixture.fileStore, repository: delayed)
         }
         for _ in 0..<200 {
             let entered = await gate.entered

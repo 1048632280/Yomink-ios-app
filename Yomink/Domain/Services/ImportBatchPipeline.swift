@@ -27,6 +27,7 @@ enum ImportBatchPipeline {
             var cursor = 0
             var active = Set<Int>()
             var ready: [PreparedFile] = []
+            var reportedDownload: Int?
             var inspecting = false
             var importing = false
             var remaining = pendingIndexes.count
@@ -69,7 +70,11 @@ enum ImportBatchPipeline {
                         }
                     }
                 }
-                if !importing, !inspecting, let index = active.min() { await waitingForDownload(index) }
+                let waiting = importing ? nil : active.min()
+                if waiting != reportedDownload {
+                    reportedDownload = waiting
+                    if let waiting { await waitingForDownload(waiting) }
+                }
                 guard let event = try await group.next() else { break }
                 switch event {
                 case let .inspected(index, available, failure):

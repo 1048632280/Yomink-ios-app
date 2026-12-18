@@ -582,7 +582,7 @@ struct ActivityPresenter: UIViewControllerRepresentable {
 
 /// 只使用系统公开的弹窗与模态呈现，不手工拼接 Alert 的背景或按钮。
 struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
-    let isPresented: Bool
+    let presentationID: UUID?
     let progress: ImportBatchProgress?
     let countText: String?
     let statusText: String
@@ -635,6 +635,7 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
         private var lastFileName: String?
         private var isDismissing = false
         private var awaitsActionDismissal = false
+        private var dismissedID: UUID?
         private let readiness = LibraryPresentationReadiness()
         private var isScheduled = false
         private var isTornDown = false
@@ -666,8 +667,9 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
                 kind = nil
                 awaitsActionDismissal = false
             }
-            if parent.outcome != nil || (!parent.isPresented && parent.progress == nil) { lastFileName = nil }
-            if !parent.isPresented { showsDetails = false }
+            let isPresented = parent.presentationID != nil && parent.presentationID != dismissedID
+            if parent.outcome != nil || (!isPresented && parent.progress == nil) { lastFileName = nil }
+            if !isPresented { showsDetails = false }
             let desired: Kind = parent.outcome == nil ? .progress : (showsDetails ? .details : .summary)
             if let presented {
                 if presented.isBeingDismissed {
@@ -678,12 +680,13 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
                 }
                 if presented.isBeingPresented { return }
                 if presented.presentingViewController == nil {
+                    // 系统可能先收回弹窗再回调按钮；同一次展示不允许自动重建。
+                    if presented is UIAlertController { dismissedID = parent.presentationID }
                     self.presented = nil
                     kind = nil
-                    schedule(from: controller)
                     return
                 }
-                if !parent.isPresented || desired != kind {
+                if !isPresented || desired != kind {
                     isDismissing = true
                     presented.dismiss(animated: true) { [weak self, weak controller] in
                         guard let self else { return }
@@ -697,7 +700,7 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
                 }
                 return
             }
-            guard parent.isPresented else { return }
+            guard isPresented else { return }
             guard readiness.canPresent(from: controller, retry: { [weak self, weak controller] in
                 if let controller { self?.schedule(from: controller) }
             }) else { return }
@@ -734,7 +737,7 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
                     if parent.outcome?.hasDetails == true {
                         let details = UIAlertAction(title: NSLocalizedString("import.batch.viewDetails", comment: ""), style: .default) { [weak self, weak controller] _ in
                             guard let self, let controller else { return }
-                            self.waitForActionDismissal(from: controller)
+                            self.waitForActionDismissal(from: controller, opensDetails: true)
                             self.showDetails(from: controller)
                         }
                         alert.addAction(details)
@@ -760,7 +763,9 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
             schedule(from: controller)
         }
 
-        private func waitForActionDismissal(from controller: UIViewController) {
+        func waitForActionDismissal(from controller: UIViewController, opensDetails: Bool = false) {
+            readiness.cancel()
+            dismissedID = opensDetails ? nil : parent.presentationID
             awaitsActionDismissal = true
             schedule(from: controller)
         }
@@ -815,6 +820,7 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
             presented = nil
             kind = nil
             showsDetails = false
+            dismissedID = parent.presentationID
             parent.onMinimize()
         }
 

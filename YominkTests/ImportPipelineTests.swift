@@ -61,8 +61,8 @@ final class ImportPipelineTests: ReaderV2TestCase {
         let decoder = TXTTextDecoder()
         let little = Data([0xFF, 0xFE, 0, 0, 0xE0, 0x7A, 0, 0, 0, 0xF6, 1, 0])
         let big = Data([0, 0, 0xFE, 0xFF, 0, 0, 0x7A, 0xE0, 0, 1, 0xF6, 0])
-        XCTAssertEqual(try decoder.decode(little), .init(text: "章😀", encodingName: "utf-32le"))
-        XCTAssertEqual(try decoder.decode(big), .init(text: "章😀", encodingName: "utf-32be"))
+        XCTAssertEqual(try decoder.decode(little), .init(text: "章😀", encodingName: "utf-32le", wordCount: 2, utf8Data: Data("章😀".utf8)))
+        XCTAssertEqual(try decoder.decode(big), .init(text: "章😀", encodingName: "utf-32be", wordCount: 2, utf8Data: Data("章😀".utf8)))
         let body = String(repeating: "这是正常的正文。", count: 200)
         let damaged = Data([0xEF, 0xBB, 0xBF]) + Data(body.utf8) + Data([0xFF])
         let rescued = try decoder.decode(damaged)
@@ -110,8 +110,8 @@ final class ImportPipelineTests: ReaderV2TestCase {
                                  0x63, 0x6B, 0x87, 0x65, 0x3D, 0xD8, 0x00, 0xDE])
         let bigEndian = Data([0xFE, 0xFF, 0x7B, 0x2C, 0x4E, 0x00, 0x7A, 0xE0, 0x00, 0x0A,
                               0x6B, 0x63, 0x65, 0x87, 0xD8, 0x3D, 0xDE, 0x00])
-        XCTAssertEqual(try decoder.decode(littleEndian), .init(text: expected, encodingName: "utf-16le"))
-        XCTAssertEqual(try decoder.decode(bigEndian), .init(text: expected, encodingName: "utf-16be"))
+        XCTAssertEqual(try decoder.decode(littleEndian), .init(text: expected, encodingName: "utf-16le", wordCount: 6, utf8Data: Data(expected.utf8)))
+        XCTAssertEqual(try decoder.decode(bigEndian), .init(text: expected, encodingName: "utf-16be", wordCount: 6, utf8Data: Data(expected.utf8)))
         XCTAssertEqual(try decoder.decode(Data([0xEF, 0xBB, 0xBF]) + Data(expected.utf8)).text, expected)
         XCTAssertEqual(try decoder.decode(Data(expected.utf8)).encodingName, "utf-8")
         let malformed: [[UInt8]] = [[0xFF, 0xFE, 0x00], [0xFE, 0xFF, 0xD8, 0x3D], [0xEF, 0xBB, 0xBF, 0xFF]]
@@ -230,6 +230,8 @@ final class ImportPipelineTests: ReaderV2TestCase {
         try await waitForImportUI { root.presentedViewController is UIAlertController }
         let alert = try XCTUnwrap(root.presentedViewController as? UIAlertController)
         delegate.confirmLocalTextImport()
+        XCTAssertTrue(delegate.environment.hasLocalTextImport)
+        XCTAssertNotNil(delegate.environment.preparingLocalTextImport)
         try await Task.sleep(nanoseconds: 150_000_000)
         XCTAssertTrue(root.presentedViewController === alert)
         XCTAssertNil(delegate.environment.localTextImport, "确认窗尚未离场不能交付路由")
@@ -770,7 +772,7 @@ final class ImportPipelineTests: ReaderV2TestCase {
         window.rootViewController = host
         window.makeKeyAndVisible()
         let name = String(repeating: "很长的书名👩🏽‍💻", count: 30) + ".txt"
-        let presenter = LibraryImportAlertPresenter(isPresented: true,
+        let presenter = LibraryImportAlertPresenter(presentationID: UUID(),
             progress: ImportBatchProgress(phase: .importing, processedCount: 11, totalCount: 80, currentFileName: name),
             countText: "12/80", statusText: "正在导入", isCancelling: false, outcome: nil,
             onCancel: {}, onMinimize: {}, onDone: {})
@@ -788,7 +790,7 @@ final class ImportPipelineTests: ReaderV2TestCase {
         XCTAssertEqual(alert.actions.first?.title, NSLocalizedString("common.cancel", comment: ""))
         XCTAssertTrue(alert.actions.first?.isEnabled == true)
         XCTAssertEqual(alert.view.tintAdjustmentMode, .normal)
-        let downloading = LibraryImportAlertPresenter(isPresented: true,
+        let downloading = LibraryImportAlertPresenter(presentationID: UUID(),
             progress: ImportBatchProgress(phase: .downloading, processedCount: 11, totalCount: 80, currentFileName: name),
             countText: "12/80", statusText: "正在导入", isCancelling: false, outcome: nil,
             onCancel: {}, onMinimize: {}, onDone: {})
@@ -798,12 +800,42 @@ final class ImportPipelineTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testMinimizedAlertCannotBePresentedAgainByStaleProgress() async throws {
+        let host = UIViewController()
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        func card(_ id: UUID) -> LibraryImportAlertPresenter {
+            LibraryImportAlertPresenter(presentationID: id,
+                progress: ImportBatchProgress(phase: .importing, processedCount: 1, totalCount: 3, currentFileName: "A.txt"),
+                countText: "2/3", statusText: "正在导入", isCancelling: false, outcome: nil,
+                onCancel: {}, onMinimize: {}, onDone: {})
+        }
+        let id = UUID()
+        let coordinator = LibraryImportAlertPresenter.Coordinator(parent: card(id))
+        defer { coordinator.tearDown(); window.isHidden = true; window.rootViewController = nil }
+        coordinator.synchronize(from: host)
+        try await waitForImportUI { host.presentedViewController?.isBeingPresented == false }
+        coordinator.waitForActionDismissal(from: host)
+        host.dismiss(animated: false)
+        try await waitForImportUI { host.presentedViewController == nil }
+        for _ in 0..<3 {
+            coordinator.parent = card(id)
+            coordinator.synchronize(from: host)
+            XCTAssertNil(host.presentedViewController)
+        }
+        coordinator.parent = card(UUID())
+        coordinator.synchronize(from: host)
+        try await waitForImportUI { host.presentedViewController is UIAlertController }
+    }
+
+    @MainActor
     func testScanningAndImportingShareSameNativeCancelActionAndTint() async throws {
         let host = UIViewController()
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = host
         window.makeKeyAndVisible()
-        let presenter = LibraryImportAlertPresenter(isPresented: true,
+        let presenter = LibraryImportAlertPresenter(presentationID: UUID(),
             progress: ImportBatchProgress(phase: .scanning, processedCount: 0, totalCount: 0, currentFileName: nil),
             countText: nil, statusText: "正在扫描文件夹", isCancelling: false, outcome: nil,
             onCancel: {}, onMinimize: {}, onDone: {})
@@ -815,7 +847,7 @@ final class ImportPipelineTests: ReaderV2TestCase {
         let cancel = try XCTUnwrap(alert.actions.first)
         let color = try XCTUnwrap(alert.view.tintColor)
         for phase in [ImportBatchProgressPhase.importing, .downloading] {
-            coordinator.parent = LibraryImportAlertPresenter(isPresented: true,
+            coordinator.parent = LibraryImportAlertPresenter(presentationID: UUID(),
                 progress: ImportBatchProgress(phase: phase, processedCount: 1, totalCount: 3, currentFileName: "书名.txt"),
                 countText: "2/3", statusText: "正在导入", isCancelling: false, outcome: nil,
                 onCancel: {}, onMinimize: {}, onDone: {})
@@ -837,7 +869,7 @@ final class ImportPipelineTests: ReaderV2TestCase {
         window.rootViewController = host
         window.makeKeyAndVisible()
         func presenter(_ visible: Bool, progress: ImportBatchProgress?, count: String?) -> LibraryImportAlertPresenter {
-            LibraryImportAlertPresenter(isPresented: visible, progress: progress,
+            LibraryImportAlertPresenter(presentationID: visible ? UUID() : nil, progress: progress,
                 countText: count, statusText: "正在导入", isCancelling: false, outcome: nil,
                 onCancel: {}, onMinimize: {}, onDone: {})
         }
@@ -870,7 +902,7 @@ final class ImportPipelineTests: ReaderV2TestCase {
             window.rootViewController = host
             window.makeKeyAndVisible()
             XCTAssertFalse(outcome.hasDetails)
-            let presenter = LibraryImportAlertPresenter(isPresented: true, progress: nil, countText: nil,
+            let presenter = LibraryImportAlertPresenter(presentationID: UUID(), progress: nil, countText: nil,
                 statusText: "", isCancelling: false, outcome: outcome, onCancel: {}, onMinimize: {}, onDone: {})
             let coordinator = LibraryImportAlertPresenter.Coordinator(parent: presenter)
             defer { coordinator.tearDown(); window.isHidden = true; window.rootViewController = nil }
@@ -966,7 +998,7 @@ final class ImportPipelineTests: ReaderV2TestCase {
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = host
         window.makeKeyAndVisible()
-        let presenter = LibraryImportAlertPresenter(isPresented: true, progress: nil, countText: nil,
+        let presenter = LibraryImportAlertPresenter(presentationID: UUID(), progress: nil, countText: nil,
             statusText: "", isCancelling: false, outcome: outcome, onCancel: {}, onMinimize: {}, onDone: {})
         let coordinator = LibraryImportAlertPresenter.Coordinator(parent: presenter)
         defer { coordinator.tearDown(); window.isHidden = true; window.rootViewController = nil }
@@ -1103,6 +1135,27 @@ final class ImportPipelineTests: ReaderV2TestCase {
             try await waitForImportUI { !model.isBatchImporting }
             XCTAssertEqual(model.batchImportOutcome?.summary.importedCount, completedCount)
         }
+    }
+
+    @MainActor
+    func testDownloadIsReportedWhileNextMetadataCheckIsBlocked() async throws {
+        let inspection = ModuleReviewGate()
+        let downloading = ModuleReviewGate()
+        addTeardownBlock { await inspection.release(); await downloading.release() }
+        var reported: [Int] = []
+        let worker = Task {
+            try await ImportBatchPipeline.run(pendingIndexes: [0, 1], isAvailable: { index in
+                if index == 1 { await inspection.wait() }
+                return index == 1
+            }, download: { _ in await downloading.wait() }, importFile: { _, _ in },
+               waitingForDownload: { reported.append($0) })
+        }
+        try await waitForReviewGate(inspection)
+        try await waitForReviewGate(downloading)
+        try await waitForImportUI { reported == [0] }
+        await downloading.release()
+        await inspection.release()
+        try await worker.value
     }
 
     @MainActor

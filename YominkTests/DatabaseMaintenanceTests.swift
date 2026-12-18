@@ -15,7 +15,7 @@ final class DatabaseMaintenanceTests: ReaderV2TestCase {
     func testSmallDeletionTruncatesWALWithoutRebuildingDatabase() async throws {
         let (store, repository) = try makeDatabase()
         let book = try await insertBook(repository)
-        try await repository.deleteBooks(ids: [book.id])
+        try await repository.deleteBooks(ids: [book.id], scope: .all)
         XCTAssertGreaterThan(try fileBytes(store, suffix: "-wal"), 0)
         let result = await AppDatabase.reclaimDatabaseSpace(writer: repository.database.writer) {
             XCTFail("未达到阈值时不需要查询设备空间")
@@ -41,7 +41,7 @@ final class DatabaseMaintenanceTests: ReaderV2TestCase {
         let history = try await repository.fetchSearchHistory()
         let removed = try await insertBook(repository, large: true)
         let originalSize = try fileBytes(store)
-        try await repository.deleteBooks(ids: [removed.id])
+        try await repository.deleteBooks(ids: [removed.id], scope: .all)
         let writer = repository.database.writer
         let freeBefore = try await freePages(writer)
         XCTAssertGreaterThan(freeBefore, 0)
@@ -82,7 +82,7 @@ final class DatabaseMaintenanceTests: ReaderV2TestCase {
     func testInsufficientOrUnknownCapacityKeepsFreePagesAndStillTruncatesWAL() async throws {
         let (store, repository) = try makeDatabase()
         let book = try await insertBook(repository, large: true)
-        try await repository.deleteBooks(ids: [book.id])
+        try await repository.deleteBooks(ids: [book.id], scope: .all)
         let writer = repository.database.writer
         let freeBefore = try await freePages(writer)
         let required = 2 * (try fileBytes(store)) + 32 * 1_024 * 1_024
@@ -95,6 +95,35 @@ final class DatabaseMaintenanceTests: ReaderV2TestCase {
         }
         let result = await AppDatabase.reclaimDatabaseSpace(writer: writer) { required }
         XCTAssertEqual(result, .vacuumed)
+    }
+
+    @MainActor
+    func testCancelledImportLeavesMaintenanceRunning() async throws {
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let maintenance = DatabaseMaintenance {
+            await gate.wait()
+            return .vacuumed
+        }
+        let worker = maintenance.request()
+        try await waitForReviewGate(gate)
+        var cancelled = false
+        let pending = Task {
+            do {
+                try await maintenance.withBatchImport { XCTFail("已取消的批次不能进入正文导入") }
+            } catch is CancellationError {
+                cancelled = true
+            } catch { XCTFail(error.localizedDescription) }
+        }
+        await Task.yield()
+        pending.cancel()
+        try await waitForImportUI { cancelled }
+        XCTAssertFalse(worker.isCancelled)
+        XCTAssertNotNil(maintenance.worker)
+        await gate.release()
+        let outcome = await worker.value
+        XCTAssertEqual(outcome, .vacuumed)
+        await pending.value
     }
 
     @MainActor
@@ -155,7 +184,7 @@ final class DatabaseMaintenanceTests: ReaderV2TestCase {
             }
         }
         try await waitForReviewGate(gate)
-        try await BookDeletionService.deleteBooks(ids: [book.id], fileStore: store, repository: repository)
+        try await BookDeletionService.deleteBooks(ids: [book.id], scope: .all, fileStore: store, repository: repository)
         let task = try XCTUnwrap(maintenance.worker)
         try await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertGreaterThan(try fileBytes(store, suffix: "-wal"), 0)
@@ -205,7 +234,7 @@ final class DatabaseMaintenanceTests: ReaderV2TestCase {
     func testStorageCanReclaimSpaceLeftByAnEarlierDeletionWithoutDeletingAnotherBook() async throws {
         let (store, repository) = try makeDatabase()
         let book = try await insertBook(repository, large: true)
-        try await repository.deleteBooks(ids: [book.id])
+        try await repository.deleteBooks(ids: [book.id], scope: .all)
         let model = StorageManagementModel(repository: repository, fileStore: store)
         let maintenance = try XCTUnwrap(repository.databaseMaintenance)
         XCTAssertNil(maintenance.worker)
@@ -235,7 +264,7 @@ final class DatabaseMaintenanceTests: ReaderV2TestCase {
         let maintenance = try XCTUnwrap(repository.databaseMaintenance)
         // 提交后、整理前关闭连接，确定性模拟独占写失败。
         try await maintenance.withBatchImport {
-            try await BookDeletionService.deleteBooks(ids: [book.id], fileStore: store, repository: repository)
+            try await BookDeletionService.deleteBooks(ids: [book.id], scope: .all, fileStore: store, repository: repository)
             try repository.database.writer.close()
         }
         let task = try XCTUnwrap(maintenance.worker)

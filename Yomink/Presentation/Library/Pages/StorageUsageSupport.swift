@@ -7,6 +7,8 @@ final class StorageUsageLoader: ObservableObject {
     private let repository: any ShelfRepository
     private let fileStore: AppFileStore
     @Published private(set) var cached: StorageUsageSnapshot?
+    private var insertionSubscription: AnyCancellable?
+    private var scheduledReload: Task<Void, Never>?
     private var databaseRefresh: Task<Void, Never>?
     private var worker: Task<StorageUsageSnapshot, Error>?
     private var waiters = Set<UUID>()
@@ -14,9 +16,25 @@ final class StorageUsageLoader: ObservableObject {
     init(repository: any ShelfRepository, fileStore: AppFileStore) {
         self.repository = repository
         self.fileStore = fileStore
+        insertionSubscription = repository.bookInsertions.committed.sink { [weak self] in
+            self?.bookInserted()
+        }
+    }
+
+    private func bookInserted() {
+        guard cached != nil || worker != nil else { return }
+        invalidate()
+        // 立即废弃旧扫描；详情主动打开时直接读取，连续入库则合并刷新。
+        scheduledReload = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
+            self?.scheduledReload = nil
+            _ = try? await self?.load()
+        }
     }
 
     func invalidate() {
+        scheduledReload?.cancel()
+        scheduledReload = nil
         databaseRefresh?.cancel()
         databaseRefresh = nil
         waiters.removeAll()
@@ -28,6 +46,8 @@ final class StorageUsageLoader: ObservableObject {
     func load() async throws -> StorageUsageSnapshot {
         try Task.checkCancellation()
         if let cached { return cached }
+        scheduledReload?.cancel()
+        scheduledReload = nil
         let pending = repository.databaseMaintenance?.worker
         let token = UUID()
         waiters.insert(token)
@@ -55,7 +75,15 @@ final class StorageUsageLoader: ObservableObject {
         return snapshot
     }
 
-    func didDeleteBook(id: UUID, from snapshot: StorageUsageSnapshot) {
+    func didDeleteBook(id: UUID) {
+        guard let snapshot = cached else {
+            invalidate()
+            scheduledReload = Task { [weak self] in
+                self?.scheduledReload = nil
+                _ = try? await self?.load()
+            }
+            return
+        }
         invalidate()
         let removed = snapshot.books.first(where: { $0.id == id })?.bytes ?? 0
         let categories = snapshot.categories.map { category in

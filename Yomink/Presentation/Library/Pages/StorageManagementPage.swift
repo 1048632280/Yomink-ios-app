@@ -117,7 +117,7 @@ final class StorageManagementModel: ObservableObject {
         isDeleting = true
         defer { isDeleting = false }
         cancelReload()
-        try await BookDeletionService.deleteBooks(ids: [book.id], fileStore: fileStore, repository: repository)
-        if let snapshot { loader.didDeleteBook(id: book.id, from: snapshot) }
+        try await BookDeletionService.deleteBooks(ids: [book.id], scope: .all, fileStore: fileStore, repository: repository)
+        loader.didDeleteBook(id: book.id)
     }
 }

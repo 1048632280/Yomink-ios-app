@@ -28,8 +28,12 @@ struct ReaderDivisionResult: Sendable {
 
     func containsBookmark(offset: Int, onPage pageIndex: Int) -> Bool {
         guard pages.indices.contains(pageIndex) else { return false }
-        let location = positionMap.visibleIndex(forOriginalByteOffset: offset)
-        return NSLocationInRange(location, pages[pageIndex].displayRange)
+        let range = pages[pageIndex].displayRange
+        // 跨页替换的后续页面与第一页共享原文位置，反查只会返回最早的字符。
+        if range.length > 0, positionMap.originalByteOffset(atDisplayUTF16Index: range.location) == offset {
+            return true
+        }
+        return NSLocationInRange(positionMap.visibleIndex(forOriginalByteOffset: offset), range)
     }
 
     func bookmarkPreview(pageIndex: Int, originalByteOffset: Int?) -> String {

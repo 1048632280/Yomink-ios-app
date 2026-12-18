@@ -45,7 +45,7 @@ final class AppDatabaseConstraintsTests: XCTestCase {
         XCTAssertEqual(unchanged.map(\.id), [id])
         let timeout = try await database.writer.write { db in try Int.fetchOne(db, sql: "PRAGMA busy_timeout") }
         XCTAssertEqual(timeout, 5_000)
-        try await repository.deleteBooks(ids: [id])
+        try await repository.deleteBooks(ids: [id], scope: .all)
         do {
             try await repository.markBookOpened(id: id, at: Date())
             XCTFail("不存在的书籍不能写足迹")
@@ -1698,7 +1698,7 @@ final class ImportServiceDuplicateTests: XCTestCase {
             return XCTFail("哈希持有者应被识别")
         }
         XCTAssertEqual(first.id, owner.id)
-        try await BookDeletionService.deleteBooks(ids: [owner.id], fileStore: store, repository: repository)
+        try await BookDeletionService.deleteBooks(ids: [owner.id], scope: .all, fileStore: store, repository: repository)
         guard case let .duplicate(second) = try await service.importBookCheckingDuplicate(from: input) else {
             return XCTFail("不应再次导入旧副本")
         }

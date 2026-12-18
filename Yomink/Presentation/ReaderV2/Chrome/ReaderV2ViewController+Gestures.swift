@@ -179,9 +179,9 @@ extension ReaderV2ViewController {
         applyReaderSettings(settings)
     }
 
-    private func goToAdjacentPage(delta: Int) {
+    func goToAdjacentPage(delta: Int) {
         // 相对翻页必须基于已提交的版式，不能抢占首屏、重排或绝对跳转。
-        guard isViewVisible, !sessionEnded, !isReflowingAutoRead, !isRestoringAutoReadMode,
+        guard isViewVisible, isApplicationActive, !sessionEnded, !isPreparingAutoRead, !isReflowingAutoRead, !isRestoringAutoReadMode,
               pagination.openingRecord == nil, pendingInitialRecord == nil,
               let currentPageModel, let result = pagination.cache[currentPageModel.chapterIndex],
               result.pages.indices.contains(currentPageModel.pageIndex) else { return }
@@ -196,7 +196,9 @@ extension ReaderV2ViewController {
             do {
                 let target = try await self.loadAdjacentPageModel(delta: delta)
                 try Task.checkCancellation()
-                guard self.pagination.generation == generation, self.isViewVisible, let target else { return }
+                guard self.pagination.generation == generation, self.isViewVisible, self.isApplicationActive,
+                      self.currentPageModel == currentPageModel,
+                      (self.activeContainer as? ReaderPageContainer)?.isTransitioning != true, let target else { return }
                 try self.display(
                     pageModel: target,
                     direction: direction,
@@ -224,6 +226,7 @@ extension ReaderV2ViewController {
             closeReaderMenuOverlays(animated: true)
         }
         currentPageModel = pageModel
+        updatePageStatus(pageModel)
         if activeTurnPageType == .verticalContinuous { schedulePaginationPrune() }
         else { prunePaginationCache() }
         if menuView.isMenuVisible { updateMenuState() }

@@ -51,9 +51,16 @@ extension GRDBLibraryRepository {
             } else {
                 latest = nil
             }
-            return try ShelfSnapshot(scope: scope, sortOrder: sortOrder,
-                                     books: Self.books(db, scope: scope, sortOrder: sortOrder),
-                                     groups: Self.groups(db), counts: Self.counts(db), latestBook: latest)
+            let groups = try Self.groups(db)
+            let target: LibraryScope
+            if case let .group(id) = scope, !groups.contains(where: { $0.id == id }) {
+                target = .ungrouped
+            } else {
+                target = scope
+            }
+            return try ShelfSnapshot(scope: target, sortOrder: sortOrder,
+                                     books: Self.books(db, scope: target, sortOrder: sortOrder),
+                                     groups: groups, counts: Self.counts(db), latestBook: latest)
         }
     }
 
@@ -73,7 +80,7 @@ extension GRDBLibraryRepository {
         return result
     }
 
-    private static func books(_ db: Database, scope: LibraryScope, sortOrder: LibrarySettings.SortOrder) throws -> [Book] {
+    private static func scopeFilter(_ scope: LibraryScope) -> (String?, StatementArguments) {
         let whereClause: String?
         let arguments: StatementArguments
 
@@ -101,6 +108,11 @@ extension GRDBLibraryRepository {
             arguments = [tagID.uuidString]
         }
 
+        return (whereClause, arguments)
+    }
+
+    private static func books(_ db: Database, scope: LibraryScope, sortOrder: LibrarySettings.SortOrder) throws -> [Book] {
+        let (whereClause, arguments) = scopeFilter(scope)
         let rows = try Row.fetchAll(
             db,
             sql: BookQuery.booksSQL(
@@ -316,7 +328,7 @@ extension GRDBLibraryRepository {
 
     func insertImportedBook(_ draft: ImportedBookDraft) async throws -> Book {
         let importedAt = DatabaseDateFormatter.string(from: draft.importedAt)
-        return try await database.writer.write { db in
+        let book = try await database.writer.write { db in
             let groupID: UUID?
             if let requested = draft.groupID,
                try Row.fetchOne(db, sql: "SELECT 1 FROM book_groups WHERE id = ?", arguments: [requested.uuidString]) != nil {
@@ -399,16 +411,22 @@ extension GRDBLibraryRepository {
                 sourcePath: draft.sourcePath
             )
         }
+        await bookInsertions.publish()
+        return book
     }
 
-    func deleteBooks(ids: Set<UUID>) async throws {
+    func deleteBooks(ids: Set<UUID>, scope: LibraryScope) async throws {
         guard !ids.isEmpty else { return }
         let keys = ids.map(\.uuidString)
         try await database.writer.write { db in
             for start in stride(from: 0, to: keys.count, by: 500) {
                 let batch = keys[start..<min(start + 500, keys.count)]
-                try db.execute(sql: "DELETE FROM books WHERE id IN (\(Self.placeholders(batch.count)))",
-                               arguments: StatementArguments(batch))
+                // 与书架查询共用范围条件，任一本已移走就回滚整批删除。
+                let (filter, arguments) = Self.scopeFilter(scope)
+                let constraint = filter.map { " AND (\($0))" } ?? ""
+                try db.execute(sql: "DELETE FROM books WHERE id IN (\(Self.placeholders(batch.count)))" + constraint,
+                               arguments: StatementArguments(batch) + arguments)
+                guard db.changesCount == batch.count else { throw LibraryRepositoryError.staleBookSelection }
             }
         }
     }

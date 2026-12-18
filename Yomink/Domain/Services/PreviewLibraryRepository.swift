@@ -2,6 +2,7 @@ import Foundation
 
 struct PreviewLibraryRepository: LibraryRepository {
     var databaseMaintenance: DatabaseMaintenance? { nil }
+    let bookInsertions = BookInsertions()
     let readerWrites = ReaderWriteQueue()
 
     func fetchGroupCounts() async throws -> LibraryCounts { LibraryCounts(ungrouped: 1) }
@@ -335,6 +336,6 @@ struct PreviewLibraryRepository: LibraryRepository {
         )
     }
 
-    func deleteBooks(ids: Set<UUID>) async throws {
+    func deleteBooks(ids: Set<UUID>, scope: LibraryScope) async throws {
     }
 }

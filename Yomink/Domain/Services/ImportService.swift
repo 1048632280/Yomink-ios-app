@@ -126,10 +126,13 @@ final class ImportService {
         checkpoint: ImportBatchCheckpoint = ImportBatchCheckpoint(),
         progress: ((ImportBatchProgress) async -> Void)? = nil
     ) async throws -> ImportBatchSummary {
+        // 已完成批次无需等待整理，迟到的取消也不能覆盖已提交的结果。
+        let saved = await checkpoint.snapshot()
+        if saved.urls?.count == saved.processedCount { return saved.summary }
         func run() async throws -> ImportBatchSummary {
             try await ImportExecutionContext.$priority.withValue(.utility) {
                 try await performBatchImport(in: directoryURL, targetGroupID: targetGroupID,
-                    checkpoint: checkpoint, progress: progress)
+                    checkpoint: checkpoint, saved: saved, progress: progress)
             }
         }
         if let maintenance = libraryRepository.databaseMaintenance {
@@ -140,11 +143,9 @@ final class ImportService {
 
     private func performBatchImport(
         in directoryURL: URL, targetGroupID: UUID?, checkpoint: ImportBatchCheckpoint,
-        progress: ((ImportBatchProgress) async -> Void)?
+        saved: ImportBatchCheckpoint.Snapshot, progress: ((ImportBatchProgress) async -> Void)?
     ) async throws -> ImportBatchSummary {
-        var saved = await checkpoint.snapshot()
-        // 已完成的批次直接返回结果。等待数据库维护期间取消的未完成批次不得继续访问目录。
-        if saved.urls?.count == saved.processedCount { return saved.summary }
+        var saved = saved
         try Task.checkCancellation()
         let accessGranted = directoryURL.startAccessingSecurityScopedResource()
         defer { if accessGranted { directoryURL.stopAccessingSecurityScopedResource() } }

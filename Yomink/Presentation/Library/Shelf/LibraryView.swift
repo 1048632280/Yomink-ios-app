@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 
@@ -100,6 +101,11 @@ struct LibraryView: View {
         }
         .environment(\.setTouchAreasStatusBarHidden, { hidden in isTouchAreasStatusBarHidden = hidden })
         .statusBar(hidden: isTouchAreasStatusBarHidden || (activeReaderBook != nil && isReaderStatusBarHidden))
+        .onReceive(environment.$preparingLocalTextImport.compactMap { $0 }) { _ in
+            // 确认外部导入即撤销排队请求，预览成功之前不关闭当前阅读页。
+            cancelPendingNavigation()
+            viewModel.clearImportPreview()
+        }
         .task(id: environment.localTextImport?.id) {
             guard let route = environment.localTextImport else {
                 isLocalTextImportActive = false
@@ -213,7 +219,7 @@ struct LibraryView: View {
         }
         .background {
             LibraryImportAlertPresenter(
-                isPresented: isBatchCardVisible,
+                presentationID: isShelfAtFront ? viewModel.batchCardID : nil,
                 progress: viewModel.batchImportProgress,
                 countText: viewModel.importProgressCountText,
                 statusText: batchImportStatusText,
@@ -230,7 +236,7 @@ struct LibraryView: View {
                 asCopy: true,
                 onPresented: resetDrawerAfterPresentation
             ) { url in
-                guard environment.localTextImport == nil, case let .ready(services) = environment.bootstrapState else {
+                guard !environment.hasLocalTextImport, case let .ready(services) = environment.bootstrapState else {
                     return
                 }
                 viewModel.prepareImportPreview(
@@ -247,7 +253,7 @@ struct LibraryView: View {
                 asCopy: false,
                 onPresented: resetDrawerAfterPresentation
             ) { url in
-                guard environment.localTextImport == nil, case let .ready(services) = environment.bootstrapState else {
+                guard !environment.hasLocalTextImport, case let .ready(services) = environment.bootstrapState else {
                     return
                 }
                 viewModel.startBatchImport(
@@ -268,6 +274,7 @@ struct LibraryView: View {
                 FavoriteBookDetailSheet(book: book, groups: viewModel.groups)
             }
         }
+        .onChange(of: viewModel.scopeRevision) { _ in pendingBookDeletion = nil }
         .alert(item: $pendingBookDeletion) { deletion in
             Alert(
                 title: Text("library.delete.confirm.title"),
@@ -286,7 +293,7 @@ struct LibraryView: View {
             }
         }
         .onChange(of: viewModel.importPreview?.sourceURL.absoluteString) { previewID in
-            if previewID != nil, environment.localTextImport == nil {
+            if previewID != nil, !environment.hasLocalTextImport {
                 requestNavigation(.route(.importBook))
             }
         }

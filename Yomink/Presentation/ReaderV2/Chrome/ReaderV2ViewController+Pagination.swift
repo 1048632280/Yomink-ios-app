@@ -179,6 +179,7 @@ extension ReaderV2ViewController {
     ) {
         guard !sessionEnded else { return }
         cancelPendingAutoRead()
+        failedOpeningRecord = nil
         if isRestoringAutoReadMode || pendingModeRestoreRecord != nil {
             restoreEntryPageMode(record: record) { [weak self] in
                 if closesMenuOnSuccess { self?.closeReaderMenuOverlays(animated: false) }
@@ -236,6 +237,7 @@ extension ReaderV2ViewController {
                       self.pagination.generation == generation else {
                     return
                 }
+                if self.currentPageModel == nil { self.failedOpeningRecord = record }
                 self.isReflowingAutoRead = false
                 self.stopAutoReading(animated: false)
                 self.showError(error)
@@ -350,6 +352,7 @@ extension ReaderV2ViewController {
             throw ReaderV2Error.pageUnavailable
         }
         currentPageModel = pageModel
+        updatePageStatus(pageModel, installed: true)
         prunePaginationCache()
         updateMenuState()
         if activeTurnPageType != .verticalContinuous {
@@ -375,7 +378,15 @@ extension ReaderV2ViewController {
             fullProgress: fullProgress,
             widgetVisibility: readerSettings.widgetVisibility
         )
+        controller.bottomWidgetView.applyStatus(time: pageStatus.time, battery: pageStatus.battery)
         return controller
+    }
+
+    func updatePageStatus(_ page: ReaderPageModel, installed: Bool = false) {
+        guard pageStatus.update(page: page, visibility: readerSettings.widgetVisibility) || installed else { return }
+        let widget = (activeContainer as? ReaderScrollContainer)?.bottomWidgetView
+            ?? (activeContainer as? ReaderPageContainer)?.currentPageController()?.bottomWidgetView
+        widget?.applyStatus(time: pageStatus.time, battery: pageStatus.battery)
     }
 
     func adjacentPageModel(
@@ -430,7 +441,7 @@ extension ReaderV2ViewController {
         )
     }
 
-    private func makePageModel(chapterIndex: Int, pageIndex: Int, result: ReaderDivisionResult) -> ReaderPageModel {
+    func makePageModel(chapterIndex: Int, pageIndex: Int, result: ReaderDivisionResult) -> ReaderPageModel {
         let offset = result.positionMap.originalByteOffset(
             atDisplayUTF16Index: result.pages[pageIndex].displayRange.location
         )

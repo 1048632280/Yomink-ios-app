@@ -218,7 +218,15 @@ extension GRDBLibraryRepository {
             createdAt: Date()
         )
 
-        try await database.writer.write { db in
+        return try await database.writer.write { db in
+            // 查重与插入共用写事务，包含无章节的书签。
+            if let row = try Row.fetchOne(db, sql: """
+                SELECT id, bookId, chapterId, offset, preview, createdAt FROM bookmarks
+                WHERE bookId = ? AND chapterId IS ? AND offset = ? LIMIT 1
+                """, arguments: [bookID.uuidString, chapterID?.uuidString, bookmark.offset]),
+               let existing = Bookmark(row: row) {
+                return existing
+            }
             try db.execute(
                 sql: """
                 INSERT INTO bookmarks (
@@ -235,9 +243,8 @@ extension GRDBLibraryRepository {
                     DatabaseDateFormatter.string(from: bookmark.createdAt)
                 ]
             )
+            return bookmark
         }
-
-        return bookmark
     }
 
     func deleteBookmark(id: UUID) async throws {

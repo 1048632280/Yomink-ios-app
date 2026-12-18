@@ -114,13 +114,8 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
             updateTableInsets()
             tableView.layoutIfNeeded()
         }
-        if let target = pendingRestoration {
-            if tableView.isTracking || tableView.isDragging || tableView.isDecelerating {
-                pendingRestoration = nil
-            } else {
-                display(pageModel: target)
-            }
-        }
+        // 仅按住不会改变阅读位置。拖动开始时已撤销恢复和排队翻屏。
+        if let target = pendingRestoration { alignViewport(to: target) }
         updateCurrentWidgetContent()
         completion?()
         finishBoundaryRequest(afterLoading: newSections)
@@ -221,6 +216,10 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
 
     func display(pageModel: ReaderPageModel) {
         cancelBoundaryRequest()
+        alignViewport(to: pageModel)
+    }
+
+    private func alignViewport(to pageModel: ReaderPageModel) {
         pendingRestoration = nil
         loadViewIfNeeded()
         view.layoutIfNeeded()
@@ -287,7 +286,6 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         guard let edge = delta < 0 ? sections.first : sections.last,
               let model = edge.rows.last?.model,
               (0..<model.chapterCount).contains(edge.chapterIndex + delta) else { return }
-        pendingRestoration = nil
         pendingBoundary = (edge.chapterIndex + delta, turnsPage ? delta : nil)
         if onLoadChapter?(delta) != true { cancelBoundaryRequest() }
     }
@@ -331,7 +329,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         // append/prepend 的同步保护结束后再发页码与保存通知。
         DispatchQueue.main.async { [weak self] in
             guard let self, self.pageStepGeneration == generation,
-                  !self.tableView.isTracking, !self.tableView.isDragging else { return }
+                  !self.tableView.isDragging else { return }
             self.scrollByPage(delta: step)
         }
     }

@@ -520,6 +520,58 @@ final class ReaderContainersTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testFailedBoundaryTapPreservesLastLineUntilActualMovement() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .scroll)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let scroll = try XCTUnwrap(reader.activeContainer as? ReaderScrollContainer)
+        let text = try XCTUnwrap(reader.chapterProvider).text(forChapterAt: 0)
+        let lastBreak = try XCTUnwrap(text.dropLast().lastIndex(of: "\n"))
+        let offset = text[...lastBreak].utf8.count
+        scroll.onLoadChapter = { _ in true }
+        reader.pagination.invalidateLayout()
+        reader.open(record: ReaderRecord(chapterIndex: 0, originalByteOffset: offset))
+        await reader.pagination.openTask?.value
+        // 只保留本章，模拟补章连续失败，视口无法展示最后一行作为屏首。
+        reader.pagination.retainChapters([0])
+        let section = try XCTUnwrap(reader.scrollSection(forChapterAt: 0))
+        scroll.reload(sections: [section], layout: reader.layout, theme: reader.theme,
+                      widgetVisibility: reader.readerSettings.widgetVisibility)
+        let target = try XCTUnwrap(reader.currentPageModel)
+        scroll.display(pageModel: target)
+        for _ in 0..<2 {
+            scroll.scrollByPage(delta: 1)
+            XCTAssertTrue(scroll.handleChapterLoadFailure(1))
+            XCTAssertEqual(scroll.pendingRestoration?.originalByteOffset, offset)
+        }
+        reader.closeReader()
+        await ReaderProgressWriter.waitForCommittedProgress(repository: reader.repository, bookID: reader.book.id)
+        let saved = try await reader.repository.fetchReadingProgress(bookID: reader.book.id)
+        XCTAssertEqual(saved?.chapterID, reader.chapters.first?.id)
+        XCTAssertEqual(saved?.chapterOffset, Int64(offset))
+    }
+
+    @MainActor
+    func testMissingNeighborSwipeUsesForegroundLoadOnlyAtChapterEdge() async throws {
+        for mode in [ReaderSettings.PageMode.paged, .curl] {
+            let (reader, window) = try await makeReadyAutoReadReader(mode: mode)
+            defer { window.isHidden = true; window.rootViewController = nil }
+            let container = try XCTUnwrap(reader.activeContainer as? ReaderPageContainer)
+            let first = try XCTUnwrap(reader.pagination.cache[0])
+            let page = reader.makePageModel(chapterIndex: 0, pageIndex: first.pageCount - 1, result: first)
+            try reader.display(pageModel: page, direction: .forward, savesProgressImmediately: false)
+            try await waitForImportUI { !container.isTransitioning }
+            reader.pagination.retainChapters([0])
+            XCTAssertNil(container.missingChapterDirection(velocity: CGPoint(x: 2, y: 100)))
+            XCTAssertNil(container.missingChapterDirection(velocity: CGPoint(x: 90, y: 0)))
+            let direction = try XCTUnwrap(container.missingChapterDirection(velocity: CGPoint(x: -90, y: 0)))
+            XCTAssertFalse(reader.pagination.isLoading(1))
+            container.onMissingChapterSwipe?(direction)
+            try await waitForImportUI { reader.currentPageModel?.chapterIndex == 1 }
+            XCTAssertEqual(reader.currentPageModel?.pageIndex, 0)
+        }
+    }
+
+    @MainActor
     func testLastLineRestoredAfterAppendingNextChapterIsSavedOnClose() async throws {
         let (reader, window) = try await makeReadyAutoReadReader(mode: .scroll)
         defer { window.isHidden = true; window.rootViewController = nil }
@@ -958,45 +1010,45 @@ final class ReaderContainersTests: ReaderV2TestCase {
     }
 
     @MainActor
-    func testWidgetMonitoringIsSharedAndRestoresPreviousBatteryState() {
+    func testWidgetSnapshotOnlyChangesWhenPageChangesOrWidgetIsEnabled() {
         let device = UIDevice.current
         let original = device.isBatteryMonitoringEnabled
         defer { device.isBatteryMonitoringEnabled = original }
         for prior in [false, true] {
             device.isBatteryMonitoringEnabled = prior
-            let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-            let host = UIViewController()
-            window.rootViewController = host
-            window.makeKeyAndVisible()
-            defer { window.isHidden = true; window.rootViewController = nil }
-            let widgets = [ReaderBottomWidgetView(), ReaderBottomWidgetView()]
-            for widget in widgets {
-                widget.updateSettings(showTime: true, showBatteryView: true, showBatteryLabel: true,
-                    showPageProgress: true, showFullProgress: true)
-                host.view.addSubview(widget)
-            }
-            XCTAssertTrue(device.isBatteryMonitoringEnabled)
-            widgets[0].removeFromSuperview()
-            XCTAssertTrue(device.isBatteryMonitoringEnabled)
-            let center = NotificationCenter.default
-            center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
-            widgets[1].timeLabel.text = nil
-            center.post(name: UIApplication.significantTimeChangeNotification, object: nil)
-            XCTAssertNil(widgets[1].timeLabel.text)
+            _ = ReaderBatterySnapshot.current
             XCTAssertEqual(device.isBatteryMonitoringEnabled, prior)
-            center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
-            XCTAssertFalse(widgets[1].timeLabel.text?.isEmpty ?? true)
-            XCTAssertTrue(device.isBatteryMonitoringEnabled)
-            widgets[1].timeLabel.text = nil
-            center.post(name: UIApplication.significantTimeChangeNotification, object: nil)
-            XCTAssertFalse(widgets[1].timeLabel.text?.isEmpty ?? true)
-            widgets[1].updateSettings(showTime: false, showBatteryView: false, showBatteryLabel: false,
-                showPageProgress: true, showFullProgress: false)
-            XCTAssertEqual(device.isBatteryMonitoringEnabled, prior)
-            widgets[1].timeLabel.text = nil
-            NotificationCenter.default.post(name: UIApplication.significantTimeChangeNotification, object: nil)
-            XCTAssertNil(widgets[1].timeLabel.text)
         }
+
+        var status = ReaderPageStatus()
+        var page = readerV2PageModel(pageIndex: 0, pageCount: 3)
+        var visibility = ReaderSettings.WidgetVisibility.default
+        visibility.time = true
+        visibility.batteryIcon = true
+        visibility.batteryPercentage = true
+        var reads = 0
+        let read: @MainActor () -> ReaderBatterySnapshot = {
+            reads += 1
+            return ReaderBatterySnapshot(level: 0.75, state: .charging)
+        }
+        XCTAssertTrue(status.update(page: page, visibility: visibility, readBattery: read))
+        let first = status.time
+        XCTAssertNotNil(first)
+        page.originalByteOffset = 36
+        XCTAssertFalse(status.update(page: page, visibility: visibility, readBattery: read))
+        XCTAssertEqual(first, status.time)
+        XCTAssertEqual(reads, 1)
+        page.pageIndex = 1
+        XCTAssertTrue(status.update(page: page, visibility: visibility, readBattery: read))
+        XCTAssertEqual(reads, 2)
+        visibility.batteryIcon = false
+        visibility.batteryPercentage = false
+        XCTAssertTrue(status.update(page: page, visibility: visibility, readBattery: read))
+        XCTAssertNil(status.battery)
+        XCTAssertEqual(reads, 2)
+        visibility.batteryIcon = true
+        XCTAssertTrue(status.update(page: page, visibility: visibility, readBattery: read))
+        XCTAssertEqual(reads, 3)
     }
 
     @MainActor

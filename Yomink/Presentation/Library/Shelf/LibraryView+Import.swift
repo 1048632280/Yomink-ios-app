@@ -13,7 +13,7 @@ extension LibraryView {
 
     var isShelfAtFront: Bool {
         activeRoute == nil && activeReaderBook == nil && pendingNavigation == nil
-            && environment.localTextImport == nil && !isLocalTextImportActive
+            && !environment.hasLocalTextImport && !isLocalTextImportActive
             && activeSheet == nil && !isImportPickerPresented && !isBatchImportPickerPresented
     }
 

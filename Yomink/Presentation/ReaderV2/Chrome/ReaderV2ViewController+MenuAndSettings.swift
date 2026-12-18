@@ -168,6 +168,7 @@ extension ReaderV2ViewController {
 
         if previousSettings.widgetVisibility != normalizedSettings.widgetVisibility {
             activeContainer?.updateWidgetVisibility(normalizedSettings.widgetVisibility)
+            if let currentPageModel { updatePageStatus(currentPageModel) }
         }
         if needsRepagination {
             reopenCurrentPageAfterSettingsChange(record: currentRecord)
@@ -301,7 +302,7 @@ extension ReaderV2ViewController {
         currentBookmark = bookmarks.lazy.filter { [self] bookmark in
             guard bookmark.chapterID == progress.chapterID else { return false }
             if activeTurnPageType == .verticalContinuous {
-                return lineRange?.contains(bookmark.offset) ?? (bookmark.offset == Int(progress.chapterOffset))
+                return bookmark.offset == Int(progress.chapterOffset) || lineRange?.contains(bookmark.offset) == true
             }
             guard let result = pagination.cache[model.chapterIndex] else { return false }
             return result.containsBookmark(offset: bookmark.offset, onPage: model.pageIndex)

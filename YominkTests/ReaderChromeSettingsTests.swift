@@ -564,9 +564,7 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
     @MainActor
     func testBottomWidgetTurnsBatteryLevelGreenWhileCharging() {
         let widget = ReaderBottomWidgetView(frame: CGRect(x: 0, y: 0, width: 180, height: 14))
-        widget.batterySnapshotProvider = {
-            ReaderBatterySnapshot(level: 0.75, state: .charging)
-        }
+        widget.applyStatus(time: Date(), battery: ReaderBatterySnapshot(level: 0.75, state: .charging))
         widget.updateSettings(
             showTime: true,
             showBatteryView: true,
@@ -590,9 +588,7 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
     @MainActor
     func testBottomWidgetTurnsBatteryRedBelowTenPercent() {
         let widget = ReaderBottomWidgetView(frame: CGRect(x: 0, y: 0, width: 180, height: 14))
-        widget.batterySnapshotProvider = {
-            ReaderBatterySnapshot(level: 0.09, state: .unplugged)
-        }
+        widget.applyStatus(time: Date(), battery: ReaderBatterySnapshot(level: 0.09, state: .unplugged))
         widget.updateSettings(
             showTime: true,
             showBatteryView: true,
@@ -615,9 +611,7 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
     @MainActor
     func testBottomWidgetKeepsBatteryHeaderColorAtTenPercent() {
         let widget = ReaderBottomWidgetView(frame: CGRect(x: 0, y: 0, width: 180, height: 14))
-        widget.batterySnapshotProvider = {
-            ReaderBatterySnapshot(level: 0.10, state: .unplugged)
-        }
+        widget.applyStatus(time: Date(), battery: ReaderBatterySnapshot(level: 0.10, state: .unplugged))
         widget.updateSettings(
             showTime: true,
             showBatteryView: true,
@@ -655,7 +649,7 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
     @MainActor
     func testFooterFitsTextAtBothCornersWithoutFixedProgressWidthOrOverlap() {
         let footer = ReaderBottomWidgetView()
-        footer.batterySnapshotProvider = { ReaderBatterySnapshot(level: 1, state: .unplugged) }
+        footer.applyStatus(time: Date(), battery: ReaderBatterySnapshot(level: 1, state: .unplugged))
         for width in [CGFloat(320), 180, 90, 40] {
             footer.frame = CGRect(x: 0, y: 0, width: width, height: 14)
             for showsLeft in [false, true] {

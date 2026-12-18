@@ -14,13 +14,14 @@ final class DatabaseMaintenance {
     private var needsMaintenance = false
     private var checkedStorage = false
     private var activeImports = 0
+    private var maintenanceWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var importWaiter: CheckedContinuation<Void, Never>?
 
     nonisolated init(operation: @escaping @Sendable () async -> Outcome) {
         self.operation = operation
     }
 
-    func withBatchImport<T: Sendable>(_ body: () async throws -> T) async rethrows -> T {
+    func withBatchImport<T: Sendable>(_ body: () async throws -> T) async throws -> T {
         activeImports += 1
         defer {
             activeImports -= 1
@@ -30,7 +31,20 @@ final class DatabaseMaintenance {
             }
         }
         // 已经在重建的库先完成本轮，新请求等所有导入退出后再处理。
-        if let running { _ = await running.value }
+        if running != nil {
+            let id = UUID()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    guard running != nil, !Task.isCancelled else { continuation.resume(); return }
+                    maintenanceWaiters[id] = continuation
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    self?.maintenanceWaiters.removeValue(forKey: id)?.resume()
+                }
+            }
+        }
+        try Task.checkCancellation()
         return try await body()
     }
 
@@ -99,6 +113,9 @@ final class DatabaseMaintenance {
         running = task
         defer {
             running = nil
+            let waiters = maintenanceWaiters.values
+            maintenanceWaiters.removeAll()
+            for waiter in waiters { waiter.resume() }
             endBackgroundTime()
         }
         return await task.value

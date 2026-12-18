@@ -55,9 +55,9 @@ extension LibraryView {
                 .opacity(viewModel.isSelecting ? 0 : 1)
                 .allowsHitTesting(!viewModel.isSelecting)
                 .accessibilityHidden(viewModel.isSelecting)
-            Text(viewModel.selectionCountText)
-                .font(.subheadline.weight(.semibold))
-                .monospacedDigit().foregroundColor(.secondary)
+            ShelfSelectionCount(text: viewModel.selectionCountText, reduceMotion: reduceMotion)
+                .fixedSize()
+                .transaction { $0.animation = nil }
                 .opacity(viewModel.isSelecting ? 1 : 0)
                 .accessibilityHidden(!viewModel.isSelecting)
         }
@@ -293,7 +293,7 @@ extension LibraryView {
     }
 
     var isDrawerInputEnabled: Bool {
-        activeRoute == nil && activeReaderBook == nil && environment.localTextImport == nil
+        activeRoute == nil && activeReaderBook == nil && !environment.hasLocalTextImport
             && !isImportPickerPresented && !isBatchImportPickerPresented && activeSheet == nil
     }
 
@@ -378,5 +378,35 @@ extension LibraryView {
         navigationBar.scrollEdgeAppearance = appearance
         navigationBar.compactAppearance = appearance
         navigationBar.compactScrollEdgeAppearance = appearance
+    }
+}
+
+/// 保持同一个导航栏标签的自然宽度，位数变化只交叉淡化文字。
+private struct ShelfSelectionCount: UIViewRepresentable {
+    let text: String
+    let reduceMotion: Bool
+
+    func makeUIView(context: Context) -> UILabel {
+        let label = UILabel()
+        label.textColor = .secondaryLabel
+        label.textAlignment = .natural
+        label.font = UIFontMetrics(forTextStyle: .subheadline)
+            .scaledFont(for: .monospacedDigitSystemFont(ofSize: 15, weight: .semibold))
+        label.adjustsFontForContentSizeCategory = true
+        label.setContentHuggingPriority(.required, for: .horizontal)
+        return label
+    }
+
+    func updateUIView(_ label: UILabel, context: Context) {
+        guard label.text != text else { return }
+        let previous = label.text
+        label.layer.removeAnimation(forKey: "selectionFade")
+        if !reduceMotion, let previous, previous.count != text.count {
+            let transition = CATransition()
+            transition.type = .fade
+            transition.duration = 0.15
+            label.layer.add(transition, forKey: "selectionFade")
+        }
+        label.text = text
     }
 }

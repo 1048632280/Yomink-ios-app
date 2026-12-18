@@ -816,6 +816,49 @@ final class LibraryShelfTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testRevisionMoveAndGroupDeletionInvalidateFailedShelf() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let a = try await base.createGroup(name: "A")
+        let b = try await base.createGroup(name: "B")
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: base)
+        let book = try await service.importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id), targetGroupID: a.id)
+        let model = LibraryViewModel()
+        await model.loadBooks(repository: base, scope: .group(a.id))
+        let stale = PendingBookDeletion(ids: [book.id], revision: model.scopeRevision)
+        model.beginSelection(with: book.id)
+        let failing = ModuleReviewRepository(base: base, groupReadAttempts: StartupSettingsReads(failsFirst: true))
+        model.moveSelectedBooks(to: b.id, repository: failing)
+        try await waitForImportUI { !model.isMutating }
+        XCTAssertNotNil(model.initialLoadError)
+        XCTAssertTrue(model.books.isEmpty)
+        XCTAssertFalse(model.isSelecting)
+        XCTAssertNotEqual(model.scopeRevision, stale.revision)
+        model.deleteBooks(stale, repository: base, fileStore: fixture.fileStore)
+        XCTAssertFalse(model.isMutating)
+        do {
+            try await BookDeletionService.deleteBooks(ids: [book.id], scope: .group(a.id),
+                                                       fileStore: fixture.fileStore, repository: base)
+            XCTFail("事务必须拒绝删除已移出分组的书籍")
+        } catch LibraryRepositoryError.staleBookSelection {}
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.fileStore.contentURL(for: book.id).path))
+        await model.reloadCurrentBooks(repository: base)
+        XCTAssertEqual(model.currentScope, .group(a.id))
+        XCTAssertTrue(model.books.isEmpty)
+        await model.loadBooks(repository: base, scope: .group(b.id))
+        XCTAssertEqual(model.books.map(\.id), [book.id])
+        try await base.deleteGroup(id: b.id)
+        model.didDeleteGroup(b.id, repository: ModuleReviewRepository(base: base, groupReadAttempts: StartupSettingsReads(failsFirst: true)))
+        try await waitForImportUI { model.initialLoadError != nil }
+        XCTAssertEqual(model.currentScope, .ungrouped)
+        await model.reloadCurrentBooks(repository: base)
+        XCTAssertEqual(model.books.map(\.id), [book.id])
+        let missing = try await base.fetchShelf(scope: .group(b.id), sortOrder: .lastReadAt, includeLatest: false)
+        XCTAssertEqual(missing.scope, .ungrouped)
+        XCTAssertEqual(missing.books.map(\.id), [book.id])
+    }
+
+    @MainActor
     func testFailedAndSupersededScopeLoadsKeepDeleteBoundToTheCommittedSnapshot() async throws {
         let fixture = try makeFileBackedBookFixture()
         let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())

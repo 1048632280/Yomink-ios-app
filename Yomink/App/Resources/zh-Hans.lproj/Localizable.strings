@@ -21,6 +21,7 @@
 "library.error.title" = "书架操作失败";
 "library.move.error.title" = "移动失败";
 "library.delete.error.title" = "删除失败";
+"library.delete.stale" = "书籍范围已变化，请刷新后重新选择。";
 "library.export.error.title" = "导出失败";
 "library.favorite.error.title" = "收藏操作失败";
 "library.favorite.cancel" = "取消收藏";

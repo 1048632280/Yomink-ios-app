@@ -5,6 +5,7 @@ import OSLog
 final class AppDatabase: @unchecked Sendable {
     private static let logger = Logger(subsystem: "com.yomink.reader", category: "DatabaseRecovery")
     let writer: DatabaseWriter
+    let bookInsertions = BookInsertions()
     let readerWrites = ReaderWriteQueue()
     let maintenance: DatabaseMaintenance?
     private let fileStore: AppFileStore?

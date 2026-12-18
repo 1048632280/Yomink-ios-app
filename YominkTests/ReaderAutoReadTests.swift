@@ -492,6 +492,31 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testRestartAutoReadStartsAtDisplayedPageTopInsteadOfInterruptedLine() async throws {
+        for mode in [ReaderSettings.PageMode.paged, .curl] {
+            let (reader, window) = try await makeReadyAutoReadReader(mode: mode)
+            defer { window.isHidden = true; window.rootViewController = nil }
+            reader.requestStartAutoReading()
+            try await waitForImportUI { reader.isAutoReading }
+            let scroll = try XCTUnwrap(reader.activeContainer as? ReaderScrollContainer)
+            let top = scroll.tableView.contentOffset.y
+            scroll.tableView.contentOffset.y = top + 180
+            scroll.tableView.layoutIfNeeded()
+            let interrupted = try XCTUnwrap(scroll.topVisiblePageModel())
+            XCTAssertGreaterThan(interrupted.originalByteOffset ?? 0, 0)
+            reader.stopAutoReading(animated: false)
+            try await waitForImportUI { reader.activeContainer is ReaderPageContainer && !reader.isRestoringAutoReadMode }
+            XCTAssertEqual(reader.currentPageModel?.pageIndex, interrupted.pageIndex)
+            reader.requestStartAutoReading()
+            try await waitForImportUI { reader.isAutoReading }
+            let restarted = try XCTUnwrap(reader.activeContainer as? ReaderScrollContainer)
+            XCTAssertEqual(restarted.tableView.contentOffset.y, top, accuracy: 1)
+            reader.stopAutoReading(animated: false)
+            await reader.pagination.openTask?.value
+        }
+    }
+
+    @MainActor
     func testAutoReadExitKeepsScrollContainerUntilPagedOrCurlPageIsReady() async throws {
         for mode in [ReaderSettings.PageMode.paged, .curl] {
             let (reader, window) = try await makeReadyAutoReadReader(mode: mode)

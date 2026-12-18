@@ -20,6 +20,43 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         }
     }
 
+    @MainActor
+    func testFailedFirstLayoutRetriesAtSavedOffsetWhenRuleRemoved() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .paged, endingText: String(repeating: "x", count: 2000))
+        defer { window.isHidden = true; window.rootViewController = nil }
+        reader.currentPageModel = nil
+        reader.pagination.invalidateLayout()
+        reader.filterRules = [TextFilterRule(id: UUID(), bookID: reader.book.id, source: "x",
+            replacement: String(repeating: "y", count: 600), createdAt: Date())]
+        let record = ReaderRecord(chapterIndex: 1, originalByteOffset: 500)
+        reader.open(record: record)
+        await reader.pagination.openTask?.value
+        XCTAssertEqual(reader.failedOpeningRecord, record)
+        XCTAssertNil(reader.currentPageModel)
+        if reader.presentedViewController != nil {
+            try await waitForImportUI { reader.presentedViewController?.isBeingPresented == false }
+            reader.dismiss(animated: false)
+        }
+        reader.applyFilterRules([])
+        await reader.pagination.openTask?.value
+        XCTAssertEqual(reader.currentPageModel?.chapterIndex, 1)
+        XCTAssertEqual(reader.currentPageModel?.originalByteOffset, 500)
+        XCTAssertNil(reader.failedOpeningRecord)
+    }
+
+    func testReplacementAcrossPagesSharesOneOriginalBookmark() throws {
+        let rule = TextFilterRule(id: UUID(), bookID: UUID(), source: "x", replacement: "abcdef", createdAt: Date())
+        let map = try ReaderTextFilter.apply(rules: [rule], to: "x完")
+        let text = NSAttributedString(string: map.displayText)
+        let pages = [NSRange(location: 0, length: 3), NSRange(location: 3, length: 3), NSRange(location: 6, length: 1)].map {
+            ReaderDivisionPage(attributedText: text.attributedSubstring(from: $0), displayRange: $0, usedHeight: 100)
+        }
+        let result = ReaderDivisionResult(pages: pages, positionMap: map)
+        XCTAssertTrue(result.containsBookmark(offset: 0, onPage: 0))
+        XCTAssertTrue(result.containsBookmark(offset: 0, onPage: 1))
+        XCTAssertFalse(result.containsBookmark(offset: 0, onPage: 2))
+    }
+
     func testBookmarkPreviewUsesOriginalAnchorAndContinuesAcrossPageBoundary() throws {
         let prefix = String(repeating: "之前的正文。", count: 20)
         let original = "广告" + prefix + "目标🙂e\u{301}下一页后文" + String(repeating: "结尾。", count: 100)
@@ -1144,7 +1181,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         func views(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { views($0) } }
         let intro = try XCTUnwrap(views(editor.view).compactMap { $0 as? UITextView }.first)
         intro.text = "待保存的简介"
-        try await repository.deleteBooks(ids: [book.id])
+        try await repository.deleteBooks(ids: [book.id], scope: .all)
         _ = editor.perform(try XCTUnwrap(editor.navigationItem.rightBarButtonItem?.action))
         try await waitForImportUI { editor.presentedViewController is UIAlertController }
         XCTAssertTrue(intro.isEditable)

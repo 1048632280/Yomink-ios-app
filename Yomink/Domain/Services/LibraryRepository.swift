@@ -1,4 +1,13 @@
+import Combine
 import Foundation
+
+/// 同一数据库的所有仓库实例共享提交事件，未入库的文件和重复书不触发统计。
+@MainActor
+final class BookInsertions {
+    nonisolated init() {}
+    let committed = PassthroughSubject<Void, Never>()
+    func publish() { committed.send(()) }
+}
 
 enum LibraryRepositoryError: LocalizedError, Sendable {
     case emptyTagName
@@ -7,6 +16,7 @@ enum LibraryRepositoryError: LocalizedError, Sendable {
     case duplicateGroupName
     case reservedGroupName
     case groupNotFound
+    case staleBookSelection
     case emptyFilterSource
     case filterRuleNotFound
     case duplicateBookContent(Book)
@@ -24,6 +34,8 @@ enum LibraryRepositoryError: LocalizedError, Sendable {
             return NSLocalizedString("groups.error.duplicateName", comment: "")
         case .reservedGroupName:
             return NSLocalizedString("groups.error.reservedName", comment: "")
+        case .staleBookSelection:
+            return NSLocalizedString("library.delete.stale", comment: "")
         case .groupNotFound:
             return NSLocalizedString("groups.error.notFound", comment: "")
         case .emptyFilterSource:
@@ -114,6 +126,7 @@ protocol ReaderRepository: ReadingRepository, BookDetailsRepository, BookFavorit
 }
 
 protocol ShelfRepository: BookFavoriteRepository, DatabaseMaintenanceProviding {
+    var bookInsertions: BookInsertions { get }
     func fetchShelf(scope: LibraryScope, sortOrder: LibrarySettings.SortOrder, includeLatest: Bool) async throws -> ShelfSnapshot
     func fetchGroupCounts() async throws -> LibraryCounts
     func fetchBooks(scope: LibraryScope, sortOrder: LibrarySettings.SortOrder) async throws -> [Book]
@@ -127,7 +140,7 @@ protocol ShelfRepository: BookFavoriteRepository, DatabaseMaintenanceProviding {
     func fetchLibrarySettings() async throws -> LibrarySettings
     func saveLibrarySettings(_ settings: LibrarySettings) async throws
     /// 仅删除数据库记录，调用方须先暂存正文。
-    func deleteBooks(ids: Set<UUID>) async throws
+    func deleteBooks(ids: Set<UUID>, scope: LibraryScope) async throws
 }
 
 protocol LibraryRepository: BookImportRepository, ReaderRepository, ShelfRepository {

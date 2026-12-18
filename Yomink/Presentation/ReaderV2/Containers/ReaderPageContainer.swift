@@ -14,6 +14,9 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
     private var widgetVisibility: ReaderSettings.WidgetVisibility?
     var makePageController: (@MainActor (ReaderPageModel) -> ReaderPageViewController?)?
     var adjacentPageModel: (@MainActor (ReaderPageModel, Int) -> ReaderPageModel?)?
+    var onMissingChapterSwipe: (@MainActor (Int) -> Void)?
+    private lazy var boundaryPan = UIPanGestureRecognizer(target: self, action: #selector(handleBoundaryPan(_:)))
+    private var boundaryStart: (page: ReaderPageModel, delta: Int)?
     var onPageTurnCompleted: (@MainActor (ReaderPageModel) -> Void)?
 
     var turnPageType: ReaderTurnPageType {
@@ -55,6 +58,10 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
             pageViewController.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
         pageViewController.didMove(toParent: self)
+        boundaryPan.delegate = self
+        boundaryPan.cancelsTouchesInView = false
+        boundaryPan.maximumNumberOfTouches = 1
+        view.addGestureRecognizer(boundaryPan)
         disableSystemTapGestures()
     }
 
@@ -211,7 +218,28 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
         }
 
         prioritizedReturnGesture = returnGesture
+        boundaryPan.require(toFail: returnGesture)
         requirePageTurnGestures(toFailBefore: returnGesture)
+    }
+
+    // UIKit 在预排邻页时也会查询数据源。只有用户确实向缺页一侧拖动才主动翻章。
+    func missingChapterDirection(velocity: CGPoint) -> Int? {
+        guard !isTransitioning, abs(velocity.x) > abs(velocity.y),
+              let page = currentPageModel else { return nil }
+        let delta = velocity.x < 0 ? 1 : -1
+        guard !(0..<page.pageCount).contains(page.pageIndex + delta),
+              (0..<page.chapterCount).contains(page.chapterIndex + delta),
+              adjacentPageModel?(page, delta) == nil else { return nil }
+        return delta
+    }
+
+    @objc private func handleBoundaryPan(_ gesture: UIPanGestureRecognizer) {
+        guard gesture.state == .ended || gesture.state == .cancelled || gesture.state == .failed else { return }
+        defer { boundaryStart = nil }
+        guard gesture.state == .ended, !isTransitioning, let start = boundaryStart,
+              currentPageModel == start.page,
+              gesture.translation(in: view).x * CGFloat(-start.delta) >= 32 else { return }
+        onMissingChapterSwipe?(start.delta)
     }
 
     private func disableSystemTapGestures() {
@@ -243,6 +271,21 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
             scrollViews.append(contentsOf: self.scrollViews(in: subview))
         }
         return scrollViews
+    }
+}
+
+extension ReaderPageContainer: UIGestureRecognizerDelegate {
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === boundaryPan,
+              let delta = missingChapterDirection(velocity: boundaryPan.velocity(in: view)),
+              let page = currentPageModel else { return false }
+        boundaryStart = (page, delta)
+        return true
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        gestureRecognizer === boundaryPan && otherGestureRecognizer !== prioritizedReturnGesture
     }
 }
 

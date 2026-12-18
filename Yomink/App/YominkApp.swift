@@ -101,11 +101,13 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     func confirmLocalTextImport() {
-        guard isAwaitingConfirmation, let url = activeDocument else { return }
+        guard isAwaitingConfirmation, let url = activeDocument, let id = deliveryID else { return }
         isAwaitingConfirmation = false
+        environment.preparingLocalTextImport = id
         // UIAlertAction 由系统收回确认窗；等它离场后重新取得当前宿主，不能 dismiss 底层页面。
         whenPresentationIsReady { [weak self] _ in
-            self?.prepareLocalTextImport(url)
+            guard self?.deliveryID == id else { return }
+            self?.prepareLocalTextImport(url, id: id)
         }
     }
 
@@ -116,6 +118,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
     private func finishDocument(id: UUID) {
         guard deliveryID == id else { return }
+        if environment.preparingLocalTextImport == id { environment.preparingLocalTextImport = nil }
         deliveryID = nil
         pendingPresentation = nil
         readiness.cancel()
@@ -131,12 +134,12 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         presentNextDocument()
     }
 
-    private func prepareLocalTextImport(_ url: URL) {
+    private func prepareLocalTextImport(_ url: URL, id: UUID) {
         // 与内部导入共用轻量预览；正文解码和分章只在用户点击导入后执行。
         importBootstrapSubscription = environment.$bootstrapState
             .receive(on: DispatchQueue.main)
             .sink { [weak self] state in
-                guard let self, self.activeDocument == url else { return }
+                guard let self, self.deliveryID == id else { return }
                 switch state {
                 case .bootstrapping:
                     break
@@ -147,14 +150,15 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
                         do {
                             let preview = try await services.importService.previewImport(from: url)
                             try Task.checkCancellation()
-                            guard let self, self.activeDocument == url else { return }
+                            guard let self, self.deliveryID == id else { return }
                             self.whenPresentationIsReady { [weak self] _ in
-                                guard let self, self.activeDocument == url else { return }
+                                guard let self, self.deliveryID == id else { return }
                                 self.openLocalTextImport(preview)
                             }
                         } catch is CancellationError {
+                            self?.finishDocument(id: id)
                         } catch {
-                            guard !Task.isCancelled, let self, self.activeDocument == url else { return }
+                            guard !Task.isCancelled, let self, self.deliveryID == id else { return }
                             self.showLocalTextImportError(
                                 String(format: NSLocalizedString("import.local.readError", comment: ""), error.localizedDescription),
                                 sourceURL: url
@@ -197,6 +201,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         )
         importPageID = route.id
         environment.localTextImport = route
+        environment.preparingLocalTextImport = nil
     }
 
     func closeLocalTextImport(opening book: Book? = nil) {

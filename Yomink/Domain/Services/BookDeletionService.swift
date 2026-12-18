@@ -3,6 +3,7 @@ import Foundation
 enum BookDeletionService {
     static func deleteBooks(
         ids: Set<UUID>,
+        scope: LibraryScope,
         fileStore: AppFileStore,
         repository: any ShelfRepository
     ) async throws {
@@ -18,7 +19,7 @@ enum BookDeletionService {
                 }
             }
             try Task.checkCancellation()
-            try await repository.deleteBooks(ids: ids)
+            try await repository.deleteBooks(ids: ids, scope: scope)
         } catch {
             // 数据库未提交时恢复正文，暂存目录同时保留启动恢复的依据。
             for entry in stagedFiles.reversed() {

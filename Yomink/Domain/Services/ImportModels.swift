@@ -70,7 +70,9 @@ actor ImportBatchCheckpoint {
         (completedIndexes.count, summary.importedCount)
     }
 
-    func snapshot() -> (urls: [URL]?, completedIndexes: Set<Int>, processedCount: Int, summary: ImportBatchSummary) {
+    typealias Snapshot = (urls: [URL]?, completedIndexes: Set<Int>, processedCount: Int, summary: ImportBatchSummary)
+
+    func snapshot() -> Snapshot {
         (sourceURLs, completedIndexes, completedIndexes.count, summary)
     }
 

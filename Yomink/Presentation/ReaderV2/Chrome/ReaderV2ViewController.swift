@@ -60,7 +60,9 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     var lastLightTheme = ReaderSettings.Theme.white
     var completedAutoReadPage: ReaderPageModel?
     var currentPageModel: ReaderPageModel?
+    var pageStatus = ReaderPageStatus()
     var pendingInitialRecord: ReaderRecord?
+    var failedOpeningRecord: ReaderRecord?
     var lastPaginationSize = CGSize.zero
     var isViewVisible = false
     var closesMenuAfterAuxiliaryReturn = false
@@ -330,6 +332,11 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         if let paged = container as? ReaderPageContainer {
             paged.makePageController = { [weak self] model in
                 self?.makePageViewController(for: model)
+            }
+            paged.onMissingChapterSwipe = { [weak self, weak paged] delta in
+                guard let self, let paged, self.activeContainer?.viewController === paged,
+                      self.textSelectionController?.hasSelection != true else { return }
+                self.goToAdjacentPage(delta: delta)
             }
             paged.adjacentPageModel = { [weak self] pageModel, delta in
                 self?.adjacentPageModel(from: pageModel, delta: delta)

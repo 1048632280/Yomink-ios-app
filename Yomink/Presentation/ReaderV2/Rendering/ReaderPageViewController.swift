@@ -248,10 +248,6 @@ final class ReaderBottomWidgetView: UIView {
     let batteryLabel = UILabel()
     let progressLabel = UILabel()
 
-    var batterySnapshotProvider: () -> ReaderBatterySnapshot = {
-        ReaderBatterySnapshot.current
-    }
-
     private var showTime = false
     private var showBatteryView = false
     private var showBatteryLabel = false
@@ -285,17 +281,6 @@ final class ReaderBottomWidgetView: UIView {
             showPageProgress: true,
             showFullProgress: false
         )
-    }
-
-    override var isHidden: Bool {
-        didSet {
-            if isHidden != oldValue && window != nil { StatusMonitor.shared.update(self) }
-        }
-    }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        StatusMonitor.shared.update(self)
     }
 
     @available(*, unavailable)
@@ -360,13 +345,6 @@ final class ReaderBottomWidgetView: UIView {
         batteryView.isHidden = !showBatteryView
         batteryLabel.isHidden = !showBatteryLabel
         progressLabel.isHidden = !(showPageProgress || showFullProgress)
-        if window != nil {
-            StatusMonitor.shared.update(self)
-        } else {
-            // 离屏背页也需要当前静态快照，但不应持有监测和计时器。
-            refreshTime()
-            updateBattery()
-        }
         updateProgressText()
         setNeedsLayout()
     }
@@ -424,21 +402,14 @@ final class ReaderBottomWidgetView: UIView {
         return min(nextX, bounds.width)
     }
 
-    private func updateBattery() {
-        guard showBatteryView || showBatteryLabel else {
-            return
+    func applyStatus(time: Date?, battery: ReaderBatterySnapshot?) {
+        if let time { timeLabel.text = Self.timeFormatter.string(from: time) }
+        if let battery {
+            batteryView.batteryState = battery.state
+            batteryView.value = battery.level
+            batteryLabel.textColor = headerColor
+            batteryLabel.text = String(format: "%.0f%%", Double(battery.level * 100))
         }
-        let snapshot = batterySnapshotProvider()
-        batteryView.batteryState = snapshot.state
-        batteryView.value = snapshot.level
-        batteryLabel.textColor = headerColor
-        batteryLabel.text = String(format: "%.0f%%", Double(snapshot.level * 100))
-        setNeedsLayout()
-    }
-
-    private func refreshTime() {
-        guard showTime else { return }
-        timeLabel.text = Self.timeFormatter.string(from: Date())
         setNeedsLayout()
     }
 
@@ -461,91 +432,28 @@ final class ReaderBottomWidgetView: UIView {
         return formatter
     }()
 
-    // 翻页器会同时持有多页。只为仍在窗口内且开启对应组件的页共享一个订阅。
+}
+
+/// 单次阅读共用页脚快照。预排的邻页只绘制已有值，真正翻入后才取样。
+struct ReaderPageStatus {
+    private var chapterIndex: Int?
+    private var pageIndex: Int?
+    private(set) var time: Date?
+    private(set) var battery: ReaderBatterySnapshot?
+
     @MainActor
-    private final class StatusMonitor: NSObject {
-        static let shared = StatusMonitor()
-        private let widgets = NSHashTable<ReaderBottomWidgetView>.weakObjects()
-        private var minuteTimer: Timer?
-        private var priorMonitoring: Bool?
-        private var observing = false
-        private var inBackground = false
-
-        func update(_ widget: ReaderBottomWidgetView) {
-            if widget.window != nil && !widget.isHidden && (widget.showTime || widget.showBatteryView || widget.showBatteryLabel) {
-                widgets.add(widget)
-            } else {
-                widgets.remove(widget)
-            }
-            let center = NotificationCenter.default
-            if !observing && widgets.count > 0 {
-                observing = true
-                inBackground = UIApplication.shared.applicationState == .background
-                for name in [UIApplication.didBecomeActiveNotification, UIApplication.didEnterBackgroundNotification,
-                             UIApplication.significantTimeChangeNotification, UIWindow.didBecomeVisibleNotification,
-                             UIWindow.didBecomeHiddenNotification] {
-                    center.addObserver(self, selector: #selector(visibilityChanged(_:)), name: name, object: nil)
-                }
-            }
-            reconcile()
-            if observing && widgets.count == 0 {
-                center.removeObserver(self)
-                observing = false
-            }
-        }
-
-        @objc private func visibilityChanged(_ note: Notification) {
-            if note.name == UIApplication.didEnterBackgroundNotification { inBackground = true }
-            if note.name == UIApplication.didBecomeActiveNotification { inBackground = false }
-            if note.name == UIApplication.significantTimeChangeNotification {
-                minuteTimer?.invalidate()
-                minuteTimer = nil
-            }
-            reconcile()
-        }
-
-        private var visibleWidgets: [ReaderBottomWidgetView] {
-            inBackground ? [] : widgets.allObjects.filter { $0.window?.isHidden == false }
-        }
-
-        private func reconcile() {
-            let visible = visibleWidgets
-            let device = UIDevice.current
-            let center = NotificationCenter.default
-            let needsBattery = visible.contains { $0.showBatteryView || $0.showBatteryLabel }
-            if needsBattery && priorMonitoring == nil {
-                priorMonitoring = device.isBatteryMonitoringEnabled
-                device.isBatteryMonitoringEnabled = true
-                for name in [UIDevice.batteryLevelDidChangeNotification, UIDevice.batteryStateDidChangeNotification] {
-                    center.addObserver(self, selector: #selector(batteryChanged), name: name, object: nil)
-                }
-            } else if !needsBattery, let priorMonitoring {
-                for name in [UIDevice.batteryLevelDidChangeNotification, UIDevice.batteryStateDidChangeNotification] {
-                    center.removeObserver(self, name: name, object: nil)
-                }
-                device.isBatteryMonitoringEnabled = priorMonitoring
-                self.priorMonitoring = nil
-            }
-            if visible.contains(where: { $0.showTime }) {
-                if minuteTimer == nil {
-                    let now = Date()
-                    let next = now.addingTimeInterval(60 - now.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 60))
-                    let timer = Timer(fireAt: next, interval: 60, target: self, selector: #selector(minuteChanged(_:)), userInfo: nil, repeats: true)
-                    RunLoop.main.add(timer, forMode: .common)
-                    minuteTimer = timer
-                }
-            } else {
-                minuteTimer?.invalidate()
-                minuteTimer = nil
-            }
-            for widget in visible {
-                widget.refreshTime()
-                widget.updateBattery()
-            }
-        }
-
-        @objc private func minuteChanged(_: Timer) { visibleWidgets.forEach { $0.refreshTime() } }
-        @objc private func batteryChanged() { visibleWidgets.forEach { $0.updateBattery() } }
+    mutating func update(page: ReaderPageModel, visibility: ReaderSettings.WidgetVisibility,
+                         readBattery: @MainActor () -> ReaderBatterySnapshot = { .current }) -> Bool {
+        let changed = page.chapterIndex != chapterIndex || page.pageIndex != pageIndex
+        let needsBattery = visibility.batteryIcon || visibility.batteryPercentage
+        guard changed || visibility.time != (time != nil) || needsBattery != (battery != nil) else { return false }
+        chapterIndex = page.chapterIndex
+        pageIndex = page.pageIndex
+        if !visibility.time { time = nil }
+        else if changed || time == nil { time = Date() }
+        if !needsBattery { battery = nil }
+        else if changed || battery == nil { battery = readBattery() }
+        return true
     }
 }
 
@@ -555,11 +463,15 @@ struct ReaderBatterySnapshot {
 
     @MainActor
     static var current: ReaderBatterySnapshot {
-        let rawLevel = UIDevice.current.batteryLevel
+        let device = UIDevice.current
+        let wasEnabled = device.isBatteryMonitoringEnabled
+        if !wasEnabled { device.isBatteryMonitoringEnabled = true }
+        defer { if !wasEnabled { device.isBatteryMonitoringEnabled = false } }
+        let rawLevel = device.batteryLevel
         let level = rawLevel >= 0 ? CGFloat(min(max(rawLevel, 0), 1)) : 0
         return ReaderBatterySnapshot(
             level: level,
-            state: UIDevice.current.batteryState
+            state: device.batteryState
         )
     }
 }
@@ -602,7 +514,7 @@ final class WKJBatteryView: UIView {
         }
     }
 
-    var batteryState: UIDevice.BatteryState = UIDevice.current.batteryState {
+    var batteryState: UIDevice.BatteryState = .unknown {
         didSet {
             resetColor()
         }
