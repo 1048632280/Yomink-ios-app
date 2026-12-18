@@ -119,10 +119,17 @@ final class ImportService {
         checkpoint: ImportBatchCheckpoint = ImportBatchCheckpoint(),
         progress: ((ImportBatchProgress) async -> Void)? = nil
     ) async throws -> ImportBatchSummary {
-        try await ImportExecutionContext.$priority.withValue(.utility) {
-            try await performBatchImport(in: directoryURL, targetGroupID: targetGroupID,
-                checkpoint: checkpoint, progress: progress)
+        func run() async throws -> ImportBatchSummary {
+            try Task.checkCancellation()
+            return try await ImportExecutionContext.$priority.withValue(.utility) {
+                try await performBatchImport(in: directoryURL, targetGroupID: targetGroupID,
+                    checkpoint: checkpoint, progress: progress)
+            }
         }
+        if let maintenance = libraryRepository.databaseMaintenance {
+            return try await maintenance.withBatchImport(run)
+        }
+        return try await run()
     }
 
     private func performBatchImport(

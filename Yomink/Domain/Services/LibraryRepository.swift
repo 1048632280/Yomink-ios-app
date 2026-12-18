@@ -39,6 +39,7 @@ enum LibraryRepositoryError: LocalizedError, Sendable {
 }
 
 protocol LibraryRepository: Sendable {
+    var databaseMaintenance: DatabaseMaintenance? { get }
     func fetchBooks(scope: LibraryScope, sortOrder: LibrarySettings.SortOrder) async throws -> [Book]
     func findBook(contentHash: String) async throws -> Book?
     func fetchBooksMissingContentHash() async throws -> [Book]

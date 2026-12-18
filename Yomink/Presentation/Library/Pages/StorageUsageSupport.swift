@@ -69,16 +69,31 @@ enum StorageUsageScanner {
         }, onCancel: { worker.cancel() })
     }
 
+    // 回收仅改变这三个文件，避免再次遍历全部书籍目录。
+    static func databaseBytes(fileStore: AppFileStore) async -> Int64 {
+        let path = fileStore.databaseURL.path
+        return [path, path + "-wal", path + "-shm"].reduce(Int64(0)) { total, path in
+            total + (allocatedBytes(at: URL(fileURLWithPath: path)) ?? 0)
+        }
+    }
+
+    private static let sizeKeys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey,
+        .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey]
+
+    private static func allocatedBytes(at url: URL) -> Int64? {
+        guard let values = try? url.resourceValues(forKeys: sizeKeys), values.isRegularFile == true,
+              values.isSymbolicLink != true else { return nil }
+        return max(0, Int64(values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? values.fileSize ?? 0))
+    }
+
     private static func canonicalPath(_ url: URL) -> String {
         url.resolvingSymlinksInPath().standardizedFileURL.path
     }
 
     private static func enumerateFiles(at root: URL, manager: FileManager,
                                        visit: (URL, Int64) -> Void) throws {
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey,
-            .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey]
         var scanError: Error?
-        guard let enumerator = manager.enumerator(at: root, includingPropertiesForKeys: Array(keys),
+        guard let enumerator = manager.enumerator(at: root, includingPropertiesForKeys: Array(sizeKeys),
             errorHandler: { url, error in
                 if !manager.fileExists(atPath: url.path) { return true }
                 scanError = error
@@ -88,10 +103,7 @@ enum StorageUsageScanner {
         }
         for case let url as URL in enumerator {
             try Task.checkCancellation()
-            guard let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true,
-                  values.isSymbolicLink != true else { continue }
-            let bytes = Int64(values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? values.fileSize ?? 0)
-            visit(url, max(0, bytes))
+            if let bytes = allocatedBytes(at: url) { visit(url, bytes) }
         }
         if let scanError { throw scanError }
     }

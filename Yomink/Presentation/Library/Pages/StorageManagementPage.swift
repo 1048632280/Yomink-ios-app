@@ -83,10 +83,11 @@ final class StorageManagementModel: ObservableObject {
         guard !isDeleting else { return }
         generation += 1
         let current = generation
+        let repository = repository
+        let pendingMaintenance = repository.databaseMaintenance?.worker
         isLoading = true
         loadError = nil
         scanTask?.cancel()
-        let repository = repository
         let fileStore = fileStore
         let worker = Task {
             async let books = repository.fetchBooks(scope: .all, sortOrder: .lastReadAt)
@@ -102,6 +103,7 @@ final class StorageManagementModel: ObservableObject {
             let loaded = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
             guard !Task.isCancelled, generation == current else { return }
             snapshot = loaded
+            refreshDatabaseUsage(after: pendingMaintenance)
             if case let .group(id) = filter, !loaded.groups.contains(where: { $0.id == id }) { filter = .all }
         } catch is CancellationError {
         } catch {
@@ -117,7 +119,7 @@ final class StorageManagementModel: ObservableObject {
         defer { isDeleting = false }
         cancelReload()
         try await BookDeletionService.deleteBooks(ids: [book.id], fileStore: fileStore, repository: repository)
-        // 数据库已提交时立即移除列表行，完整统计随后在父页重新出现时刷新。
+        // 先发布删书结果，数据库文件大小在回收完成后单独更新。
         if let snapshot {
             let removedBytes = snapshot.books.first(where: { $0.id == book.id })?.bytes ?? 0
             let categories = snapshot.categories.map { category in
@@ -126,6 +128,24 @@ final class StorageManagementModel: ObservableObject {
             }
             self.snapshot = StorageUsageSnapshot(categories: categories,
                 books: snapshot.books.filter { $0.id != book.id }, groups: snapshot.groups)
+            refreshDatabaseUsage()
+        }
+    }
+
+    private func refreshDatabaseUsage(after pending: Task<DatabaseMaintenance.Outcome, Never>? = nil) {
+        guard let maintenance = repository.databaseMaintenance,
+              let bytes = snapshot?.categories.first(where: { $0.kind == .database })?.bytes,
+              let task = maintenance.taskForStorageScan(databaseBytes: bytes, pendingAtStart: pending) else { return }
+        let current = generation
+        Task(priority: .utility) { [weak self, fileStore] in
+            _ = await task.value
+            guard self?.generation == current else { return }
+            let updated = await StorageUsageScanner.databaseBytes(fileStore: fileStore)
+            guard let self, self.generation == current, let snapshot = self.snapshot else { return }
+            let categories = snapshot.categories.map { category in
+                category.kind == .database ? StorageUsageCategory(kind: .database, bytes: updated) : category
+            }
+            self.snapshot = StorageUsageSnapshot(categories: categories, books: snapshot.books, groups: snapshot.groups)
         }
     }
 }

@@ -4,6 +4,7 @@ import OSLog
 
 struct GRDBLibraryRepository: LibraryRepository {
     let database: AppDatabase
+    var databaseMaintenance: DatabaseMaintenance? { database.maintenance }
     private static let settingsLogger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "Yomink",
         category: "AppSettings"

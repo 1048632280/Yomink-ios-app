@@ -1,6 +1,7 @@
 import Foundation
 
 struct PreviewLibraryRepository: LibraryRepository {
+    var databaseMaintenance: DatabaseMaintenance? { nil }
     static let sampleBookID = UUID(uuidString: "4D52E7FE-A7ED-41F1-8C49-55C3E22B6B48") ?? UUID()
     static let sampleTagID = UUID(uuidString: "2F1E4B06-89A2-45A3-A088-96F005EAE2D9") ?? UUID()
     static let sampleText = "这是一段阅读器预览文本。\n\nPhase 2 已接入按章节读取、分页、点击热区和阅读进度恢复。\n\nPhase 3 会继续加入平移翻页、滚动阅读、目录跳转和阅读设置。"

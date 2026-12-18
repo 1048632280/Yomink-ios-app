@@ -28,6 +28,7 @@ actor ModuleReviewGate {
 
 struct ModuleReviewRepository: LibraryRepository {
     let base: any LibraryRepository
+    var databaseMaintenance: DatabaseMaintenance? { base.databaseMaintenance }
     var searchRequests: BookSearchRequests? = nil
     var delayedSearchKeyword: String? = nil
     var bookSearchGate: ModuleReviewGate? = nil

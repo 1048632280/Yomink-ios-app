@@ -5,17 +5,17 @@ import OSLog
 final class AppDatabase: @unchecked Sendable {
     private static let logger = Logger(subsystem: "com.yomink.reader", category: "DatabaseRecovery")
     let writer: DatabaseWriter
+    let maintenance: DatabaseMaintenance?
     private let fileStore: AppFileStore?
 
-    init(fileStore: AppFileStore) throws {
-        self.fileStore = fileStore
-        self.writer = try Self.makeWriter(path: fileStore.databaseURL.path)
-        try migrate()
+    convenience init(fileStore: AppFileStore) throws {
+        try self.init(writer: Self.makeWriter(path: fileStore.databaseURL.path), fileStore: fileStore)
     }
 
     private init(writer: DatabaseWriter, fileStore: AppFileStore?) throws {
         self.fileStore = fileStore
         self.writer = writer
+        self.maintenance = fileStore.map { Self.makeMaintenance(writer: writer, databaseURL: $0.databaseURL) }
         try migrate()
     }
 
