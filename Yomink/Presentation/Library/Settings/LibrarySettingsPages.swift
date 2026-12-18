@@ -11,11 +11,12 @@ struct LibrarySettingsPage: View {
     let currentSettings: LibrarySettings
 
     @State private var settings: LibrarySettings
-    @StateObject private var storageLoader: StorageUsageLoader
+    private let storageLoader: StorageUsageLoader
 
     init(
         repository: any LibraryRepository,
         fileStore: AppFileStore,
+        storageLoader: StorageUsageLoader,
         settings: LibrarySettings,
         onOpenBook: @escaping (Book) -> Void,
         onLibraryChanged: @escaping () -> Void,
@@ -28,7 +29,7 @@ struct LibrarySettingsPage: View {
         self.onChange = onChange
         self.currentSettings = settings
         _settings = State(initialValue: settings)
-        _storageLoader = StateObject(wrappedValue: StorageUsageLoader(repository: repository, fileStore: fileStore))
+        self.storageLoader = storageLoader
     }
 
     var body: some View {
@@ -58,14 +59,13 @@ struct LibrarySettingsPage: View {
                     .libraryGroupedRow()
                 }
             }
-
+            .refreshable {
+                await storageLoader.refresh()
+            }
         }
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("settings.title")
-        .task {
-            storageLoader.invalidate()
-            _ = try? await storageLoader.load()
-        }
+        .onAppear { storageLoader.beginSettingsAccess() }
         .onChange(of: settings) { nextSettings in
             onChange(nextSettings)
         }
@@ -122,12 +122,20 @@ struct LibrarySettingsPage: View {
             HStack {
                 Text("storage.title")
                 Spacer()
-                Text(storageLoader.cached.map { StorageByteCountFormatter.string(from: $0.totalBytes) } ?? "—")
-                    .foregroundColor(.secondary)
-                    .monospacedDigit()
+                StorageUsageValue(loader: storageLoader)
             }
         }
         .libraryGroupedRow()
+    }
+}
+
+private struct StorageUsageValue: View {
+    @ObservedObject var loader: StorageUsageLoader
+
+    var body: some View {
+        if let text = loader.totalText {
+            Text(text).foregroundColor(.secondary).monospacedDigit()
+        }
     }
 }
 

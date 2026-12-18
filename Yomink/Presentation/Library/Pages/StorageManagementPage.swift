@@ -41,6 +41,10 @@ struct StorageManagementPage: View {
             get: { model.refreshError != nil },
             set: { if !$0 { model.refreshError = nil } }
         )) {
+            Button("bootstrap.retry") {
+                model.refreshError = nil
+                model.refresh()
+            }
             Button("common.ok", role: .cancel) { model.refreshError = nil }
         } message: {
             Text(model.refreshError ?? "")
@@ -64,13 +68,28 @@ final class StorageManagementModel: ObservableObject {
     private var reloadTask: Task<Void, Never>?
     private let loader: StorageUsageLoader
     private var snapshotSubscription: AnyCancellable?
+    private var errorSubscription: AnyCancellable?
 
     init(repository: any LibraryRepository, fileStore: AppFileStore, loader: StorageUsageLoader? = nil) {
         self.repository = repository
         self.fileStore = fileStore
         self.loader = loader ?? StorageUsageLoader(repository: repository, fileStore: fileStore)
         // 刷新失败时继续显示最近一次成功的快照。
-        snapshotSubscription = self.loader.$cached.compactMap { $0 }.sink { [weak self] in self?.snapshot = $0 }
+        snapshot = self.loader.cached
+        updateVisibleBooks()
+        snapshotSubscription = self.loader.snapshotUpdates.sink { [weak self] snapshot in
+            self?.snapshot = snapshot
+            if self?.loadError != nil { self?.loadError = nil }
+            if self?.refreshError != nil { self?.refreshError = nil }
+        }
+        errorSubscription = self.loader.refreshFailures.sink { [weak self] message in
+            self?.reportFailure(message)
+        }
+    }
+
+    private func reportFailure(_ message: String) {
+        if snapshot == nil { loadError = message }
+        else { refreshError = message }
     }
 
     private func updateVisibleBooks() {
@@ -99,6 +118,7 @@ final class StorageManagementModel: ObservableObject {
         let current = generation
         isLoading = true
         loadError = nil
+        refreshError = nil
         defer { if generation == current { isLoading = false } }
         do {
             let loaded = try await loader.load()
@@ -107,8 +127,7 @@ final class StorageManagementModel: ObservableObject {
         } catch is CancellationError {
         } catch {
             guard !Task.isCancelled, generation == current else { return }
-            if snapshot == nil { loadError = error.localizedDescription }
-            else { refreshError = error.localizedDescription }
+            reportFailure(error.localizedDescription)
         }
     }
 
@@ -118,6 +137,6 @@ final class StorageManagementModel: ObservableObject {
         defer { isDeleting = false }
         cancelReload()
         try await BookDeletionService.deleteBooks(ids: [book.id], scope: .all, fileStore: fileStore, repository: repository)
-        loader.didDeleteBook(id: book.id)
+        loader.didDeleteBooks(ids: [book.id])
     }
 }

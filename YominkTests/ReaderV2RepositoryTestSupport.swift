@@ -336,11 +336,13 @@ struct ModuleReviewRepository: LibraryRepository {
 
 actor StartupSettingsReads {
     private(set) var count = 0
-    let failsFirst: Bool
-    init(failsFirst: Bool = false) { self.failsFirst = failsFirst }
+    private var failNext: Bool
+    init(failsFirst: Bool = false) { failNext = failsFirst }
+    func failNextRead() { failNext = true }
     func read() throws {
         count += 1
-        if failsFirst, count == 1 {
+        if failNext {
+            failNext = false
             throw NSError(domain: "启动读取测试", code: 1)
         }
     }

@@ -2,12 +2,19 @@ import Combine
 import Foundation
 import SwiftUI
 
-/// 设置总量和详情共用同一轮统计，最后一个等待者退出时才取消扫描。
+/// 书架持有统计器。设置行只观察格式化容量，详情单独订阅完整快照。
 @MainActor
 final class StorageUsageLoader: ObservableObject {
     private let repository: any ShelfRepository
     private let fileStore: AppFileStore
-    @Published private(set) var cached: StorageUsageSnapshot?
+    @Published private(set) var totalText: String?
+    private(set) var cached: StorageUsageSnapshot?
+    let snapshotUpdates = PassthroughSubject<StorageUsageSnapshot, Never>()
+    let refreshFailures = PassthroughSubject<String, Never>()
+    private var categories: [StorageUsageCategory] = []
+    private var shelfBookSizes: [UUID: Int64] = [:]
+    private var settingsActive = false
+    private var needsRefresh = true
     private var insertionSubscription: AnyCancellable?
     private var scheduledReload: Task<Void, Never>?
     private var databaseRefresh: Task<Void, Never>?
@@ -22,31 +29,72 @@ final class StorageUsageLoader: ObservableObject {
         }
     }
 
-    private func bookInserted() {
-        guard cached != nil || worker != nil else { return }
+    func beginSettingsAccess() {
+        guard !settingsActive else { return }
+        settingsActive = true
+        scheduleReload()
+    }
+
+    func endSettingsAccess() {
+        guard settingsActive else { return }
+        settingsActive = false
         invalidate()
-        // 立即废弃旧扫描；详情主动打开时直接读取，连续入库则合并刷新。
+        releaseDetails()
+    }
+
+    private func releaseDetails() {
+        // 离开设置后释放书籍元数据，只保留书架删书时扣减容量所需的大小。
+        guard let cached else { return }
+        shelfBookSizes = Dictionary(uniqueKeysWithValues: cached.books.lazy.map { ($0.id, $0.bytes) })
+        self.cached = nil
+    }
+
+    private var hasPendingScan: Bool { worker != nil || scheduledReload != nil }
+
+    private func bookInserted() {
+        // 首次访问前不启动统计，此后在书架导入也要更新下次打开设置时显示的容量。
+        guard settingsActive || totalText != nil || hasPendingScan else { return }
+        invalidate()
+        scheduleReload(coalescingImports: true)
+    }
+
+    private func scheduleReload(coalescingImports: Bool = false) {
+        scheduledReload?.cancel()
+        let summaryOnly = !settingsActive && cached == nil && totalText != nil
         scheduledReload = Task { [weak self] in
-            do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
-            self?.scheduledReload = nil
-            _ = try? await self?.load()
+            if coalescingImports {
+                do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.scheduledReload = nil
+            do {
+                _ = try await self.load()
+                if summaryOnly && !self.settingsActive { self.releaseDetails() }
+            } catch is CancellationError {
+            } catch {
+                self.refreshFailures.send(error.localizedDescription)
+            }
         }
+    }
+
+    func refresh() async {
+        guard !Task.isCancelled else { return }
+        invalidate()
+        _ = try? await load()
     }
 
     func invalidate() {
         scheduledReload?.cancel()
         scheduledReload = nil
-        databaseRefresh?.cancel()
-        databaseRefresh = nil
         waiters.removeAll()
-        cached = nil
+        needsRefresh = true
         worker?.cancel()
         worker = nil
     }
 
     func load() async throws -> StorageUsageSnapshot {
         try Task.checkCancellation()
-        if let cached { return cached }
+        if !needsRefresh, let cached { return cached }
         scheduledReload?.cancel()
         scheduledReload = nil
         let pending = repository.databaseMaintenance?.worker
@@ -66,9 +114,12 @@ final class StorageUsageLoader: ObservableObject {
         })
         try Task.checkCancellation()
         guard waiters.contains(token) else { throw CancellationError() }
-        if let cached { return cached }
+        if !needsRefresh, let cached { return cached }
         let snapshot = try result.get()
-        cached = snapshot
+        needsRefresh = false
+        shelfBookSizes.removeAll()
+        databaseRefresh?.cancel()
+        publish(snapshot.categories, books: snapshot.books, groups: snapshot.groups)
         if let bytes = snapshot.categories.first(where: { $0.kind == .database })?.bytes,
            let task = repository.databaseMaintenance?.taskForStorageScan(databaseBytes: bytes, pendingAtStart: pending) {
             refreshDatabaseUsage(after: task)
@@ -76,38 +127,47 @@ final class StorageUsageLoader: ObservableObject {
         return snapshot
     }
 
-    func didDeleteBook(id: UUID) {
-        guard let snapshot = cached else {
-            invalidate()
-            scheduledReload = Task { [weak self] in
-                self?.scheduledReload = nil
-                _ = try? await self?.load()
-            }
-            return
-        }
+    func didDeleteBooks(ids: Set<UUID>) {
+        let rescan = needsRefresh && (settingsActive || cached != nil || hasPendingScan)
         invalidate()
-        let removed = snapshot.books.first(where: { $0.id == id })?.bytes ?? 0
-        let categories = snapshot.categories.map { category in
-            category.kind == .txt ? StorageUsageCategory(kind: .txt, bytes: max(0, category.bytes - removed)) : category
+        if !categories.isEmpty {
+            let removed = cached?.books.reduce(Int64(0)) { $0 + (ids.contains($1.id) ? $1.bytes : 0) }
+                ?? ids.reduce(Int64(0)) { $0 + (shelfBookSizes.removeValue(forKey: $1) ?? 0) }
+            let updated = categories.map { category in
+                category.kind == .txt ? StorageUsageCategory(kind: .txt, bytes: max(0, category.bytes - removed)) : category
+            }
+            publish(updated, books: cached?.books.filter { !ids.contains($0.id) }, groups: cached?.groups)
+            needsRefresh = rescan || cached == nil
+            if let maintenance = repository.databaseMaintenance {
+                refreshDatabaseUsage(after: maintenance.worker)
+            }
         }
-        // 先移除已经提交删除的书，整理结束后只重读数据库及其日志。
-        cached = StorageUsageSnapshot(categories: categories, books: snapshot.books.filter { $0.id != id },
-                                      groups: snapshot.groups)
-        if let maintenance = repository.databaseMaintenance {
-            refreshDatabaseUsage(after: maintenance.worker)
-        }
+        // 入库与删除交错时，扣减旧结果后仍须补齐尚未计入的新书。
+        if rescan { scheduleReload() }
+    }
+
+    private func publish(_ categories: [StorageUsageCategory], books: [StorageBookUsage]?, groups: [BookGroup]?) {
+        self.categories = categories
+        let text = StorageByteCountFormatter.string(from: categories.reduce(Int64(0)) { $0 + $1.bytes })
+        if totalText != text { totalText = text }
+        guard let books, let groups else { return }
+        let snapshot = StorageUsageSnapshot(categories: categories, books: books, groups: groups)
+        guard cached != snapshot else { return }
+        cached = snapshot
+        snapshotUpdates.send(snapshot)
     }
 
     private func refreshDatabaseUsage(after task: Task<DatabaseMaintenance.Outcome, Never>?) {
+        databaseRefresh?.cancel()
         databaseRefresh = Task(priority: .utility) { [weak self, fileStore] in
             _ = await task?.value
             guard !Task.isCancelled else { return }
             let bytes = await StorageUsageScanner.databaseBytes(fileStore: fileStore)
-            guard !Task.isCancelled, let self, let snapshot = self.cached else { return }
-            let categories = snapshot.categories.map { category in
+            guard !Task.isCancelled, let self else { return }
+            let updated = self.categories.map { category in
                 category.kind == .database ? StorageUsageCategory(kind: .database, bytes: bytes) : category
             }
-            self.cached = StorageUsageSnapshot(categories: categories, books: snapshot.books, groups: snapshot.groups)
+            self.publish(updated, books: self.cached?.books, groups: self.cached?.groups)
         }
     }
 
@@ -226,7 +286,7 @@ enum StorageUsageScanner {
     }
 }
 
-struct StorageUsageSnapshot: Sendable {
+struct StorageUsageSnapshot: Equatable, Sendable {
     let categories: [StorageUsageCategory]
     let books: [StorageBookUsage]
     let groups: [BookGroup]
@@ -240,7 +300,7 @@ struct StorageUsageSnapshot: Sendable {
     }
 }
 
-struct StorageUsageCategory: Identifiable, Sendable {
+struct StorageUsageCategory: Identifiable, Equatable, Sendable {
     let kind: StorageUsageKind
     let bytes: Int64
 
@@ -297,7 +357,7 @@ struct StorageDonutSlice: Identifiable {
     }
 }
 
-struct StorageBookUsage: Identifiable, Sendable {
+struct StorageBookUsage: Identifiable, Equatable, Sendable {
     let book: Book
     let bytes: Int64
 

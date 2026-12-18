@@ -135,6 +135,7 @@ extension LibraryView {
                 LibrarySettingsPage(
                     repository: services.libraryRepository,
                     fileStore: services.fileStore,
+                    storageLoader: viewModel.storageUsage(repository: services.libraryRepository, fileStore: services.fileStore),
                     settings: viewModel.settings,
                     onOpenBook: { book in
                         openBookAfterRouteDismissal(book)
@@ -252,6 +253,7 @@ extension LibraryView {
     }
 
     func handleActiveRouteChange(_ route: LibraryRoute?) {
+        if route != .settings { viewModel.storageLoader?.endSettingsAccess() }
         guard route != .importBook,
               viewModel.importPreview != nil
         else {

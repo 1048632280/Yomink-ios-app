@@ -8,6 +8,14 @@ final class LibraryViewModel: ObservableObject {
     @Published private var requestedScope: LibraryScope?
     private(set) var scopeRevision = 0
     private var retryScope: LibraryScope = .ungrouped
+    private(set) var storageLoader: StorageUsageLoader?
+
+    func storageUsage(repository: any ShelfRepository, fileStore: AppFileStore) -> StorageUsageLoader {
+        if let storageLoader { return storageLoader }
+        let loader = StorageUsageLoader(repository: repository, fileStore: fileStore)
+        storageLoader = loader
+        return loader
+    }
 
     var books: [Book] { snapshot?.books ?? [] }
     var groups: [BookGroup] { snapshot?.groups ?? [] }
@@ -354,6 +362,7 @@ final class LibraryViewModel: ObservableObject {
                 try await BookDeletionService.deleteBooks(
                     ids: deletion.ids, scope: scope, fileStore: fileStore, repository: repository
                 )
+                storageLoader?.didDeleteBooks(ids: deletion.ids)
                 invalidateShelf(target: requestedScope ?? currentScope)
                 await reloadCurrentBooks(repository: repository)
             } catch LibraryRepositoryError.staleBookSelection {
