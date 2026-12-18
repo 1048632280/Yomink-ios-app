@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 
@@ -62,11 +63,14 @@ final class StorageManagementModel: ObservableObject {
     private var generation = 0
     private var reloadTask: Task<Void, Never>?
     private let loader: StorageUsageLoader
+    private var snapshotSubscription: AnyCancellable?
 
     init(repository: any LibraryRepository, fileStore: AppFileStore, loader: StorageUsageLoader? = nil) {
         self.repository = repository
         self.fileStore = fileStore
         self.loader = loader ?? StorageUsageLoader(repository: repository, fileStore: fileStore)
+        // 刷新失败时继续显示最近一次成功的快照。
+        snapshotSubscription = self.loader.$cached.compactMap { $0 }.sink { [weak self] in self?.snapshot = $0 }
     }
 
     private func updateVisibleBooks() {
@@ -78,7 +82,7 @@ final class StorageManagementModel: ObservableObject {
 
     func refresh() {
         reloadTask?.cancel()
-        reloadTask = Task { await reloadStorage(force: snapshot != nil) }
+        reloadTask = Task { await reloadStorage(force: false) }
     }
 
     func cancelReload() {
@@ -99,7 +103,6 @@ final class StorageManagementModel: ObservableObject {
         do {
             let loaded = try await loader.load()
             guard !Task.isCancelled, generation == current else { return }
-            snapshot = loaded
             if case let .group(id) = filter, !loaded.groups.contains(where: { $0.id == id }) { filter = .all }
         } catch is CancellationError {
         } catch {
@@ -115,16 +118,6 @@ final class StorageManagementModel: ObservableObject {
         defer { isDeleting = false }
         cancelReload()
         try await BookDeletionService.deleteBooks(ids: [book.id], fileStore: fileStore, repository: repository)
-        loader.invalidate()
-        // 数据库已提交时立即移除列表行，完整统计随后在父页重新出现时刷新。
-        if let snapshot {
-            let removedBytes = snapshot.books.first(where: { $0.id == book.id })?.bytes ?? 0
-            let categories = snapshot.categories.map { category in
-                StorageUsageCategory(kind: category.kind,
-                    bytes: category.kind == .txt ? max(0, category.bytes - removedBytes) : category.bytes)
-            }
-            self.snapshot = StorageUsageSnapshot(categories: categories,
-                books: snapshot.books.filter { $0.id != book.id }, groups: snapshot.groups)
-        }
+        if let snapshot { loader.didDeleteBook(id: book.id, from: snapshot) }
     }
 }

@@ -126,19 +126,28 @@ final class ImportService {
         checkpoint: ImportBatchCheckpoint = ImportBatchCheckpoint(),
         progress: ((ImportBatchProgress) async -> Void)? = nil
     ) async throws -> ImportBatchSummary {
-        try await ImportExecutionContext.$priority.withValue(.utility) {
-            try await performBatchImport(in: directoryURL, targetGroupID: targetGroupID,
-                checkpoint: checkpoint, progress: progress)
+        func run() async throws -> ImportBatchSummary {
+            try await ImportExecutionContext.$priority.withValue(.utility) {
+                try await performBatchImport(in: directoryURL, targetGroupID: targetGroupID,
+                    checkpoint: checkpoint, progress: progress)
+            }
         }
+        if let maintenance = libraryRepository.databaseMaintenance {
+            return try await maintenance.withBatchImport(run)
+        }
+        return try await run()
     }
 
     private func performBatchImport(
         in directoryURL: URL, targetGroupID: UUID?, checkpoint: ImportBatchCheckpoint,
         progress: ((ImportBatchProgress) async -> Void)?
     ) async throws -> ImportBatchSummary {
+        var saved = await checkpoint.snapshot()
+        // 已完成的批次直接返回结果。等待数据库维护期间取消的未完成批次不得继续访问目录。
+        if saved.urls?.count == saved.processedCount { return saved.summary }
+        try Task.checkCancellation()
         let accessGranted = directoryURL.startAccessingSecurityScopedResource()
         defer { if accessGranted { directoryURL.stopAccessingSecurityScopedResource() } }
-        var saved = await checkpoint.snapshot()
         if saved.urls == nil {
             await progress?(ImportBatchProgress(phase: .scanning, processedCount: 0, totalCount: 0, currentFileName: nil))
             let scan = try await supportedTextFiles(in: directoryURL)

@@ -77,6 +77,7 @@ struct ModuleReviewRepository: LibraryRepository {
     var gatedImportFileName: String? = nil
     var missingHashGate: ModuleReviewGate? = nil
 
+    var databaseMaintenance: DatabaseMaintenance? { base.databaseMaintenance }
     var readerWrites: ReaderWriteQueue { base.readerWrites }
 
     func fetchGroupCounts() async throws -> LibraryCounts {

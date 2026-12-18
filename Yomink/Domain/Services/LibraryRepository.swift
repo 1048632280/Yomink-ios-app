@@ -53,7 +53,11 @@ struct ShelfSnapshot: Equatable, Sendable {
     let latestBook: Book?
 }
 
-protocol BookImportRepository: Sendable {
+protocol DatabaseMaintenanceProviding: Sendable {
+    var databaseMaintenance: DatabaseMaintenance? { get }
+}
+
+protocol BookImportRepository: DatabaseMaintenanceProviding {
     func insertImportedBook(_ draft: ImportedBookDraft) async throws -> Book
     func findBook(contentHash: String) async throws -> Book?
     func fetchBooksMissingContentHash() async throws -> [Book]
@@ -109,7 +113,7 @@ protocol ReaderRepository: ReadingRepository, BookDetailsRepository, BookFavorit
     func deleteFilterRule(id: UUID) async throws
 }
 
-protocol ShelfRepository: BookFavoriteRepository {
+protocol ShelfRepository: BookFavoriteRepository, DatabaseMaintenanceProviding {
     func fetchShelf(scope: LibraryScope, sortOrder: LibrarySettings.SortOrder, includeLatest: Bool) async throws -> ShelfSnapshot
     func fetchGroupCounts() async throws -> LibraryCounts
     func fetchBooks(scope: LibraryScope, sortOrder: LibrarySettings.SortOrder) async throws -> [Book]

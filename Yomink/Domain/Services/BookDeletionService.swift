@@ -30,5 +30,7 @@ enum BookDeletionService {
         for entry in stagedFiles {
             try? fileStore.removeStagedBookFiles(entry.url)
         }
+        // 仅登记回收请求，整理失败不能回滚已提交的删除，也不等待数据库重建。
+        await repository.databaseMaintenance?.request()
     }
 }

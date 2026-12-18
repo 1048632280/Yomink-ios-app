@@ -6,7 +6,8 @@ import SwiftUI
 final class StorageUsageLoader: ObservableObject {
     private let repository: any ShelfRepository
     private let fileStore: AppFileStore
-    private var cached: StorageUsageSnapshot?
+    @Published private(set) var cached: StorageUsageSnapshot?
+    private var databaseRefresh: Task<Void, Never>?
     private var worker: Task<StorageUsageSnapshot, Error>?
     private var waiters = Set<UUID>()
 
@@ -16,6 +17,8 @@ final class StorageUsageLoader: ObservableObject {
     }
 
     func invalidate() {
+        databaseRefresh?.cancel()
+        databaseRefresh = nil
         waiters.removeAll()
         cached = nil
         worker?.cancel()
@@ -25,6 +28,7 @@ final class StorageUsageLoader: ObservableObject {
     func load() async throws -> StorageUsageSnapshot {
         try Task.checkCancellation()
         if let cached { return cached }
+        let pending = repository.databaseMaintenance?.worker
         let token = UUID()
         waiters.insert(token)
         let scan = worker ?? Task { [repository, fileStore] in
@@ -41,9 +45,41 @@ final class StorageUsageLoader: ObservableObject {
         })
         try Task.checkCancellation()
         guard waiters.contains(token) else { throw CancellationError() }
+        if let cached { return cached }
         let snapshot = try result.get()
         cached = snapshot
+        if let bytes = snapshot.categories.first(where: { $0.kind == .database })?.bytes,
+           let task = repository.databaseMaintenance?.taskForStorageScan(databaseBytes: bytes, pendingAtStart: pending) {
+            refreshDatabaseUsage(after: task)
+        }
         return snapshot
+    }
+
+    func didDeleteBook(id: UUID, from snapshot: StorageUsageSnapshot) {
+        invalidate()
+        let removed = snapshot.books.first(where: { $0.id == id })?.bytes ?? 0
+        let categories = snapshot.categories.map { category in
+            category.kind == .txt ? StorageUsageCategory(kind: .txt, bytes: max(0, category.bytes - removed)) : category
+        }
+        // 先移除已经提交删除的书，整理结束后只重读数据库及其日志。
+        cached = StorageUsageSnapshot(categories: categories, books: snapshot.books.filter { $0.id != id },
+                                      groups: snapshot.groups)
+        if let maintenance = repository.databaseMaintenance {
+            refreshDatabaseUsage(after: maintenance.worker)
+        }
+    }
+
+    private func refreshDatabaseUsage(after task: Task<DatabaseMaintenance.Outcome, Never>?) {
+        databaseRefresh = Task(priority: .utility) { [weak self, fileStore] in
+            _ = await task?.value
+            guard !Task.isCancelled else { return }
+            let bytes = await StorageUsageScanner.databaseBytes(fileStore: fileStore)
+            guard !Task.isCancelled, let self, let snapshot = self.cached else { return }
+            let categories = snapshot.categories.map { category in
+                category.kind == .database ? StorageUsageCategory(kind: .database, bytes: bytes) : category
+            }
+            self.cached = StorageUsageSnapshot(categories: categories, books: snapshot.books, groups: snapshot.groups)
+        }
     }
 
     private func release(_ token: UUID) {
@@ -121,16 +157,31 @@ enum StorageUsageScanner {
         }, onCancel: { worker.cancel() })
     }
 
+    // 回收仅改变这三个文件，避免再次遍历全部书籍目录。
+    static func databaseBytes(fileStore: AppFileStore) async -> Int64 {
+        let path = fileStore.databaseURL.path
+        return [path, path + "-wal", path + "-shm"].reduce(Int64(0)) { total, path in
+            total + (allocatedBytes(at: URL(fileURLWithPath: path)) ?? 0)
+        }
+    }
+
+    private static let sizeKeys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey,
+        .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey]
+
+    private static func allocatedBytes(at url: URL) -> Int64? {
+        guard let values = try? url.resourceValues(forKeys: sizeKeys), values.isRegularFile == true,
+              values.isSymbolicLink != true else { return nil }
+        return max(0, Int64(values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? values.fileSize ?? 0))
+    }
+
     private static func canonicalPath(_ url: URL) -> String {
         url.resolvingSymlinksInPath().standardizedFileURL.path
     }
 
     private static func enumerateFiles(at root: URL, manager: FileManager,
                                        visit: (URL, Int64) -> Void) throws {
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey,
-            .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey]
         var scanError: Error?
-        guard let enumerator = manager.enumerator(at: root, includingPropertiesForKeys: Array(keys),
+        guard let enumerator = manager.enumerator(at: root, includingPropertiesForKeys: Array(sizeKeys),
             errorHandler: { url, error in
                 if !manager.fileExists(atPath: url.path) { return true }
                 scanError = error
@@ -140,10 +191,7 @@ enum StorageUsageScanner {
         }
         for case let url as URL in enumerator {
             try Task.checkCancellation()
-            guard let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true,
-                  values.isSymbolicLink != true else { continue }
-            let bytes = Int64(values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? values.fileSize ?? 0)
-            visit(url, max(0, bytes))
+            if let bytes = allocatedBytes(at: url) { visit(url, bytes) }
         }
         if let scanError { throw scanError }
     }

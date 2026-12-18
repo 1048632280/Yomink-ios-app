@@ -12,8 +12,6 @@ struct LibrarySettingsPage: View {
 
     @State private var settings: LibrarySettings
     @StateObject private var storageLoader: StorageUsageLoader
-    @State private var storageBytes: Int64?
-    @State private var storageRefreshTask: Task<Void, Never>?
 
     init(
         repository: any LibraryRepository,
@@ -64,11 +62,10 @@ struct LibrarySettingsPage: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("settings.title")
-        .onAppear {
+        .task {
             storageLoader.invalidate()
-            refreshStorage()
+            _ = try? await storageLoader.load()
         }
-        .onDisappear { storageRefreshTask?.cancel() }
         .onChange(of: settings) { nextSettings in
             onChange(nextSettings)
         }
@@ -120,38 +117,18 @@ struct LibrarySettingsPage: View {
     private var storageSection: some View {
         SettingsNavigationRow {
             StorageManagementPage(repository: repository, fileStore: fileStore,
-                                  onOpenBook: onOpenBook, onLibraryChanged: {
-                                      onLibraryChanged()
-                                      refreshStorage()
-                                  }, loader: storageLoader)
+                                  onOpenBook: onOpenBook, onLibraryChanged: onLibraryChanged, loader: storageLoader)
         } label: {
             HStack {
                 Text("storage.title")
                 Spacer()
-                Text(storageBytes.map { StorageByteCountFormatter.string(from: $0) } ?? "—")
+                Text(storageLoader.cached.map { StorageByteCountFormatter.string(from: $0.totalBytes) } ?? "—")
                     .foregroundColor(.secondary)
                     .monospacedDigit()
             }
         }
         .libraryGroupedRow()
     }
-
-    @MainActor
-    private func refreshStorage() {
-        storageRefreshTask?.cancel()
-        storageRefreshTask = Task {
-            do {
-                let snapshot = try await storageLoader.load()
-                try Task.checkCancellation()
-                storageBytes = snapshot.totalBytes
-            } catch is CancellationError {
-            } catch {
-                guard !Task.isCancelled else { return }
-                storageBytes = nil
-            }
-        }
-    }
-
 }
 
 /// 可见内容与导航链接并列，避免旧系统离场时将链接标签整体灰显。

@@ -1,6 +1,7 @@
 import Foundation
 
 struct PreviewLibraryRepository: LibraryRepository {
+    var databaseMaintenance: DatabaseMaintenance? { nil }
     let readerWrites = ReaderWriteQueue()
 
     func fetchGroupCounts() async throws -> LibraryCounts { LibraryCounts(ungrouped: 1) }
