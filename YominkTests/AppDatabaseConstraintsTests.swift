@@ -1737,17 +1737,55 @@ final class ImportServiceDuplicateTests: XCTestCase {
         XCTAssertEqual(saved?.id, book.id)
     }
 
-    func testPipelineImportsFirstReadyBookBeforeInspectingRemainingMetadata() async throws {
+    func testPipelineProbesAheadAndDownloadsWhileFirstLocalImportIsBlocked() async throws {
         let probe = ImportPipelineProbe()
-        try await ImportBatchPipeline.run(pendingIndexes: [0, 1], isAvailable: { index in
-            if index == 1 {
-                let state = await probe.snapshot()
-                XCTAssertEqual(state.imported, [0], "不能先预检完整个文件夹才导入已就绪文件")
-            }
-            return true
-        }, download: { _ in XCTFail("本地文件不应下载") }, importFile: { index, failure in
-            await probe.recordImport(index, failure: failure)
-        }, waitingForDownload: { _ in })
+        let first = ModuleReviewGate()
+        addTeardownBlock { await first.release() }
+        let worker = Task {
+            try await ImportBatchPipeline.run(pendingIndexes: Array(0..<40), isAvailable: { index in
+                await probe.recordInspection(index)
+                return !(1...3).contains(index)
+            }, download: { try await probe.download($0) }, importFile: { index, failure in
+                if index == 0 { await first.wait() }
+                await probe.recordImport(index, failure: failure)
+            }, waitingForDownload: { _ in })
+        }
+        defer { worker.cancel() }
+        let preparing = try await waitForImportPipeline(probe) {
+            $0.activeDownloads == 3 && $0.inspected.count >= 9
+        }
+        XCTAssertTrue(preparing.imported.isEmpty)
+        XCTAssertEqual(preparing.started, [1, 2, 3])
+        await probe.release([1, 2, 3])
+        let ready = try await waitForImportPipeline(probe) { $0.activeDownloads == 0 }
+        XCTAssertEqual(ready.inspected, Array(0...8), "前探只保留八本，下载完成不会额外释放名额")
+        XCTAssertTrue(ready.imported.isEmpty)
+        await first.release()
+        try await worker.value
+        let finished = await probe.snapshot()
+        XCTAssertEqual(finished.inspected, Array(0..<40))
+        XCTAssertEqual(finished.imported.filter { !(1...3).contains($0) }, [0] + Array(4..<40))
+        XCTAssertEqual(Array(finished.imported.prefix(6)), [0] + Array(4...8))
+        XCTAssertEqual(finished.imported.sorted(), Array(0..<40))
+        XCTAssertEqual(finished.peakDownloads, 3)
+    }
+
+    func testPipelineDoesNotWaitForNextInspectionToImportLocalFile() async throws {
+        let probe = ImportPipelineProbe()
+        let inspection = ModuleReviewGate()
+        addTeardownBlock { await inspection.release() }
+        let worker = Task {
+            try await ImportBatchPipeline.run(pendingIndexes: [0, 1], isAvailable: { index in
+                if index == 1 { await inspection.wait() }
+                return true
+            }, download: { _ in XCTFail("本地文件不应下载") }, importFile: { index, failure in
+                await probe.recordImport(index, failure: failure)
+            }, waitingForDownload: { _ in })
+        }
+        defer { worker.cancel() }
+        _ = try await waitForImportPipeline(probe) { $0.imported == [0] }
+        await inspection.release()
+        try await worker.value
     }
 
     func testBatchSkipsAppleDoubleFilesAndImportsLegacyTextWithControls() async throws {
@@ -2338,6 +2376,7 @@ final class ModuleReviewPersistenceTests: XCTestCase {
 private actor ImportPipelineProbe {
     struct State: Sendable {
         var started = Set<Int>()
+        var inspected: [Int] = []
         var activeDownloads = 0
         var peakDownloads = 0
         var imported: [Int] = []
@@ -2346,8 +2385,10 @@ private actor ImportPipelineProbe {
     private var state = State()
     private var released = Set<Int>()
 
+    func recordInspection(_ index: Int) { state.inspected.append(index) }
+
     func download(_ index: Int) async throws {
-        state.started.insert(index)
+        XCTAssertTrue(state.started.insert(index).inserted, "每个文件只发起一次下载")
         state.activeDownloads += 1
         state.peakDownloads = max(state.peakDownloads, state.activeDownloads)
         defer { state.activeDownloads -= 1 }

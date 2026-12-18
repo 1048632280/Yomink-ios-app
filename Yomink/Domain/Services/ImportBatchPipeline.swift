@@ -1,6 +1,9 @@
 import Foundation
 
 enum ImportBatchPipeline {
+    private static let downloadLimit = 3
+    private static let lookaheadLimit = 8
+
     private struct PreparedFile: Sendable {
         let index: Int
         var failure: String? = nil
@@ -24,9 +27,9 @@ enum ImportBatchPipeline {
             defer { group.cancelAll() }
             var pending = pendingIndexes[...]
             var cloud: [Int] = []
-            var cursor = 0
             var active = Set<Int>()
-            var ready: [PreparedFile] = []
+            var local: [PreparedFile] = []
+            var downloaded: [PreparedFile] = []
             var reportedDownload: Int?
             var inspecting = false
             var importing = false
@@ -34,10 +37,9 @@ enum ImportBatchPipeline {
 
             while remaining > 0 {
                 try Task.checkCancellation()
-                // 已准备结果只保存索引和错误，积压三本后停止补位，最多再接收两本在途结果。
-                while active.count < 3, ready.count < 3, cursor < cloud.count {
-                    let index = cloud[cursor]
-                    cursor += 1
+                // 已下载积压达到并发数就暂停补位，未完成的下载仍可交付。
+                while active.count < downloadLimit, downloaded.count < downloadLimit, !cloud.isEmpty {
+                    let index = cloud.removeFirst()
                     active.insert(index)
                     group.addTask(priority: .utility) {
                         try Task.checkCancellation()
@@ -50,8 +52,9 @@ enum ImportBatchPipeline {
                         }
                     }
                 }
-                if !importing, !ready.isEmpty {
-                    let file = ready.removeFirst()
+                // 两个就绪队列分别保持顺序，本地文件优先，正文解码和入库始终串行。
+                if !importing, !local.isEmpty || !downloaded.isEmpty {
+                    let file = local.isEmpty ? downloaded.removeFirst() : local.removeFirst()
                     importing = true
                     group.addTask {
                         try Task.checkCancellation()
@@ -59,7 +62,9 @@ enum ImportBatchPipeline {
                         return .imported(cancelled: Task.isCancelled)
                     }
                 }
-                if !inspecting, !importing, let index = pending.popFirst() {
+                // 待下载、下载中和已就绪文件共用前探窗口，正在导入的文件不占名额。
+                let prepared = cloud.count + active.count + local.count + downloaded.count
+                if !inspecting, prepared < lookaheadLimit, let index = pending.popFirst() {
                     inspecting = true
                     group.addTask {
                         try Task.checkCancellation()
@@ -79,11 +84,14 @@ enum ImportBatchPipeline {
                 switch event {
                 case let .inspected(index, available, failure):
                     inspecting = false
-                    if available || failure != nil { ready.insert(PreparedFile(index: index, failure: failure), at: 0) }
-                    else { cloud.append(index) }
+                    if available || failure != nil {
+                        local.append(PreparedFile(index: index, failure: failure))
+                    } else {
+                        cloud.append(index)
+                    }
                 case let .downloaded(file):
                     active.remove(file.index)
-                    ready.append(file)
+                    downloaded.append(file)
                 case let .imported(cancelled):
                     importing = false
                     remaining -= 1
