@@ -30,15 +30,16 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
     var widgetVisibility = ReaderSettings.WidgetVisibility.default
     var suppressScrollCallbackDepth = 0
     private(set) var pendingRestoration: ReaderPageModel?
-    private(set) var pendingPageStep: Int?
+    // 拖动只请求邻章，点击翻屏还要在该章到达后补走一屏。
+    private(set) var pendingBoundary: (chapterIndex: Int, pageStep: Int?)?
+    var draggedTowardStart = false
     var lastManualOffsetY: CGFloat = 0
     private var pageStepGeneration = 0
     private var lastTableInsets = UIEdgeInsets.zero
     private weak var prioritizedReturnGesture: UIGestureRecognizer?
 
     var onPageTurnCompleted: (@MainActor (ReaderPageModel) -> Void)?
-    var onLoadPreviousChapter: (() -> Void)?
-    var onLoadNextChapter: (() -> Void)?
+    var onLoadChapter: ((Int) -> Bool)?
     var onScrollBegan: (() -> Void)?
     var onManualScrollFinished: (() -> Void)?
 
@@ -69,7 +70,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         theme: ReaderTheme,
         widgetVisibility: ReaderSettings.WidgetVisibility = .default
     ) {
-        cancelPendingPageStep()
+        cancelBoundaryRequest()
         pendingRestoration = nil
         suppressScrollCallbackDepth += 1
         defer { suppressScrollCallbackDepth -= 1 }
@@ -122,7 +123,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         }
         updateCurrentWidgetContent()
         completion?()
-        if pendingPageStep == 1 { resumePendingPageStep() }
+        finishBoundaryRequest(afterLoading: newSections)
     }
 
     func prependSections(
@@ -147,7 +148,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         }
         updateCurrentWidgetContent()
         completion?()
-        if pendingPageStep == -1 { resumePendingPageStep() }
+        finishBoundaryRequest(afterLoading: newSections)
     }
 
     var visibleChapterIndexes: Set<Int> {
@@ -219,7 +220,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
     }
 
     func display(pageModel: ReaderPageModel) {
-        cancelPendingPageStep()
+        cancelBoundaryRequest()
         pendingRestoration = nil
         loadViewIfNeeded()
         view.layoutIfNeeded()
@@ -265,31 +266,52 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         pendingRestoration = nil
     }
 
-    func loadChaptersNearViewport() {
-        maybeLoadMoreForAutoRead()
-        loadPreviousChapterNearTop()
+    func loadChaptersNearViewport(towardStart: Bool) {
+        let atStart = tableView.contentOffset.y <= -tableView.adjustedContentInset.top + 0.5
+        let atEnd = isAtContentEnd
+        // 短章可能同时触及两端，只有用户拖动的方向允许重试和提示错误。
+        let requestsPrevious = atStart && (!atEnd || towardStart)
+        if atEnd && !requestsPrevious {
+            requestBoundaryChapter(delta: 1, turnsPage: false)
+        } else {
+            maybeLoadMoreForAutoRead()
+        }
+        if requestsPrevious {
+            requestBoundaryChapter(delta: -1, turnsPage: false)
+        } else if tableView.contentOffset.y <= -tableView.adjustedContentInset.top + readableViewportHeight() {
+            _ = onLoadChapter?(-1)
+        }
     }
 
-    func cancelPendingPageStep() {
+    private func requestBoundaryChapter(delta: Int, turnsPage: Bool) {
+        guard let edge = delta < 0 ? sections.first : sections.last,
+              let model = edge.rows.last?.model,
+              (0..<model.chapterCount).contains(edge.chapterIndex + delta) else { return }
+        pendingRestoration = nil
+        pendingBoundary = (edge.chapterIndex + delta, turnsPage ? delta : nil)
+        if onLoadChapter?(delta) != true { cancelBoundaryRequest() }
+    }
+
+    func handleChapterLoadFailure(_ chapterIndex: Int) -> Bool {
+        guard pendingBoundary?.chapterIndex == chapterIndex else { return false }
+        cancelBoundaryRequest()
+        return true
+    }
+
+    func cancelBoundaryRequest() {
         pageStepGeneration += 1
-        pendingPageStep = nil
+        pendingBoundary = nil
     }
 
     // 点击翻屏按可读视口移动并保留一行重叠，不能用内部切片高度代替屏幕高度。
     func scrollByPage(delta: Int) {
-        cancelPendingPageStep()
+        cancelBoundaryRequest()
         let overlap = max(1, layout.fontSize + max(0, layout.lineSpacing))
         let distance = max(1, readableViewportHeight() - overlap)
         let target = clampedContentOffset(CGPoint(x: tableView.contentOffset.x,
             y: tableView.contentOffset.y + (delta > 0 ? distance : -distance)))
         if abs(target.y - tableView.contentOffset.y) <= 0.5 {
-            let canLoad = delta > 0
-                ? (sections.last.map { $0.chapterIndex + 1 < ($0.rows.last?.model.chapterCount ?? 0) } ?? false)
-                : (sections.first.map { $0.chapterIndex > 0 } ?? false)
-            guard canLoad else { return }
-            pendingRestoration = nil
-            pendingPageStep = delta
-            if delta > 0 { onLoadNextChapter?() } else { onLoadPreviousChapter?() }
+            requestBoundaryChapter(delta: delta, turnsPage: true)
             return
         }
         pendingRestoration = nil
@@ -297,11 +319,14 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         tableView.setContentOffset(target, animated: false)
         notifyVisiblePageFromAutoRead()
         onManualScrollFinished?()
-        loadChaptersNearViewport()
+        loadChaptersNearViewport(towardStart: delta < 0)
     }
 
-    private func resumePendingPageStep() {
-        guard let step = pendingPageStep else { return }
+    private func finishBoundaryRequest(afterLoading newSections: [ReaderScrollSection]) {
+        guard let request = pendingBoundary,
+              newSections.contains(where: { $0.chapterIndex == request.chapterIndex }) else { return }
+        pendingBoundary = nil
+        guard let step = request.pageStep else { return }
         let generation = pageStepGeneration
         // append/prepend 的同步保护结束后再发页码与保存通知。
         DispatchQueue.main.async { [weak self] in
@@ -468,7 +493,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         )
         let threshold = maxOffsetY - tableView.bounds.height * 2.5
         if tableView.contentOffset.y >= threshold {
-            onLoadNextChapter?()
+            _ = onLoadChapter?(1)
         }
     }
 

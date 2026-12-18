@@ -280,7 +280,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         }
         clearTextSelection()
         isViewVisible = false
-        (activeContainer as? ReaderScrollContainer)?.cancelPendingPageStep()
+        (activeContainer as? ReaderScrollContainer)?.cancelBoundaryRequest()
         cancelPendingAutoRead()
         pauseAutoReadingForBackground()
         saveProgressImmediately()
@@ -339,15 +339,8 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             self?.pageTurnCompleted(to: pageModel)
         }
         if let scrollContainer = container as? ReaderScrollContainer {
-            scrollContainer.onLoadPreviousChapter = { [weak self, weak scrollContainer] in
-                if self?.loadScrollChapterIfNeeded(delta: -1) != true, scrollContainer?.pendingPageStep == -1 {
-                    scrollContainer?.cancelPendingPageStep()
-                }
-            }
-            scrollContainer.onLoadNextChapter = { [weak self, weak scrollContainer] in
-                if self?.loadNextScrollChapterIfNeeded() != true, scrollContainer?.pendingPageStep == 1 {
-                    scrollContainer?.cancelPendingPageStep()
-                }
+            scrollContainer.onLoadChapter = { [weak self] delta in
+                self?.loadScrollChapterIfNeeded(delta: delta) ?? false
             }
             scrollContainer.onManualScrollFinished = { [weak self] in
                 guard let self else { return }

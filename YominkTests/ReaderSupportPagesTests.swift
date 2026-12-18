@@ -43,6 +43,32 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testFilteredChapterTailBookmarkMatchesLastVisibleCharacterAndTogglesOff() async throws {
+        let ending = String(repeating: "正文", count: 800) + "👩‍💻广告"
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .paged, endingText: ending)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let chapter = try XCTUnwrap(reader.chapters.last)
+        let offset = chapter.byteLength - 1
+        let record = try XCTUnwrap(reader.recordBridge?.record(chapterID: chapter.id, offset: offset))
+        reader.filterRules = [TextFilterRule(id: UUID(), bookID: reader.book.id, source: "广告", replacement: nil, createdAt: Date())]
+        reader.pagination.invalidateLayout()
+        reader.open(record: record)
+        await reader.pagination.openTask?.value
+        let result = try XCTUnwrap(reader.pagination.cache[record.chapterIndex])
+        let model = try XCTUnwrap(reader.currentPageModel)
+        XCTAssertEqual(model.pageIndex, result.pageCount - 1)
+        XCTAssertTrue(result.containsBookmark(offset: offset, onPage: model.pageIndex))
+        XCTAssertEqual(reader.bookmarkPreview(for: model), "👩‍💻")
+        reader.toggleBookmark()
+        await reader.bookmarkTask?.value
+        XCTAssertEqual(reader.currentBookmark?.offset, offset)
+        reader.toggleBookmark()
+        await reader.bookmarkTask?.value
+        let bookmarks = try await reader.repository.fetchBookmarks(bookID: reader.book.id)
+        XCTAssertTrue(bookmarks.isEmpty)
+    }
+
+    @MainActor
     func testScrollBookmarkRangeTracksOnlyTopVisibleTextLine() throws {
         let text = (0..<100).map { "第\($0)行正文用于书签定位。" }.joined(separator: "\n")
         let map = try ReaderTextFilter.identityFilteredText(for: text)
@@ -1047,8 +1073,14 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         title.sendActions(for: .editingChanged)
         _ = editor.perform(try XCTUnwrap(editor.navigationItem.rightBarButtonItem?.action))
         try await waitForReviewGate(gate)
-        XCTAssertFalse(title.isEnabled)
+        XCTAssertTrue(views(editor.view).compactMap { $0 as? UITextField }.allSatisfy { !$0.isEnabled })
         XCTAssertFalse(try XCTUnwrap(views(editor.view).compactMap { $0 as? UITextView }.first).isEditable)
+        let tags = try XCTUnwrap(views(editor.view).compactMap { $0 as? UIButton }.first {
+            $0.configuration?.title == NSLocalizedString("tags.none", comment: "")
+        })
+        XCTAssertFalse(tags.isEnabled)
+        tags.sendActions(for: .touchUpInside)
+        XCTAssertTrue(navigation.topViewController === editor)
         XCTAssertNotNil(editor.navigationController(navigation, animationControllerFor: .pop, from: editor, to: root))
         navigation.popViewController(animated: true)
         try await waitForImportUI { navigation.transitionCoordinator == nil && navigation.topViewController === editor }
@@ -1059,6 +1091,66 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         try await waitForImportUI { saved != nil && navigation.topViewController === root && navigation.transitionCoordinator == nil }
         XCTAssertEqual(saved?.title, "延迟写入的新书名")
         XCTAssertNil(navigation.delegate)
+    }
+
+    @MainActor
+    func testBookEditorRemainsEditableWhenSaveCompletesUnderAnotherScreen() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: repository, bookDetailsSaveGate: gate)
+        var saved: Book?
+        let editor = ReaderBookDetailEditViewController(book: book, repository: delayed) { saved = $0 }
+        let navigation = UINavigationController(rootViewController: UIViewController())
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        navigation.pushViewController(editor, animated: false)
+        try await waitForImportUI { editor.navigationItem.rightBarButtonItem?.isEnabled == true }
+        func views(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { views($0) } }
+        let title = try XCTUnwrap(views(editor.view).compactMap { $0 as? UITextField }.first)
+        title.text = "  新书名  "
+        _ = editor.perform(try XCTUnwrap(editor.navigationItem.rightBarButtonItem?.action))
+        try await waitForReviewGate(gate)
+        let next = UIViewController()
+        navigation.pushViewController(next, animated: false)
+        await gate.release()
+        try await waitForImportUI { saved != nil && editor.navigationItem.rightBarButtonItem?.isEnabled == true }
+        XCTAssertTrue(navigation.topViewController === next)
+        navigation.popViewController(animated: false)
+        XCTAssertTrue(title.isEnabled)
+        XCTAssertEqual(title.text, saved?.title)
+        XCTAssertFalse(editor.hasUnsavedChanges)
+        title.text = "再次编辑"
+        XCTAssertNotNil(editor.navigationController(navigation, animationControllerFor: .pop, from: editor, to: navigation.viewControllers[0]))
+    }
+
+    @MainActor
+    func testBookEditorReenablesDraftAfterFailedSave() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let editor = ReaderBookDetailEditViewController(book: book, repository: repository) { _ in XCTFail("保存应失败") }
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = editor
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        try await waitForImportUI { editor.navigationItem.rightBarButtonItem?.isEnabled == true }
+        func views(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { views($0) } }
+        let intro = try XCTUnwrap(views(editor.view).compactMap { $0 as? UITextView }.first)
+        intro.text = "待保存的简介"
+        try await repository.deleteBooks(ids: [book.id])
+        _ = editor.perform(try XCTUnwrap(editor.navigationItem.rightBarButtonItem?.action))
+        try await waitForImportUI { editor.presentedViewController is UIAlertController }
+        XCTAssertTrue(intro.isEditable)
+        XCTAssertEqual(intro.text, "待保存的简介")
+        XCTAssertTrue(views(editor.view).compactMap { $0 as? UITextField }.allSatisfy { $0.isEnabled })
+        XCTAssertTrue(try XCTUnwrap(editor.navigationItem.rightBarButtonItem).isEnabled)
     }
 
     @MainActor

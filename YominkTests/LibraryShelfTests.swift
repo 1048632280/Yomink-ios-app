@@ -12,8 +12,11 @@ final class LibraryShelfTests: ReaderV2TestCase {
     func testSelectionLongPressPreservesExistingChoicesAndMutationLocksSelection() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
-        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        let book = try await service.importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let source = fixture.fileStore.applicationSupportURL.appendingPathComponent("另一本.txt")
+        try Data("第一章\n另一本可供长按的书。".utf8).write(to: source)
+        let other = try await service.importFixture(from: source)
         let group = try await repository.createGroup(name: "目标分组")
         let gate = ModuleReviewGate()
         addTeardownBlock { await gate.release() }
@@ -21,7 +24,7 @@ final class LibraryShelfTests: ReaderV2TestCase {
         let model = LibraryViewModel()
         await model.loadBooks(repository: delayed, scope: .ungrouped)
         model.beginSelection(with: book.id)
-        model.beginSelection(with: UUID())
+        model.beginSelection(with: other.id)
         XCTAssertEqual(model.selectedBookIDs, [book.id])
         model.moveSelectedBooks(to: group.id, repository: delayed)
         XCTAssertTrue(model.isMutating)
@@ -739,30 +742,45 @@ final class LibraryShelfTests: ReaderV2TestCase {
     }
 
     @MainActor
-    func testEarlyReaderPopAfterDeferredOpenAllowsOpeningAnotherReader() async throws {
+    func testShelfTapAfterReaderPopSupersedesDeferredOpenAndReleasesDelivery() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
         let book = try await service.importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let source = fixture.fileStore.applicationSupportURL.appendingPathComponent("手动打开.txt")
+        try Data("第一章\n用户从书架打开了这本书。".utf8).write(to: source)
+        let tapped = try await service.importFixture(from: source)
         let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository, importService: service)
         let environment = AppEnvironment(bootstrapState: .ready(services), makeServices: { services })
-        let root = UIHostingController(rootView: LibraryView(viewModel: LibraryViewModel())
-            .environmentObject(environment))
+        let model = LibraryViewModel()
+        model.applyInitialSettings(LibrarySettings(viewMode: .list))
+        let root = UIHostingController(rootView: LibraryView(viewModel: model).environmentObject(environment))
         let window = makeTestWindow(frame: UIScreen.main.bounds)
         let animationsEnabled = UIView.areAnimationsEnabled
         UIView.setAnimationsEnabled(false)
         window.rootViewController = root
         window.makeKeyAndVisible()
         defer { UIView.setAnimationsEnabled(animationsEnabled); window.isHidden = true; window.rootViewController = nil }
-        func readers(_ controller: UIViewController) -> [ReaderV2ViewController] {
-            (controller as? ReaderV2ViewController).map { [$0] } ?? controller.children.flatMap { readers($0) }
+        func firstController<T: UIViewController>(_ type: T.Type, in controller: UIViewController) -> T? {
+            if let match = controller as? T { return match }
+            for child in controller.children {
+                if let match = firstController(type, in: child) { return match }
+            }
+            return nil
+        }
+        func reader() -> ReaderV2ViewController? { firstController(ReaderV2ViewController.self, in: root) }
+        func shelfRow() -> (BookShelfListController, IndexPath)? {
+            guard let shelf = firstController(BookShelfListController.self, in: root),
+                  let data = shelf.tableView.dataSource as? UITableViewDiffableDataSource<Int, UUID>,
+                  let path = data.indexPath(for: tapped.id) else { return nil }
+            return (shelf, path)
         }
         func hasVisiblePage(_ controller: UIViewController) -> Bool {
             if let page = controller as? ReaderPageViewController,
                page.pageModel != nil, page.viewIfLoaded?.window != nil { return true }
             return controller.children.contains { hasVisiblePage($0) }
         }
-        try await waitForImportUI { self.importNavigation(in: root) != nil }
+        try await waitForImportUI { shelfRow() != nil }
         let navigation = try XCTUnwrap(importNavigation(in: root))
         var delivered: [UUID] = []
         let previous = makeBookFixture().book
@@ -774,13 +792,27 @@ final class LibraryShelfTests: ReaderV2TestCase {
             return navigation.viewControllers.count == 2 && navigation.transitionCoordinator == nil && hasVisiblePage(root)
         }
         XCTAssertEqual(delivered, [previous.id, book.id], "被替代与真正打开的请求都应各释放一次")
-        XCTAssertEqual(readers(root).first?.book.id, book.id)
+        XCTAssertEqual(reader()?.book.id, book.id)
         navigation.popViewController(animated: false)
-        try await waitForImportUI { navigation.viewControllers.count == 1 && readers(root).isEmpty }
-        environment.localTextBookSelections.send(LocalTextBookSelection(book: book, onOpened: {}))
-        try await waitForImportUI { navigation.viewControllers.count == 2 && !readers(root).isEmpty }
+        try await waitForImportUI { navigation.viewControllers.count == 1 && reader() == nil && shelfRow() != nil }
+
+        // 同一轮事件内，书架点选必须取代尚未推栈的旧书，并且只释放一次原交付。
+        let (shelf, path) = try XCTUnwrap(shelfRow())
+        var releases = 0
+        environment.localTextBookSelections.send(LocalTextBookSelection(book: book) { releases += 1 })
+        shelf.tableView(shelf.tableView, didSelectRowAt: path)
+        try await waitForImportUI {
+            root.view.layoutIfNeeded()
+            return navigation.viewControllers.count == 2 && navigation.transitionCoordinator == nil && hasVisiblePage(root)
+        }
+        XCTAssertEqual(releases, 1)
+        let opened = try XCTUnwrap(reader())
+        XCTAssertEqual(opened.book.id, tapped.id)
+        opened.closeReader()
+        try await waitForImportUI { navigation.viewControllers.count == 1 && reader() == nil }
         XCTAssertNil(navigation.presentedViewController)
         XCTAssertEqual(delivered, [previous.id, book.id], "旧会话离栈不能重复释放交付")
+        XCTAssertEqual(releases, 1)
     }
 
     @MainActor
@@ -801,6 +833,8 @@ final class LibraryShelfTests: ReaderV2TestCase {
         XCTAssertFalse(model.isBusy)
         XCTAssertEqual(model.currentScope, .favorites)
         XCTAssertEqual(model.books.map(\.id), [book.id])
+        model.invertSelection()
+        XCTAssertFalse(model.isSelecting)
         model.deleteBooks(PendingBookDeletion(ids: [book.id], revision: model.scopeRevision),
                           repository: base, fileStore: fixture.fileStore)
         XCTAssertFalse(model.isMutating, "收藏上下文不能触发文件删除")
@@ -823,6 +857,26 @@ final class LibraryShelfTests: ReaderV2TestCase {
         model.deleteBooks(original, repository: base, fileStore: fixture.fileStore)
         XCTAssertFalse(model.isMutating, "回到相同范围也不能复用切换前的确认")
         XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.fileStore.contentURL(for: book.id).path))
+
+        // 重试成功后，旧列表的长按、勾选和滑动操作不能修改新分组之外的书。
+        model.clearError()
+        let source = fixture.fileStore.applicationSupportURL.appendingPathComponent("分组书籍.txt")
+        try Data("第一章\n另一个分组的书籍。".utf8).write(to: source)
+        let target = try await ImportService(fileStore: fixture.fileStore, libraryRepository: base)
+            .importFixture(from: source, targetGroupID: group.id)
+        await model.loadBooks(repository: failing, scope: .group(group.id))
+        XCTAssertNil(model.importErrorMessage)
+        XCTAssertEqual(model.books.map(\.id), [target.id])
+        model.beginSelection(with: book.id)
+        XCTAssertFalse(model.isSelecting)
+        model.toggleBookPin(id: book.id, repository: base)
+        model.setBookFavorite(id: book.id, isFavorite: false, repository: base)
+        XCTAssertFalse(model.isMutating)
+        model.beginSelection(with: target.id)
+        model.toggleSelection(for: book.id)
+        XCTAssertEqual(model.selectedBookIDs, [target.id])
+        model.invertSelection()
+        XCTAssertTrue(model.selectedBookIDs.isEmpty)
     }
 
     func testShelfUpdateOnlyRecomputesRowsWithChangedTitlesOrMembers() {

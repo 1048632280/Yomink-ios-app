@@ -204,44 +204,43 @@ final class ImportService {
                 throw ImportError.cannotReadFile
             }
 
-            let resourceKeys: [URLResourceKey] = [
-                .isDirectoryKey,
-                .isPackageKey
-            ]
+            let resourceKeys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey]
+            let root = directoryURL.standardizedFileURL.pathComponents
             var failures: [ImportBatchFailure] = []
-            let root = directoryURL.path + "/"
-            func recordFailure(_ url: URL, _ error: Error) {
-                let name = url.path.hasPrefix(root) ? String(url.path.dropFirst(root.count)) : url.lastPathComponent
-                failures.append(ImportBatchFailure(fileName: name, errorDescription: error.localizedDescription))
+            var failedPaths: Set<String> = []
+            var rootFailed = false
+            func recordFailure(_ url: URL, _ error: Error) -> Bool {
+                let components = url.standardizedFileURL.pathComponents
+                guard components != root else {
+                    rootFailed = true
+                    return false
+                }
+                // 目录枚举和属性读取可能对同一项重复报错，按相对路径只报告一次。
+                let name = components.starts(with: root)
+                    ? components.dropFirst(root.count).joined(separator: "/") : url.lastPathComponent
+                if failedPaths.insert(name).inserted {
+                    failures.append(ImportBatchFailure(fileName: name, errorDescription: error.localizedDescription))
+                }
+                return !Task.isCancelled
             }
             guard let enumerator = fileManager.enumerator(
                 at: directoryURL,
-                includingPropertiesForKeys: resourceKeys,
-                options: [
-                    .skipsPackageDescendants
-                ],
-                errorHandler: { url, error in
-                    recordFailure(url, error)
-                    return !Task.isCancelled
-                }
+                includingPropertiesForKeys: Array(resourceKeys),
+                options: [.skipsPackageDescendants],
+                errorHandler: recordFailure
             ) else {
                 throw ImportError.cannotReadFile
             }
 
-            let keys = Set(resourceKeys)
             var sourceURLs: [URL: URL] = [:]
             for case let fileURL as URL in enumerator {
                 try Task.checkCancellation()
-
-                guard Self.isSupportedTextFile(fileURL) else {
-                    continue
-                }
-
                 do {
-                    let values = try fileURL.resourceValues(forKeys: keys)
-                    guard values.isDirectory != true, values.isPackage != true else { continue }
+                    let values = try fileURL.resourceValues(forKeys: resourceKeys)
+                    guard values.isDirectory != true, values.isPackage != true,
+                          Self.isSupportedTextFile(fileURL) else { continue }
                 } catch {
-                    recordFailure(fileURL, error)
+                    if !recordFailure(fileURL, error) { break }
                     continue
                 }
 
@@ -252,6 +251,8 @@ final class ImportService {
                 }
             }
 
+            try Task.checkCancellation()
+            guard !rootFailed else { throw ImportError.cannotReadFile }
             let urls = sourceURLs.values.sorted { lhs, rhs in
                 lhs.path.localizedStandardCompare(rhs.path) == .orderedAscending
             }

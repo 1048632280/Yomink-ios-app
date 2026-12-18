@@ -11,7 +11,8 @@ extension ReaderV2ViewController {
     }
 
     func requestStartAutoReading() {
-        guard isViewVisible, isApplicationActive, !isPreparingAutoRead,
+        guard isViewVisible, isApplicationActive, !sessionEnded, !isPreparingAutoRead,
+              pagination.openingRecord == nil, pendingInitialRecord == nil,
               !isRestoringAutoReadMode, !autoReadController.isReading else { return }
         if let pendingModeRestoreRecord {
             restoreEntryPageMode(record: pendingModeRestoreRecord)
@@ -19,7 +20,7 @@ extension ReaderV2ViewController {
         }
         clearTextSelection()
         closeReaderMenuOverlays(animated: true)
-        guard !sessionEnded, pagination.openingRecord == nil, currentPageModel != nil, let record = recordForCurrentPage() else {
+        guard currentPageModel != nil, let record = recordForCurrentPage() else {
             showError(ReaderV2Error.pageUnavailable)
             return
         }

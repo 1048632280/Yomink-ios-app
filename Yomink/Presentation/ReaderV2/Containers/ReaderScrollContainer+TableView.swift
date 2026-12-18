@@ -40,40 +40,31 @@ extension ReaderScrollContainer: UITableViewDataSource, UITableViewDelegate {
         notifyVisiblePageFromAutoRead()
         let topThreshold = -scrollView.adjustedContentInset.top + readableViewportHeight()
         if isMovingUp, scrollView.contentOffset.y <= topThreshold {
-            onLoadPreviousChapter?()
+            _ = onLoadChapter?(-1)
         }
         maybeLoadMoreForAutoRead()
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         cancelRestoration()
-        cancelPendingPageStep()
+        cancelBoundaryRequest()
         lastManualOffsetY = scrollView.contentOffset.y
         onScrollBegan?()
     }
 
-    func scrollViewDidEndDragging(_: UIScrollView, willDecelerate: Bool) {
-        guard !willDecelerate else { return }
-        notifyVisiblePageIfNeeded(
-            preferredPageModel: topVisiblePageModel(),
-            allowsProgressChange: true
-        )
-        onManualScrollFinished?()
-        loadPreviousChapterNearTop()
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate: Bool) {
+        // 减速结束时手势已复位，先记下短章的拖动方向。
+        draggedTowardStart = scrollView.panGestureRecognizer.translation(in: scrollView).y > 0
+        if !willDecelerate { finishDragging() }
     }
 
     func scrollViewDidEndDecelerating(_: UIScrollView) {
-        notifyVisiblePageIfNeeded(
-            preferredPageModel: topVisiblePageModel(),
-            allowsProgressChange: true
-        )
-        onManualScrollFinished?()
-        loadPreviousChapterNearTop()
+        finishDragging()
     }
 
-    func loadPreviousChapterNearTop() {
-        if tableView.contentOffset.y <= -tableView.adjustedContentInset.top + readableViewportHeight() {
-            onLoadPreviousChapter?()
-        }
+    private func finishDragging() {
+        notifyVisiblePageIfNeeded(preferredPageModel: topVisiblePageModel(), allowsProgressChange: true)
+        onManualScrollFinished?()
+        loadChaptersNearViewport(towardStart: draggedTowardStart)
     }
 }

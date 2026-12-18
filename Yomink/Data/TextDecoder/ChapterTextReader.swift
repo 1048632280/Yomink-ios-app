@@ -2,11 +2,14 @@ import Foundation
 
 enum ChapterTextReaderError: LocalizedError {
     case invalidUTF8Content
+    case incompleteContent
 
     var errorDescription: String? {
         switch self {
         case .invalidUTF8Content:
             return NSLocalizedString("reader.error.invalidUTF8Content", comment: "")
+        case .incompleteContent:
+            return NSLocalizedString("reader.error.incompleteContent", comment: "")
         }
     }
 }
@@ -33,7 +36,7 @@ enum ChapterTextReader {
         while data.count < chapter.byteLength {
             try Task.checkCancellation()
             guard let chunk = try handle.read(upToCount: min(chapter.byteLength - data.count, 1_048_576)),
-                  !chunk.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+                  !chunk.isEmpty else { throw ChapterTextReaderError.incompleteContent }
             if data.isEmpty { data = chunk }
             else { data.append(chunk) }
         }

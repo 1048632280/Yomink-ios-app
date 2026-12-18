@@ -191,7 +191,6 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
         )
         alert.addAction(UIAlertAction(title: NSLocalizedString("reader.bookDetail.keepEditing", comment: ""), style: .cancel))
         alert.addAction(UIAlertAction(title: NSLocalizedString("reader.bookDetail.discardChanges", comment: ""), style: .destructive) { [weak self] _ in
-            self?.allowsExit = true
             self?.popIfCurrentEditor()
         })
         present(alert, animated: true)
@@ -481,9 +480,11 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     }
 
     @objc private func saveButtonTapped() {
-        let title = titleTextField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard hasLoadedTags, !isSaving, !title.isEmpty else { return }
+        guard hasLoadedTags, !isSaving else { return }
+        // 先提交输入法中仍在组合的文字，再读取并校验本次保存的字段。
         view.endEditing(true)
+        let title = titleTextField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !title.isEmpty else { return }
         isSaving = true
         updateSaveButton()
         let author = authorTextField.text
@@ -502,30 +503,38 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
                     intro: intro,
                     tagIDs: tagIDs
                 )
-                await MainActor.run {
-                    self.book = updated
-                    self.allowsExit = true
-                    self.onSaved(updated)
-                    // 保存可能恰好在一次被拦截的返回期间完成，等取消落地后再正常退出。
-                    if let coordinator = self.navigationController?.transitionCoordinator,
-                       coordinator.animate(alongsideTransition: nil, completion: { [weak self] _ in
-                           DispatchQueue.main.async { self?.popIfCurrentEditor() }
-                       }) { return }
-                    self.popIfCurrentEditor()
-                }
+                self.book = updated
+                if let tagIDs { self.originalTagIDs = tagIDs }
+                self.onSaved(updated)
+                // 保存可能恰好在一次被拦截的返回期间完成，等取消落地后再正常退出。
+                if let coordinator = self.navigationController?.transitionCoordinator,
+                   coordinator.animate(alongsideTransition: nil, completion: { [weak self] _ in
+                       DispatchQueue.main.async { self?.popIfCurrentEditor() }
+                   }) { return }
+                self.popIfCurrentEditor()
             } catch {
-                await MainActor.run {
-                    self.isSaving = false
-                    self.updateSaveButton()
-                    self.showError(error)
-                }
+                self.isSaving = false
+                self.updateSaveButton()
+                self.showError(error)
             }
         }
     }
 
     private func popIfCurrentEditor() {
-        guard navigationController?.topViewController === self else { return }
-        navigationController?.popViewController(animated: true)
+        guard let navigationController, navigationController.topViewController === self,
+              navigationController.viewControllers.count > 1 else {
+            // 保存期间若已进入其他页面，返回时应能继续编辑，且以数据库规范化后的值为准。
+            if isSaving {
+                titleTextField.text = book.title
+                authorTextField.text = book.author
+                introTextView.text = book.intro
+                isSaving = false
+                updateSaveButton()
+            }
+            return
+        }
+        allowsExit = true
+        navigationController.popViewController(animated: true)
     }
 
     private func loadTags() {

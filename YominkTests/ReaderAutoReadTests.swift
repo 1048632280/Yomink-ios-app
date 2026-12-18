@@ -401,7 +401,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
             y: secondChapterRow.minY - scroll.tableView.adjustedContentInset.top), animated: false)
         scroll.tableView.layoutIfNeeded()
         scroll.notifyVisiblePageFromAutoRead()
-        scroll.onLoadNextChapter?()
+        _ = scroll.onLoadChapter?(1)
         try await waitForImportUI { scroll.sections.last?.chapterIndex == 2 }
         NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
         // 已显示章节保留在内存，下一章从文件读取时失败。
@@ -411,7 +411,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
         table.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
         table.layoutIfNeeded()
         scroll.notifyVisiblePageFromAutoRead()
-        scroll.onLoadNextChapter?()
+        _ = scroll.onLoadChapter?(1)
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertNil(reader.presentedViewController, "后台失败不能弹出阅读错误框")
         XCTAssertTrue(reader.isAutoReading, "后台只记录错误，前台触底再停止")

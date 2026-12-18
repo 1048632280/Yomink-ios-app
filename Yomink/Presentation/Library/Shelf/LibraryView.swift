@@ -421,7 +421,7 @@ struct LibraryView: View {
             },
             onPin: { book in
                 environment.cancelStartupReading()
-                if let repository = currentRepository { viewModel.toggleBookPin(book, repository: repository) }
+                if let repository = currentRepository { viewModel.toggleBookPin(id: book.id, repository: repository) }
             },
             positionContext: selectedScope.settingsKey,
             bottomContentInset: viewModel.isSelecting ? 0 : shelfBottomSafeInset

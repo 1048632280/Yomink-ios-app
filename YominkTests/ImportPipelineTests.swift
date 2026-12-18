@@ -643,7 +643,7 @@ final class ImportPipelineTests: ReaderV2TestCase {
         model.moveSelectedBooks(to: moved.id, repository: repository)
         try await waitForImportUI { !model.isMutating }
         XCTAssertEqual(model.books.first { $0.id == original.id }?.groupID, moved.id)
-        model.toggleBookPin(original, repository: repository)
+        model.toggleBookPin(id: original.id, repository: repository)
         try await waitForImportUI { !model.isMutating }
         XCTAssertNotNil(model.books.first { $0.id == original.id }?.pinnedAt)
         model.setBookFavorite(id: original.id, isFavorite: true, repository: repository)
@@ -894,6 +894,7 @@ final class ImportPipelineTests: ReaderV2TestCase {
         XCTAssertTrue(outcome.hasWarning)
         XCTAssertTrue(outcome.hasDetails)
         XCTAssertEqual(summary.failedCount, 0)
+        XCTAssertEqual(outcome.title, NSLocalizedString("import.batch.scanIncomplete", comment: ""))
         let title = String(format: NSLocalizedString("import.batch.scanFailures", comment: ""), 1)
         XCTAssertTrue(outcome.summaryMessage.contains(title))
         let details = LibraryImportDetailsController(outcome: outcome)
@@ -1106,7 +1107,8 @@ final class ImportPipelineTests: ReaderV2TestCase {
 
     @MainActor
     func testBatchExpirationResumesCheckpointAndCancelRetainsCompletedBooks() async throws {
-        for cancels in [false, true] {
+        // 分别覆盖系统直接到期、提前暂停后到期，以及用户取消后到期。
+        for (cancels, remaining) in [(false, 60.0), (false, 4.0), (true, 60.0)] {
             let fixture = try makeFileBackedBookFixture()
             let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
             let folder = fixture.fileStore.applicationSupportURL.appendingPathComponent("BatchInput", isDirectory: true)
@@ -1126,7 +1128,7 @@ final class ImportPipelineTests: ReaderV2TestCase {
             try await waitForReviewGate(gate)
             XCTAssertEqual(model.batchImportProgress?.importedCount, 1)
             model.setShelfVisible(false)
-            model.batchImportDidEnterBackground(remaining: cancels ? 60 : 4)
+            model.batchImportDidEnterBackground(remaining: remaining)
             let expire = try XCTUnwrap(expirations.first)
             if cancels { model.cancelBatchImport() }
             XCTAssertTrue(ended.isEmpty, "提前暂停应留出清理时间")
@@ -1148,7 +1150,7 @@ final class ImportPipelineTests: ReaderV2TestCase {
                 XCTAssertEqual(ended.count, 1, "旧回调不得终止已恢复的新会话")
             }
             try await waitForImportUI { !model.isBatchImporting }
-            XCTAssertEqual(ended.count, cancels ? 1 : 2)
+            XCTAssertEqual(ended.map(\.rawValue), cancels ? [1] : [1, 2])
             XCTAssertEqual(model.batchImportOutcome?.wasCancelled, cancels)
             XCTAssertEqual(model.batchImportOutcome?.summary.importedCount, cancels ? 1 : 3)
             XCTAssertEqual(model.batchImportOutcome?.summary.duplicateCount, 0)

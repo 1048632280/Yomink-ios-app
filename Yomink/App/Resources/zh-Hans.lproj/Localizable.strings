@@ -300,6 +300,7 @@
 "reader.error.title" = "操作失败";
 "reader.error.bookNotFound" = "没有找到可阅读的章节。";
 "reader.error.invalidUTF8Content" = "书籍正文无法按 UTF-8 解码。";
+"reader.error.incompleteContent" = "书籍正文不完整，请检查原文件。";
 "reader.error.layoutUnavailable" = "阅读页面尺寸还没有准备好。";
 "reader.error.pageUnavailable" = "阅读页面暂时无法显示。";
 "reader.progress.tooltip.format" = "%@ 第%d页";
@@ -320,10 +321,11 @@
 "import.duplicate.openExisting" = "打开现有书籍";
 "import.duplicate.cancel" = "取消";
 "import.progress.message" = "正在导入并转换为 UTF-8...";
-"import.batch.scanFailures" = "%lld 个目录未能扫描";
+"import.batch.scanFailures" = "%lld 处未能扫描，相关书籍未计入总数";
 "import.batch.scanning" = "正在扫描文件夹...";
 "import.batch.progress.prefix" = "正在导入";
 "import.batch.result.title" = "批量导入完成";
+"import.batch.scanIncomplete" = "文件夹扫描不完整";
 "import.batch.result.summary" = "共找到 %d 本 TXT，成功导入 %d 本，重复跳过 %d 本，失败 %d 本。";
 "import.batch.result.failures" = "失败文件：";
 "import.error.title" = "导入失败";

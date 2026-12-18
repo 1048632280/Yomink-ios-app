@@ -520,6 +520,28 @@ final class ReaderContainersTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testLastLineRestoredAfterAppendingNextChapterIsSavedOnClose() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .scroll)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let scroll = try XCTUnwrap(reader.activeContainer as? ReaderScrollContainer)
+        let provider = try XCTUnwrap(reader.chapterProvider)
+        let text = try provider.text(forChapterAt: 0)
+        let lastBreak = try XCTUnwrap(text.dropLast().lastIndex(of: "\n"))
+        let offset = text[...lastBreak].utf8.count
+        reader.pagination.invalidateLayout()
+        reader.open(record: ReaderRecord(chapterIndex: 0, originalByteOffset: offset))
+        await reader.pagination.openTask?.value
+        try await waitForImportUI { scroll.sections.count == 2 && scroll.pendingRestoration == nil }
+        XCTAssertTrue(scroll.visibleChapterIndexes.contains(1))
+        XCTAssertEqual(scroll.topVisiblePageModel()?.originalByteOffset, offset)
+        reader.closeReader()
+        await ReaderProgressWriter.waitForCommittedProgress(repository: reader.repository, bookID: reader.book.id)
+        let saved = try await reader.repository.fetchReadingProgress(bookID: reader.book.id)
+        XCTAssertEqual(saved?.chapterID, reader.chapters.first?.id)
+        XCTAssertEqual(saved?.chapterOffset, Int64(offset))
+    }
+
+    @MainActor
     func testReaderPageContainerFiltersCurlBackPageWhenFindingContentPage() {
         let container = ReaderPageCurlContainer()
         container.loadViewIfNeeded()
@@ -596,6 +618,9 @@ final class ReaderContainersTests: ReaderV2TestCase {
             let tap = ReaderAreaTapTestGesture()
             tap.testPoint = CGPoint(x: reader.view.bounds.width * 0.9, y: reader.view.bounds.height * 0.5)
             for _ in 0..<3 { reader.perform(NSSelectorFromString("pageTapGestureRecognized:"), with: tap) }
+            reader.requestStartAutoReading()
+            XCTAssertFalse(reader.isPreparingAutoRead)
+            XCTAssertNil(reader.presentedViewController)
             XCTAssertEqual(reader.pagination.generation, opening)
             await reader.pagination.openTask?.value
             XCTAssertEqual(reader.currentPageModel?.chapterIndex, 0)
@@ -603,6 +628,9 @@ final class ReaderContainersTests: ReaderV2TestCase {
             XCTAssertFalse(spinner.isAnimating)
             reader.open(record: ReaderRecord(chapterIndex: 1))
             reader.perform(NSSelectorFromString("pageTapGestureRecognized:"), with: tap)
+            reader.requestStartAutoReading()
+            XCTAssertFalse(reader.isPreparingAutoRead)
+            XCTAssertNil(reader.presentedViewController)
             XCTAssertEqual(reader.pagination.openingRecord?.chapterIndex, 1)
             let interrupted = reader.pagination.openTask
             reader.endSession()
@@ -614,23 +642,67 @@ final class ReaderContainersTests: ReaderV2TestCase {
     }
 
     @MainActor
-    func testManualBoundaryTapRetriesFailedPreloadOnce() async throws {
+    func testDraggingToBoundaryReportsPersistentFailureAndTapRetriesAfterRecovery() async throws {
         let (reader, window) = try await makeReadyAutoReadReader(mode: .scroll)
         defer { window.isHidden = true; window.rootViewController = nil }
         let scroll = try XCTUnwrap(reader.activeContainer as? ReaderScrollContainer)
         reader.pagination.retainChapters([0])
         scroll.retainChapters([0])
-        reader.pagination.failures[1] = ReaderV2Error.pageUnavailable
+        let source = try reader.fileStore.url(forRelativePath: reader.book.sourcePath)
+        let data = try Data(contentsOf: source)
+        try FileManager.default.removeItem(at: source)
+        XCTAssertTrue(reader.loadNextScrollChapterIfNeeded())
+        try await waitForImportUI { reader.pagination.failures[1] != nil }
+        XCTAssertNil(reader.presentedViewController)
         XCTAssertFalse(reader.loadNextScrollChapterIfNeeded(), "普通预读不能无限重试")
+
         let table = scroll.tableView
         table.layoutIfNeeded()
         let bottom = table.contentSize.height + table.adjustedContentInset.bottom - table.bounds.height
+        scroll.scrollViewWillBeginDragging(table)
         table.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
+        table.layoutIfNeeded()
+        scroll.scrollViewDidEndDragging(table, willDecelerate: false)
+        try await waitForImportUI {
+            reader.presentedViewController is UIAlertController && reader.presentedViewController?.isBeingPresented == false
+        }
+        XCTAssertNil(scroll.pendingBoundary)
+        reader.dismiss(animated: false)
+        try await waitForImportUI { reader.presentedViewController == nil }
+        try data.write(to: source)
         scroll.scrollByPage(delta: 1)
         XCTAssertNil(reader.pagination.failures[1])
-        try await waitForImportUI { scroll.sections.last?.chapterIndex == 1 && scroll.pendingPageStep == nil }
+        try await waitForImportUI { scroll.sections.last?.chapterIndex == 1 && table.contentOffset.y > bottom }
+        XCTAssertNil(scroll.pendingBoundary)
         XCTAssertGreaterThan(table.contentOffset.y, bottom)
         XCTAssertNil(reader.presentedViewController)
+    }
+
+    @MainActor
+    func testShortChapterOnlyReportsFailuresForRequestedBoundary() {
+        let container = ReaderScrollContainer()
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = container
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let model = ReaderPageModel(chapterCount: 3, chapterIndex: 1, pageCount: 1, pageIndex: 0, chapterProgress: 0)
+        container.reload(sections: [readerV2ScrollSection(chapterIndex: 1, model: model)], layout: .phone, theme: .standard)
+        container.view.layoutIfNeeded()
+        let table = container.tableView
+        table.setContentOffset(CGPoint(x: 0, y: -table.adjustedContentInset.top), animated: false)
+        XCTAssertTrue(container.isAtContentEnd)
+        container.onLoadChapter = { _ in true }
+        XCTAssertFalse(container.handleChapterLoadFailure(2))
+        for delta in [-1, 1] {
+            container.loadChaptersNearViewport(towardStart: delta < 0)
+            XCTAssertFalse(container.handleChapterLoadFailure(1 - delta))
+            XCTAssertTrue(container.handleChapterLoadFailure(1 + delta))
+            XCTAssertFalse(container.handleChapterLoadFailure(1 + delta))
+            container.scrollByPage(delta: delta)
+            XCTAssertFalse(container.handleChapterLoadFailure(1 - delta))
+            XCTAssertEqual(container.pendingBoundary?.pageStep, delta)
+            XCTAssertTrue(container.handleChapterLoadFailure(1 + delta))
+        }
     }
 
     @MainActor
@@ -677,7 +749,10 @@ final class ReaderContainersTests: ReaderV2TestCase {
         var finished = 0
         var previousLoads = 0
         container.onManualScrollFinished = { finished += 1 }
-        container.onLoadPreviousChapter = { previousLoads += 1 }
+        container.onLoadChapter = { delta in
+            if delta < 0 { previousLoads += 1 }
+            return true
+        }
         table.setContentOffset(CGPoint(x: 0, y: 1100), animated: false)
         table.layoutIfNeeded()
         tracking.contentOffset = table.contentOffset
@@ -722,9 +797,14 @@ final class ReaderContainersTests: ReaderV2TestCase {
             let bottom = table.contentSize.height + table.adjustedContentInset.bottom - table.bounds.height
             table.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
             var requests = 0
-            container.onLoadNextChapter = { requests += 1 }
+            container.onLoadChapter = { delta in
+                XCTAssertEqual(delta, 1)
+                requests += 1
+                return true
+            }
             container.scrollByPage(delta: 1)
             XCTAssertEqual(requests, 1)
+            XCTAssertFalse(container.handleChapterLoadFailure(2), "其他章节预读失败不能取消本次翻屏")
             container.appendSections([section(1)])
             let anchor = table.contentOffset.y
             if cancels { container.scrollViewWillBeginDragging(table) }
@@ -898,8 +978,17 @@ final class ReaderContainersTests: ReaderV2TestCase {
             XCTAssertTrue(device.isBatteryMonitoringEnabled)
             widgets[0].removeFromSuperview()
             XCTAssertTrue(device.isBatteryMonitoringEnabled)
+            let center = NotificationCenter.default
+            center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
             widgets[1].timeLabel.text = nil
-            NotificationCenter.default.post(name: UIApplication.significantTimeChangeNotification, object: nil)
+            center.post(name: UIApplication.significantTimeChangeNotification, object: nil)
+            XCTAssertNil(widgets[1].timeLabel.text)
+            XCTAssertEqual(device.isBatteryMonitoringEnabled, prior)
+            center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+            XCTAssertFalse(widgets[1].timeLabel.text?.isEmpty ?? true)
+            XCTAssertTrue(device.isBatteryMonitoringEnabled)
+            widgets[1].timeLabel.text = nil
+            center.post(name: UIApplication.significantTimeChangeNotification, object: nil)
             XCTAssertFalse(widgets[1].timeLabel.text?.isEmpty ?? true)
             widgets[1].updateSettings(showTime: false, showBatteryView: false, showBatteryLabel: false,
                 showPageProgress: true, showFullProgress: false)

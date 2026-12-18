@@ -185,13 +185,14 @@ final class LibraryViewModel: ObservableObject {
     }
 
     func beginSelection(with bookID: UUID) {
-        guard !isBusy, currentScope != .favorites, !isSelecting else { return }
+        // 列表更新可能晚于切组完成，旧单元格不能向新快照提交操作。
+        guard !isBusy, currentScope != .favorites, !isSelecting, books.contains(where: { $0.id == bookID }) else { return }
         isSelecting = true
         selectedBookIDs = [bookID]
     }
 
     func toggleSelection(for bookID: UUID) {
-        guard !isBusy else { return }
+        guard !isBusy, isSelecting, books.contains(where: { $0.id == bookID }) else { return }
         if selectedBookIDs.contains(bookID) {
             selectedBookIDs.remove(bookID)
         } else {
@@ -200,8 +201,7 @@ final class LibraryViewModel: ObservableObject {
     }
 
     func invertSelection() {
-        guard !isBusy else { return }
-        isSelecting = true
+        guard !isBusy, isSelecting else { return }
         let visibleIDs = Set(books.map(\.id))
         selectedBookIDs = visibleIDs.subtracting(selectedBookIDs)
     }
@@ -286,8 +286,8 @@ final class LibraryViewModel: ObservableObject {
         }
     }
 
-    func toggleBookPin(_ book: Book, repository: any ShelfRepository) {
-        guard !isBusy else { return }
+    func toggleBookPin(id: UUID, repository: any ShelfRepository) {
+        guard !isBusy, let book = books.first(where: { $0.id == id }) else { return }
         isMutating = true
         Task {
             defer { isMutating = false }
@@ -305,7 +305,7 @@ final class LibraryViewModel: ObservableObject {
         isFavorite: Bool,
         repository: any ShelfRepository
     ) {
-        guard !isBusy else { return }
+        guard !isBusy, books.contains(where: { $0.id == id }) else { return }
         isMutating = true
         Task {
             defer { isMutating = false }
@@ -624,8 +624,10 @@ struct LibraryBatchImportOutcome {
     var hasDetails: Bool { errorMessage != nil || summary.failedCount > 0 || !summary.scanFailures.isEmpty }
 
     var title: String {
-        NSLocalizedString(wasCancelled ? "import.batch.result.cancelled" :
-            (errorMessage == nil ? "import.batch.result.title" : "import.error.title"), comment: "")
+        if wasCancelled { return NSLocalizedString("import.batch.result.cancelled", comment: "") }
+        if errorMessage != nil { return NSLocalizedString("import.error.title", comment: "") }
+        if !summary.scanFailures.isEmpty { return NSLocalizedString("import.batch.scanIncomplete", comment: "") }
+        return NSLocalizedString("import.batch.result.title", comment: "")
     }
 
     var compactMessage: String {

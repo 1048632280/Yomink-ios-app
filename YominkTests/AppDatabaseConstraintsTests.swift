@@ -906,13 +906,18 @@ final class BookExportServiceTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let store = try AppFileStore.preview(rootURL: root)
         defer { try? FileManager.default.removeItem(at: root) }
-        let titles = ["Test", "test", "Café", "Cafe\u{301}", "..", ".秘密"]
+        let longTitle = String(repeating: "A", count: 1200)
+        let titles = ["Test", "test", "Café", "Cafe\u{301}", "..", ".秘密", longTitle, longTitle.lowercased() + "尾"]
         let books = try titles.enumerated().map { try makeBook(title: $0.element, content: "正文 \($0.offset)", fileStore: store) }
         let files = try BookExportService.exportURLs(for: books, fileStore: store)
         defer { BookExportService.cleanupExportDirectory(files.directoryURL) }
         let names = files.urls.map(\.lastPathComponent)
         XCTAssertEqual(names.prefix(2), ["Test.txt", "test 2.txt"])
         XCTAssertTrue(names[3].contains(" 2.txt"))
+        XCTAssertEqual(books.map(\.title), titles)
+        XCTAssertTrue(names[6].hasSuffix(".txt"))
+        XCTAssertTrue(names[7].hasSuffix(" 2.txt"))
+        XCTAssertTrue(names.allSatisfy { $0.utf8.count <= 255 })
         XCTAssertTrue(names.allSatisfy { !$0.hasPrefix(".") })
         XCTAssertEqual(Set(names.map { $0.precomposedStringWithCanonicalMapping.lowercased() }).count, titles.count)
         for (index, url) in files.urls.enumerated() {
@@ -1693,11 +1698,14 @@ final class ImportServiceDuplicateTests: XCTestCase {
             return XCTFail("哈希持有者应被识别")
         }
         XCTAssertEqual(first.id, owner.id)
-        try await repository.deleteBooks(ids: [owner.id])
+        try await BookDeletionService.deleteBooks(ids: [owner.id], fileStore: store, repository: repository)
         guard case let .duplicate(second) = try await service.importBookCheckingDuplicate(from: input) else {
             return XCTFail("不应再次导入旧副本")
         }
         XCTAssertEqual(second.id, other.id)
+        let remaining = try await repository.fetchBooks()
+        XCTAssertEqual(remaining.map(\.id), [other.id])
+        XCTAssertEqual(remaining.first?.contentHash, try XCTUnwrap(owner.contentHash))
         let tags = try await repository.fetchTags(bookID: other.id)
         let bookmarks = try await repository.fetchBookmarks(bookID: other.id)
         let saved = try await repository.fetchReadingProgress(bookID: other.id)
@@ -2070,6 +2078,39 @@ final class ImportServiceDuplicateTests: XCTestCase {
         XCTAssertEqual(books.count, 2)
     }
 
+    func testBatchImportReportsUnreadableSubdirectorySeparatelyAndRejectsUnreadableRoot() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? manager.removeItem(at: root) }
+        let store = try AppFileStore.preview(rootURL: root)
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: store, libraryRepository: repository)
+        let batch = root.appendingPathComponent("Batch", isDirectory: true)
+        let hidden = batch.appendingPathComponent("Nested/Blocked", isDirectory: true)
+        try manager.createDirectory(at: hidden, withIntermediateDirectories: true)
+        try Data("可导入的书".utf8).write(to: batch.appendingPathComponent("Readable.txt"))
+        try Data("无法读取的书".utf8).write(to: hidden.appendingPathComponent("Hidden.txt"))
+        try manager.setAttributes([.posixPermissions: 0], ofItemAtPath: hidden.path)
+        defer { try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hidden.path) }
+        try XCTSkipIf(manager.isReadableFile(atPath: hidden.path), "当前进程可绕过目录权限限制")
+
+        let checkpoint = ImportBatchCheckpoint()
+        let summary = try await service.importBooks(in: batch, checkpoint: checkpoint)
+        XCTAssertEqual(summary.totalCount, 1)
+        XCTAssertEqual(summary.importedCount, 1)
+        XCTAssertEqual(summary.failedCount, 0)
+        XCTAssertEqual(summary.scanFailures.map(\.fileName), ["Nested/Blocked"])
+        XCTAssertFalse(try XCTUnwrap(summary.scanFailures.first).errorDescription.isEmpty)
+        let resumed = try await service.importBooks(in: batch, checkpoint: checkpoint)
+        XCTAssertEqual(resumed, summary)
+        do {
+            _ = try await service.importBooks(in: hidden)
+            XCTFail("根目录读取失败时不能返回空目录成功")
+        } catch let error as ImportService.ImportError {
+            XCTAssertEqual(error, .cannotReadFile)
+        }
+    }
+
     func testBatchImportImportsTextFilesAndReportsFailures() async throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("YominkTests-\(UUID().uuidString)", isDirectory: true)
@@ -2273,10 +2314,12 @@ final class ModuleReviewPersistenceTests: XCTestCase {
         } catch { }
         let failedBooks = try await repository.fetchBooks(scope: .all, sortOrder: .importedAt)
         XCTAssertTrue(failedBooks.isEmpty)
+        XCTAssertTrue(try fileStore.pendingImports().isEmpty)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: fileStore.booksURL.path).isEmpty)
         try await database.writer.write { db in try db.execute(sql: "DROP TRIGGER reject_import_tag") }
         let result = try await service.importBookCheckingDuplicate(from: url, tagIDs: [tag.id])
         guard case let .imported(book) = result else { return XCTFail("失败后的重试不应被当成重复书籍") }
+        XCTAssertTrue(try fileStore.pendingImports().isEmpty)
         let tags = try await repository.fetchTags(bookID: book.id)
         XCTAssertEqual(tags.map(\.id), [tag.id])
     }

@@ -194,7 +194,7 @@ extension ReaderV2ViewController {
         // 首屏或重排中途改变尺寸时，保留未提交的原文锚点。
         let generation = beginOpenOperation(record: record, showsLoading: showsLoading)
         (activeContainer as? ReaderScrollContainer)?.cancelRestoration()
-        (activeContainer as? ReaderScrollContainer)?.cancelPendingPageStep()
+        (activeContainer as? ReaderScrollContainer)?.cancelBoundaryRequest()
         pagination.openTask = Task { [weak self] in
             defer {
                 // 旧任务取消后不能清掉新一轮开书的锚点。
@@ -462,7 +462,7 @@ extension ReaderV2ViewController {
         loadScrollChapterIfNeeded(delta: 1)
     }
 
-    // 同一方向最多保留两章，边界点击可重试失败的预读，普通滚动事件不触发重试风暴。
+    // 同一方向最多保留两章，拖到边界或点击翻屏可重试失败的预读，普通滚动事件不触发重试风暴。
     @discardableResult
     func loadScrollChapterIfNeeded(delta: Int) -> Bool {
         guard !isReflowingAutoRead, !isRestoringAutoReadMode, !sessionEnded, pagination.openingRecord == nil,
@@ -471,7 +471,7 @@ extension ReaderV2ViewController {
               let pageSize = currentPaginationSize(for: .verticalContinuous) else { return false }
         let index = edge + delta
         guard chapters.indices.contains(index) else { return false }
-        let requested = scroll.pendingPageStep == delta
+        let requested = scroll.pendingBoundary?.chapterIndex == index
         if requested { pagination.failures[index] = nil }
         guard pagination.failures[index] == nil else { return false }
         if pagination.isLoading(index) { return true }
@@ -484,7 +484,7 @@ extension ReaderV2ViewController {
         let install: @MainActor () -> Void = { [weak self, weak scroll] in
             guard let self, let scroll, self.pagination.generation == generation else { return }
             // 顶部回弹先只缓存，待减速结束后再插入，避免打断弹性滚动。
-            if delta < 0, scroll.pendingPageStep == nil,
+            if delta < 0, scroll.pendingBoundary?.chapterIndex != index,
                scroll.tableView.contentOffset.y < -scroll.tableView.adjustedContentInset.top - 0.5 { return }
             guard (delta < 0 ? scroll.sections.first : scroll.sections.last)?.chapterIndex == edge,
                   let section = self.scrollSection(forChapterAt: index) else { return }
@@ -512,14 +512,13 @@ extension ReaderV2ViewController {
         } onError: { [weak self, weak scroll] error in
             guard let self, let scroll, self.pagination.generation == generation else { return }
             self.pagination.failures[index] = error
-            let manual = scroll.pendingPageStep == delta
-            if manual { scroll.cancelPendingPageStep() }
+            let manual = scroll.handleChapterLoadFailure(index)
             let waiting = self.pagination.waitingChapter == index
             if waiting { self.pagination.waitingChapter = nil }
             readerV2Logger.error("ReaderV2 scroll chapter load failed: \(error.localizedDescription, privacy: .public)")
             guard self.isViewVisible, self.isApplicationActive else { return }
             if waiting && self.autoReadController.isReading { self.stopAutoReading(animated: true) }
-            if manual || waiting { self.showError(error) }
+            if waiting || (manual && !self.autoReadController.isReading) { self.showError(error) }
         }
         return true
     }

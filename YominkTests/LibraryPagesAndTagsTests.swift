@@ -31,22 +31,22 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
             if view is UITableView || view is UICollectionView { return [view as! UIScrollView] }
             return view.subviews.flatMap { lists($0) }
         }
+        func bookSectionRowCount() -> Int? {
+            host.view.layoutIfNeeded()
+            let list = lists(host.view).first
+            if let table = list as? UITableView, table.numberOfSections == 3 { return table.numberOfRows(inSection: 2) }
+            if let collection = list as? UICollectionView, collection.numberOfSections == 3 {
+                return collection.numberOfItems(inSection: 2)
+            }
+            return nil
+        }
         try await waitForReviewGate(gate)
-        try await waitForImportUI { !lists(host.view).isEmpty }
+        // 第三区域从筛选器和占位行变为筛选器和两本书，不能只依据分区数量判断完成。
+        try await waitForImportUI { bookSectionRowCount() == 2 }
         let list = try XCTUnwrap(lists(host.view).first)
-        if let table = list as? UITableView {
-            XCTAssertEqual(table.numberOfSections, 3, "尚未统计完也必须直接展示管理页三个区域")
-        } else if let collection = list as? UICollectionView {
-            XCTAssertEqual(collection.numberOfSections, 3, "不能先显示单独加载页")
-        }
         await gate.release()
-        try await waitForImportUI {
-            // 第三区域加载中只有筛选器和占位行，统计成功后应出现两本独立的书。
-            if let table = list as? UITableView { return table.numberOfSections == 3 && table.numberOfRows(inSection: 2) == 3 }
-            guard let collection = list as? UICollectionView else { return false }
-            return collection.numberOfSections == 3 && collection.numberOfItems(inSection: 2) == 3
-        }
-        XCTAssertTrue(lists(host.view).contains { $0 === list }, "统计完成应在原列表内展示，不能更换整个页面")
+        try await waitForImportUI { bookSectionRowCount() == 3 }
+        XCTAssertTrue(lists(host.view).first === list, "统计完成应在原列表内展示，不能更换整个页面")
         XCTAssertEqual(navigation.viewControllers.count, 1)
         XCTAssertTrue(navigation.topViewController === host)
     }

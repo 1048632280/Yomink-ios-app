@@ -1,5 +1,7 @@
 """构建前检查每个目标的版本格式及统一的产物标识。"""
 
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -34,6 +36,25 @@ class BuildMetadataTests(unittest.TestCase):
                 )
                 with self.assertRaises(ValueError):
                     metadata(self.project, "400")
+
+    def test_cli_only_writes_environment_lines_after_all_targets_pass(self):
+        script = Path(__file__).with_name("build_metadata.py")
+        for value in ("2.2.0", "2.2.0-beta"):
+            with self.subTest(value=value):
+                self.project.write_text(
+                    f"MARKETING_VERSION = {value};\nMARKETING_VERSION = 2.2.0;\n",
+                    encoding="utf-8",
+                )
+                result = subprocess.run(
+                    [sys.executable, "-X", "utf8", script, "--project", self.project, "--build-number", "418"],
+                    capture_output=True, encoding="utf-8",
+                )
+                if value == "2.2.0":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("BUILD_LABEL=v2.2.0(418)", result.stdout.splitlines())
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
 
     def test_rejects_missing_version_or_invalid_build_number(self):
         self.project.write_text("OTHER_MARKETING_VERSION = 2.2.0;\n", encoding="utf-8")

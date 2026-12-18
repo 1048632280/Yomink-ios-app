@@ -197,7 +197,7 @@ final class ImportFileIntegrityTests: XCTestCase {
         XCTAssertEqual(try read(data.count, data.count), "")
         for start in [data.count - 3, data.count] {
             XCTAssertThrowsError(try read(start, data.count + 3)) { error in
-                XCTAssertEqual((error as? CocoaError)?.code, .fileReadCorruptFile)
+                XCTAssertEqual(error as? ChapterTextReaderError, .incompleteContent)
             }
         }
     }
