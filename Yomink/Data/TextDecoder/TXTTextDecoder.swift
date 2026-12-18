@@ -3,8 +3,10 @@ import Foundation
 
 struct TXTTextDecoder: Sendable {
     struct DecodedText: Equatable, Sendable {
-        var text: String
-        var encodingName: String
+        let text: String
+        let encodingName: String
+        let wordCount: Int
+        let utf8Data: Data
     }
 
     enum DecodeError: LocalizedError {
@@ -24,7 +26,7 @@ struct TXTTextDecoder: Sendable {
                 guard candidate.encoding == .utf8 || text.data(using: candidate.encoding) == content else {
                     throw DecodeError.unsupportedEncoding
                 }
-                return try Self.checked(text, encoding: candidate.name)
+                return try Self.checked(text, encoding: candidate.name, utf8: candidate.encoding == .utf8 ? content : nil)
             }
             if candidate.encoding == .utf8,
                let text = Self.lossyUTF8(content) {
@@ -33,7 +35,7 @@ struct TXTTextDecoder: Sendable {
             throw DecodeError.unsupportedEncoding
         }
         if let text = String(data: data, encoding: .utf8) {
-            return try Self.checked(text, encoding: "utf-8")
+            return try Self.checked(text, encoding: "utf-8", utf8: data)
         }
 
         // 编码探测只查看小样本，全量正文仍按选定编码严格解码。
@@ -150,9 +152,10 @@ struct TXTTextDecoder: Sendable {
         return count > 0 && replacements > 0 && Double(replacements) / Double(count) < 0.005
     }
 
-    private static func checked(_ text: String, encoding: String) throws -> DecodedText {
+    private static func checked(_ text: String, encoding: String, utf8: Data? = nil) throws -> DecodedText {
         var count = 0
         var controls = 0
+        var wordCount = 0
         func isDiscardedControl(_ scalar: Unicode.Scalar) -> Bool {
             switch scalar.value {
             case 0x09, 0x0A, 0x0C, 0x0D: return false
@@ -163,12 +166,17 @@ struct TXTTextDecoder: Sendable {
             count += 1
             if count & 65_535 == 0 { try Task.checkCancellation() }
             if isDiscardedControl(scalar) { controls += 1 }
+            else if !scalar.properties.isWhitespace { wordCount += 1 }
         }
         // 旧 TXT 常夹带空字符等排版残留，少量杂字符清理后仍可阅读；高密度控制数据仍拒绝。
         guard controls <= 2 || Double(controls) / Double(max(count, 1)) <= 0.05 else {
             throw DecodeError.unsupportedEncoding
         }
-        guard controls > 0 else { return DecodedText(text: text, encodingName: encoding) }
+        // 严格 UTF-8 解码且无需清洗时，原始正文（已排除 BOM）就是最终写入与哈希的字节。
+        guard controls > 0 else {
+            return DecodedText(text: text, encodingName: encoding, wordCount: wordCount,
+                utf8Data: utf8 ?? Data(text.utf8))
+        }
         var cleaned = String.UnicodeScalarView()
         cleaned.reserveCapacity(count - controls)
         for (index, scalar) in text.unicodeScalars.enumerated() {
@@ -176,7 +184,8 @@ struct TXTTextDecoder: Sendable {
             if !isDiscardedControl(scalar) { cleaned.append(scalar) }
         }
         try Task.checkCancellation()
-        return DecodedText(text: String(cleaned), encodingName: encoding)
+        let result = String(cleaned)
+        return DecodedText(text: result, encodingName: encoding, wordCount: wordCount, utf8Data: Data(result.utf8))
     }
 
     private static let binarySignatures: [Data] = [

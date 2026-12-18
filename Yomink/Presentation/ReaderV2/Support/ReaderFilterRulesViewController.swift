@@ -3,7 +3,7 @@ import UIKit
 @MainActor
 final class ReaderFilterRulesViewController: UITableViewController {
     private let bookID: UUID
-    private let repository: any LibraryRepository
+    private let repository: any ReaderRepository
     private let initialSource: String?
     // 页面按新到旧展示；交回阅读器时恢复旧到新的执行顺序。
     private var rules: [TextFilterRule]
@@ -13,7 +13,7 @@ final class ReaderFilterRulesViewController: UITableViewController {
 
     init(
         bookID: UUID,
-        repository: any LibraryRepository,
+        repository: any ReaderRepository,
         rules: [TextFilterRule],
         initialSource: String? = nil,
         onRulesChanged: @escaping ([TextFilterRule]) -> Void

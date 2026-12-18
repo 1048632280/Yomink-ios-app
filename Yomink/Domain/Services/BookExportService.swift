@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import OSLog
 
@@ -85,12 +86,12 @@ enum BookExportService {
         }
 
         try FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
-        var usedFileNames: Set<String> = []
+        var names = ExportNames(directory: exportDirectory)
         let urls = try books.map { book in
             try Task.checkCancellation()
             let contentURL = try fileStore.url(forRelativePath: book.sourcePath)
             let destinationURL = exportDirectory.appendingPathComponent(
-                exportFileName(for: book, contentURL: contentURL, usedFileNames: &usedFileNames),
+                names.reserve(title: book.title),
                 isDirectory: false
             )
             try FileManager.default.copyItem(at: contentURL, to: destinationURL)
@@ -99,6 +100,10 @@ enum BookExportService {
         try Task.checkCancellation()
         completed = true
         return ExportedFiles(urls: urls, directoryURL: exportDirectory)
+    }
+
+    static func scheduleCleanup(of directoryURL: URL) {
+        DispatchQueue.global(qos: .utility).async { cleanupExportDirectory(directoryURL) }
     }
 
     static func cleanupExportDirectory(_ directoryURL: URL) {
@@ -113,31 +118,53 @@ enum BookExportService {
             .appendingPathComponent("YominkExports-\(UUID().uuidString)", isDirectory: true)
     }
 
-    private static func exportFileName(
-        for book: Book,
-        contentURL: URL,
-        usedFileNames: inout Set<String>
-    ) -> String {
-        let rawTitle = book.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let baseName = sanitizedExportFileName(
-            rawTitle.isEmpty ? NSLocalizedString("library.untitledBook", comment: "") : rawTitle
-        )
-        let contentExtension = contentURL.pathExtension
-        let fileExtension = contentExtension.isEmpty ? "txt" : contentExtension
-        var candidate = "\(baseName).\(fileExtension)"
-        var suffix = 2
-        while usedFileNames.contains(candidate.precomposedStringWithCanonicalMapping.lowercased()) {
-            candidate = "\(baseName) \(suffix).\(fileExtension)"
-            suffix += 1
+    private struct ExportNames {
+        private let byteLimit: Int
+        private var nextSuffix: [String: Int] = [:]
+        private var used = Set<String>()
+
+        init(directory: URL) {
+            let nameLimit = pathconf(directory.path, Int32(_PC_NAME_MAX))
+            // 同时为目录后的斜杠与结尾零字节预留空间。
+            byteLimit = min(nameLimit > 0 ? nameLimit : 255, Int(PATH_MAX) - directory.path.utf8.count - 2)
         }
-        usedFileNames.insert(candidate.precomposedStringWithCanonicalMapping.lowercased())
-        return candidate
+
+        mutating func reserve(title: String) -> String {
+            let base = BookExportService.sanitizedExportFileName(title).precomposedStringWithCanonicalMapping
+            let first = fileName(base, number: 1)
+            let key = first.lowercased()
+            var number = nextSuffix[key, default: 1]
+            while true {
+                let candidate = number == 1 ? first : fileName(base, number: number)
+                number += 1
+                // 已有名为「书名 2」的书、截短和不同大小写都可能与自动后缀冲突。
+                if used.insert(candidate.lowercased()).inserted {
+                    nextSuffix[key] = number
+                    return candidate
+                }
+            }
+        }
+
+        private func fileName(_ base: String, number: Int) -> String {
+            let suffix = number == 1 ? ".txt" : " \(number).txt"
+            let limit = byteLimit - suffix.utf8.count
+            var end = base.startIndex
+            var bytes = 0
+            while end < base.endIndex {
+                let next = base.index(after: end)
+                bytes += base[end..<next].utf8.count
+                guard bytes <= limit else { break }
+                end = next
+            }
+            return (end == base.startIndex ? "_" : String(base[..<end])) + suffix
+        }
     }
 
     private static func sanitizedExportFileName(_ fileName: String) -> String {
         let illegalCharacters = CharacterSet(charactersIn: "/\\?%*|\"<>:")
             .union(.newlines)
-            .union(.controlCharacters)
+            // 格式控制字符中的连接符参与 Emoji 与文字组合，不能在截断前拆散字形。
+            .union(.controlCharacters.subtracting(CharacterSet(charactersIn: "\u{200C}\u{200D}")))
         let sanitized = fileName
             .components(separatedBy: illegalCharacters)
             .joined(separator: "_")

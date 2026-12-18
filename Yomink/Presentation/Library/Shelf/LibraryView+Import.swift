@@ -12,7 +12,7 @@ extension LibraryView {
     }
 
     var isShelfAtFront: Bool {
-        activeRoute == nil && activeReaderBook == nil && pendingReaderBook == nil
+        activeRoute == nil && activeReaderBook == nil && pendingNavigation == nil
             && environment.localTextImport == nil && !isLocalTextImportActive
             && activeSheet == nil && !isImportPickerPresented && !isBatchImportPickerPresented
     }
@@ -71,8 +71,7 @@ extension LibraryView {
                         .foregroundColor(outcome.hasWarning ? .orange : .green)
                         .accessibilityHidden(true)
                     Text(outcome.title).lineLimit(1)
-                    Text(String(format: NSLocalizedString("import.batch.result.compact", comment: ""),
-                        outcome.summary.importedCount, outcome.summary.duplicateCount, outcome.summary.failedCount))
+                    Text(outcome.compactMessage)
                         .foregroundColor(.secondary).lineLimit(1).truncationMode(.tail)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -116,7 +115,7 @@ extension LibraryView {
                 repeat {
                     observedRevision = viewModel.batchRefreshRevision
                     guard !Task.isCancelled else { return }
-                    await viewModel.loadBooks(repository: services.libraryRepository, scope: selectedScope)
+                    await viewModel.reloadCurrentBooks(repository: services.libraryRepository)
                     guard !Task.isCancelled else { return }
                     // 查询完成后的变更交给列表/网格各自的系统快照队列，不再在此改动滚动偏移。
                     if observedRevision != viewModel.batchRefreshRevision {
@@ -126,7 +125,7 @@ extension LibraryView {
                 batchShelfReloadTask = nil
             }
         } else {
-            Task { await viewModel.loadBooks(repository: services.libraryRepository, scope: selectedScope) }
+            Task { await viewModel.reloadCurrentBooks(repository: services.libraryRepository) }
         }
     }
 
@@ -147,7 +146,6 @@ extension LibraryView {
         activeRoute = nil
     }
 
-    // Use the system type directly. A dynamic "txt" UTType can make Files keep
-    // .txt documents disabled on some iOS versions.
+    // 系统类型可让文件选择器正确启用 TXT 文件。
     static let txtContentType = UTType.plainText
 }

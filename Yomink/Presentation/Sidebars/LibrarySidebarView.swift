@@ -2,43 +2,16 @@ import SwiftUI
 
 struct LibrarySidebarView: View {
     let groups: [BookGroup]
-    let books: [Book]
+    let counts: LibraryCounts
     let selectedScope: LibraryScope
-    let settings: LibrarySettings?
+    let settings: LibrarySettings
     let onSelectScope: (LibraryScope) -> Void
     let onSettingsChanged: (LibrarySettings) -> Void
-    let onDisplayOptionChanged: () -> Void
     let onOpenGroupsPage: () -> Void
     let onOpenSettingsPage: () -> Void
 
-    @State private var librarySettings = LibrarySettings.default
-
-    init(
-        groups: [BookGroup] = [],
-        books: [Book] = [],
-        selectedScope: LibraryScope = .ungrouped,
-        settings: LibrarySettings? = nil,
-        onSelectScope: @escaping (LibraryScope) -> Void = { _ in },
-        onSettingsChanged: @escaping (LibrarySettings) -> Void = { _ in },
-        onDisplayOptionChanged: @escaping () -> Void = {},
-        onOpenGroupsPage: @escaping () -> Void = {},
-        onOpenSettingsPage: @escaping () -> Void = {}
-    ) {
-        self.groups = groups
-        self.books = books
-        self.selectedScope = selectedScope
-        self.settings = settings
-        self.onSelectScope = onSelectScope
-        self.onSettingsChanged = onSettingsChanged
-        self.onDisplayOptionChanged = onDisplayOptionChanged
-        self.onOpenGroupsPage = onOpenGroupsPage
-        self.onOpenSettingsPage = onOpenSettingsPage
-        _librarySettings = State(initialValue: settings ?? .default)
-    }
-
     var body: some View {
-        let counts = bookCounts
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             displayControls
 
             ScrollView {
@@ -103,9 +76,6 @@ struct LibrarySidebarView: View {
             .buttonStyle(.plain)
         }
         .background(SidebarStyle.background, ignoresSafeAreaEdges: [])
-        .onChange(of: settings) { nextSettings in
-            librarySettings = nextSettings ?? .default
-        }
     }
 
     private var displayControls: some View {
@@ -123,7 +93,7 @@ struct LibrarySidebarView: View {
                 toggleViewMode()
             } label: {
                 SidebarItemRow(
-                    localizedTitle: librarySettings.viewMode.toggleTargetTitle
+                    localizedTitle: settings.viewMode.toggleTargetTitle
                 )
             }
             .buttonStyle(.plain)
@@ -148,22 +118,10 @@ struct LibrarySidebarView: View {
 
     private var sortOrderSidebarTitle: LocalizedStringKey {
         if selectedScope == .favorites,
-           librarySettings.sortOrder == .importedAt {
+           settings.sortOrder == .importedAt {
             return "library.sort.favoriteAt"
         }
-        return librarySettings.sortOrder.sidebarTitle
-    }
-
-    private var bookCounts: (groups: [UUID: Int], ungrouped: Int, favorites: Int) {
-        var groups: [UUID: Int] = [:]
-        var ungrouped = 0
-        var favorites = 0
-        for book in books {
-            if let id = book.groupID { groups[id, default: 0] += 1 }
-            else { ungrouped += 1 }
-            if book.isFavorite { favorites += 1 }
-        }
-        return (groups, ungrouped, favorites)
+        return settings.sortOrder.sidebarTitle
     }
 
     private func title(_ name: String, count: Int) -> String {
@@ -171,21 +129,15 @@ struct LibrarySidebarView: View {
     }
 
     private func toggleViewMode() {
-        librarySettings.viewMode = librarySettings.viewMode == .list ? .grid : .list
-        notifyLibrarySettingsChanged(returningToShelf: true)
+        var next = settings
+        next.viewMode = settings.viewMode == .list ? .grid : .list
+        onSettingsChanged(next)
     }
 
     private func toggleSortOrder() {
-        librarySettings.sortOrder = librarySettings.sortOrder == .lastReadAt ? .importedAt : .lastReadAt
-        notifyLibrarySettingsChanged(returningToShelf: true)
-    }
-
-    private func notifyLibrarySettingsChanged(returningToShelf: Bool = false) {
-        let settings = librarySettings
-        onSettingsChanged(settings)
-        if returningToShelf {
-            onDisplayOptionChanged()
-        }
+        var next = settings
+        next.sortOrder = settings.sortOrder == .lastReadAt ? .importedAt : .lastReadAt
+        onSettingsChanged(next)
     }
 }
 

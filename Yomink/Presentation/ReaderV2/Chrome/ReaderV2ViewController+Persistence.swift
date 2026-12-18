@@ -7,11 +7,9 @@ extension ReaderV2ViewController {
         for pageModel: ReaderPageModel,
         immediately: Bool
     ) {
-        guard let progress = progressBridge?.readingProgress(from: pageModel) else {
+        guard !sessionEnded, let progress = progressBridge?.readingProgress(from: pageModel) else {
             return
         }
-        saveGeneration += 1
-        let generation = saveGeneration
         saveTask?.cancel()
         if immediately {
             persistProgress(progress)
@@ -21,7 +19,7 @@ extension ReaderV2ViewController {
             do {
                 try await Task.sleep(nanoseconds: 700_000_000)
                 try Task.checkCancellation()
-                guard let self, self.saveGeneration == generation else { return }
+                guard let self, !self.sessionEnded else { return }
                 self.persistProgress(progress)
             } catch is CancellationError {
             } catch {
@@ -31,14 +29,11 @@ extension ReaderV2ViewController {
     }
 
     private func persistProgress(_ progress: ReadingProgress, backgroundSave: ReaderBackgroundSaveTask? = nil) {
-        if progressWriter == nil {
-            progressWriter = ReaderProgressWriter(repository: repository, openedAt: openedAt)
-        }
-        let writing = progressWriter?.save(progress)
+        let writing = progressWriter.save(progress)
         Task {
             defer { backgroundSave?.end() }
             do {
-                try await writing?.value
+                try await writing.value
             } catch {
                 readerV2Logger.error("ReaderV2 save progress failed: \(error.localizedDescription, privacy: .public)")
             }
@@ -46,164 +41,84 @@ extension ReaderV2ViewController {
     }
 
     func saveProgressImmediately(pageModel: ReaderPageModel? = nil, protectingBackgroundSave: Bool = false) {
-        guard !isReflowingAutoRead, pageModel != nil || pendingModeRestoreRecord == nil else { return }
+        guard !sessionEnded, !isReflowingAutoRead, pageModel != nil || pendingModeRestoreRecord == nil else { return }
         if pageModel == nil { updateCurrentPageModelFromTopVisibleScrollAnchor() }
         guard let model = pageModel ?? currentPageModel,
               let progress = progressBridge?.readingProgress(from: model) else {
             return
         }
-        saveGeneration += 1
         saveTask?.cancel()
         persistProgress(progress, backgroundSave: protectingBackgroundSave ? ReaderBackgroundSaveTask() : nil)
     }
 
     func toggleBookmark() {
-        updateCurrentPageModelFromTopVisibleScrollAnchor()
-        updateBookmarkState()
-        guard let progress = currentReadingProgress(),
-              let currentPageModel,
-              chapters.indices.contains(currentPageModel.chapterIndex) else {
-            return
-        }
+        // 自动阅读到达书末时，完成进度和屏幕首行可能分属不同章节。
+        guard !sessionEnded, bookmarkTask == nil,
+              let model = (activeContainer as? ReaderScrollContainer)?.topVisiblePageModel() ?? currentPageModel,
+              let progress = progressBridge?.readingProgress(from: model),
+              let chapterID = progress.chapterID else { return }
+        updateBookmarkState(model: model, progress: progress)
 
-        if let currentBookmark {
-            removeBookmark(currentBookmark)
-        } else {
-            createBookmark(progress: progress, chapter: chapters[currentPageModel.chapterIndex])
+        let removing = currentBookmark
+        let preview = removing == nil ? bookmarkPreview(for: model) : ""
+        let repository = repository
+        let bookID = book.id
+        menuView.setBookmarkButtonEnabled(false)
+        bookmarkTask = Task { [weak self] in
+            defer {
+                self?.bookmarkTask = nil
+                if let self, !self.sessionEnded {
+                    self.menuView.setBookmarkButtonEnabled(true)
+                    self.updateBookmarkState()
+                }
+            }
+            do {
+                if let removing {
+                    try await repository.deleteBookmark(id: removing.id)
+                    self?.bookmarks.removeAll { $0.id == removing.id }
+                } else {
+                    let bookmark = try await repository.createBookmark(
+                        bookID: bookID, chapterID: chapterID, offset: Int(progress.chapterOffset), preview: preview
+                    )
+                    guard let self else { return }
+                    self.bookmarks.removeAll { $0.id == bookmark.id }
+                    self.bookmarks.insert(bookmark, at: 0)
+                }
+            } catch is CancellationError {
+            } catch {
+                readerV2Logger.error("ReaderV2 bookmark update failed: \(error.localizedDescription, privacy: .public)")
+                if let self, !self.sessionEnded { self.showError(error) }
+            }
         }
     }
 
     func toggleFavorite() {
-        favoriteTask?.cancel()
-
-        let previousBook = book
+        guard !sessionEnded, favoriteTask == nil else { return }
+        let previous = book.favoriteAt
         let shouldFavorite = !book.isFavorite
-        if shouldFavorite {
-            book.favoriteAt = Date()
-        } else {
-            book.favoriteAt = nil
-        }
+        book.favoriteAt = shouldFavorite ? Date() : nil
         menuView.setFavoriteButtonEnabled(false)
         updateFavoriteState()
 
         let repository = repository
         let bookID = book.id
         favoriteTask = Task { [weak self] in
-            do {
-                let updatedBook = try await repository.setBookFavorite(
-                    id: bookID,
-                    isFavorite: shouldFavorite
-                )
-                await MainActor.run {
-                    guard let self else {
-                        return
-                    }
-                    self.book = updatedBook
+            defer {
+                self?.favoriteTask = nil
+                if let self, !self.sessionEnded {
                     self.menuView.setFavoriteButtonEnabled(true)
                     self.updateFavoriteState()
                 }
-            } catch is CancellationError {
-                await MainActor.run {
-                    self?.menuView.setFavoriteButtonEnabled(true)
-                    self?.updateFavoriteState()
-                }
+            }
+            do {
+                let updated = try await repository.setBookFavorite(id: bookID, isFavorite: shouldFavorite)
+                // 收藏写入期间可能从详情页更新书名或简介，仅合并本次操作拥有的字段。
+                self?.book.favoriteAt = updated.favoriteAt
             } catch {
+                self?.book.favoriteAt = previous
+                guard !(error is CancellationError), let self, !self.sessionEnded else { return }
                 readerV2Logger.error("ReaderV2 favorite update failed: \(error.localizedDescription, privacy: .public)")
-                await MainActor.run {
-                    guard let self else {
-                        return
-                    }
-                    self.book = previousBook
-                    self.menuView.setFavoriteButtonEnabled(true)
-                    self.updateFavoriteState()
-                    self.showError(error)
-                }
-            }
-        }
-    }
-
-    private func removeBookmark(_ bookmark: Bookmark) {
-        let removedBookmarkIndex = bookmarks.firstIndex { $0.id == bookmark.id } ?? 0
-        bookmarkTask?.cancel()
-        currentBookmark = nil
-        bookmarks.removeAll { $0.id == bookmark.id }
-        menuView.setBookmarkButtonEnabled(false)
-        updateBookmarkState()
-
-        let repository = repository
-        bookmarkTask = Task { [weak self] in
-            do {
-                try await repository.deleteBookmark(id: bookmark.id)
-                await MainActor.run {
-                    self?.menuView.setBookmarkButtonEnabled(true)
-                    self?.updateBookmarkState()
-                }
-            } catch is CancellationError {
-                await MainActor.run {
-                    self?.menuView.setBookmarkButtonEnabled(true)
-                    self?.updateBookmarkState()
-                }
-            } catch {
-                readerV2Logger.error("ReaderV2 delete bookmark failed: \(error.localizedDescription, privacy: .public)")
-                await MainActor.run {
-                    guard let self else {
-                        return
-                    }
-                    self.bookmarks.removeAll { $0.id == bookmark.id }
-                    self.bookmarks.insert(
-                        bookmark,
-                        at: min(removedBookmarkIndex, self.bookmarks.count)
-                    )
-                    self.menuView.setBookmarkButtonEnabled(true)
-                    self.updateBookmarkState()
-                    self.showError(error)
-                }
-            }
-        }
-    }
-
-    private func createBookmark(
-        progress: ReadingProgress,
-        chapter: Chapter
-    ) {
-        bookmarkTask?.cancel()
-        menuView.setBookmarkButtonEnabled(false)
-
-        let repository = repository
-        let bookID = book.id
-        let offset = Int(progress.chapterOffset)
-        let preview = bookmarkPreview()
-        bookmarkTask = Task { [weak self] in
-            do {
-                let bookmark = try await repository.createBookmark(
-                    bookID: bookID,
-                    chapterID: chapter.id,
-                    offset: offset,
-                    preview: preview
-                )
-                await MainActor.run {
-                    guard let self else {
-                        return
-                    }
-                    self.menuView.setBookmarkButtonEnabled(true)
-                    self.bookmarks.removeAll { $0.id == bookmark.id }
-                    self.bookmarks.insert(bookmark, at: 0)
-                    self.updateBookmarkState()
-                }
-            } catch is CancellationError {
-                await MainActor.run {
-                    self?.menuView.setBookmarkButtonEnabled(true)
-                }
-            } catch {
-                readerV2Logger.error("ReaderV2 create bookmark failed: \(error.localizedDescription, privacy: .public)")
-                await MainActor.run {
-                    guard let self else {
-                        return
-                    }
-                    self.menuView.setBookmarkButtonEnabled(true)
-                    self.updateBookmarkState()
-                    self.showError(error)
-                }
+                self.showError(error)
             }
         }
     }
@@ -215,9 +130,8 @@ private final class ReaderBackgroundSaveTask {
 
     init() {
         identifier = UIApplication.shared.beginBackgroundTask(withName: "SaveReadingProgress") { [weak self] in
-            Task { @MainActor in
-                self?.end()
-            }
+            // UIKit 在主线程调用到期处理，返回前同步归还后台时间。
+            MainActor.assumeIsolated { self?.end() }
         }
     }
 
@@ -225,7 +139,8 @@ private final class ReaderBackgroundSaveTask {
         guard identifier != .invalid else {
             return
         }
-        UIApplication.shared.endBackgroundTask(identifier)
+        let current = identifier
         identifier = .invalid
+        UIApplication.shared.endBackgroundTask(current)
     }
 }

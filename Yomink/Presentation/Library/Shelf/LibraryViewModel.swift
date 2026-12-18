@@ -3,55 +3,68 @@ import UIKit
 
 @MainActor
 final class LibraryViewModel: ObservableObject {
-    @Published var books: [Book] = []
-    @Published var allBooks: [Book] = []
-    @Published var groups: [BookGroup] = []
-    @Published var settings = LibrarySettings.default
-    @Published private(set) var hasLoadedInitialData = false
+    @Published private(set) var snapshot: ShelfSnapshot?
+    @Published private(set) var settings = LibrarySettings.default
+    @Published private var requestedScope: LibraryScope?
+    private(set) var scopeRevision = 0
+
+    var books: [Book] { snapshot?.books ?? [] }
+    var groups: [BookGroup] { snapshot?.groups ?? [] }
+    var counts: LibraryCounts { snapshot?.counts ?? LibraryCounts() }
+    var currentScope: LibraryScope { snapshot?.scope ?? .ungrouped }
+    var hasLoadedInitialData: Bool { snapshot != nil }
+    var isChangingScope: Bool { requestedScope.map { $0 != currentScope } ?? false }
+
     @Published private(set) var initialLoadError: String?
-    @Published var selectedBookIDs: Set<UUID> = []
-    @Published var isSelectionMode = false
-    @Published var isImporting = false
+    @Published private(set) var selectedBookIDs: Set<UUID> = []
+    @Published private(set) var isSelecting = false
+    @Published private(set) var isImporting = false
     @Published private(set) var isCancellingImport = false
     @Published private(set) var isExporting = false
     @Published private(set) var isMutating = false
 
-    var isBusy: Bool { isMutating || isExporting || isImporting }
-    @Published var importErrorTitle: LocalizedStringKey = "library.error.title"
-    @Published var importErrorMessage: String?
-    @Published var importPreview: ImportBookPreview?
+    var isBusy: Bool { isMutating || isExporting || isImporting || isChangingScope }
+    @Published private(set) var importErrorTitle: LocalizedStringKey = "library.error.title"
+    @Published private(set) var importErrorMessage: String?
+    @Published private(set) var importPreview: ImportBookPreview?
     @Published private(set) var importTargetGroupID: UUID?
     @Published private(set) var batchImportProgress: ImportBatchProgress?
     @Published private(set) var batchImportFileName: String?
-    @Published private(set) var isBatchImporting = false
+    @Published private var batchJob: LibraryBatchImportJob?
+    var isBatchImporting: Bool { batchJob != nil }
     @Published private(set) var isBatchImportPaused = false
     @Published private(set) var showsBatchImportCard = false
     @Published private(set) var batchImportOutcome: LibraryBatchImportOutcome?
     @Published private(set) var batchRefreshRevision = 0
-    private var batchImportTask: Task<Void, Never>?
-    private var batchExpirationTask: Task<Void, Never>?
     private var batchShelfPublishTask: Task<Void, Never>?
-    private var batchJob: LibraryBatchImportJob?
-    private var batchPauseRequested = false
-    private var discardsBatchImportResult = false
-    private var batchBackgroundTask: UIBackgroundTaskIdentifier = .invalid
-    private var batchBackgroundSessionID: UUID?
     private var batchNeedsShelfRefresh = false
     private var isShelfVisible = true
     private var isApplicationActive = true
     private var loadGeneration = 0
-    private(set) var currentScope: LibraryScope = .all
+    private var previewTask: Task<Void, Never>?
+    private var hasInitialSettings = false
     private var settingsSaveTask: Task<Void, Never>?
     private var settingsSaveGeneration = 0
     private var persistedSettings = LibrarySettings.default
-    private var loadedSortOrder: LibrarySettings.SortOrder?
 
-    var isSelecting: Bool {
-        isSelectionMode
+    private let beginBackgroundTask: @MainActor (@escaping @MainActor () -> Void) -> UIBackgroundTaskIdentifier
+    private let endBackgroundTask: @MainActor (UIBackgroundTaskIdentifier) -> Void
+
+    init(
+        beginBackgroundTask: @escaping @MainActor (@escaping @MainActor () -> Void) -> UIBackgroundTaskIdentifier = { expire in
+            UIApplication.shared.beginBackgroundTask(withName: "YominkBatchImport") {
+                // UIKit 保证在主线程调用最终到期处理器，返回前必须归还本次后台时间。
+                MainActor.assumeIsolated { expire() }
+            }
+        },
+        endBackgroundTask: @escaping @MainActor (UIBackgroundTaskIdentifier) -> Void = { UIApplication.shared.endBackgroundTask($0) }
+    ) {
+        self.beginBackgroundTask = beginBackgroundTask
+        self.endBackgroundTask = endBackgroundTask
     }
 
     var hasFavoriteBooks: Bool {
-        allBooks.contains(where: \.isFavorite)
+        counts.favorites > 0
     }
 
     var selectionCountText: String {
@@ -101,166 +114,79 @@ final class LibraryViewModel: ObservableObject {
         }
     }
 
-    private func bootstrap(
-        repository: any LibraryRepository,
-        scope: LibraryScope
-    ) async {
-        currentScope = scope
+    func applyInitialSettings(_ settings: LibrarySettings) {
+        guard !hasInitialSettings, settingsSaveGeneration == 0 else { return }
+        hasInitialSettings = true
+        self.settings = settings
+        persistedSettings = settings
+    }
 
-        let generation = nextLoadGeneration()
-        let settingsGeneration = settingsSaveGeneration
+    // 先同步冻结旧列表上的操作，再发起异步读取。只有完整快照可以改变页面的操作语义。
+    func selectScope(_ scope: LibraryScope, repository: any ShelfRepository) {
+        let generation = beginLoad(scope)
+        Task { await fetchShelf(repository: repository, scope: scope, generation: generation) }
+    }
+
+    func loadBooks(repository: any ShelfRepository, scope: LibraryScope) async {
+        let generation = beginLoad(scope)
+        await fetchShelf(repository: repository, scope: scope, generation: generation)
+    }
+
+    private func beginLoad(_ scope: LibraryScope) -> Int {
+        if scope != (requestedScope ?? currentScope) { scopeRevision += 1 }
+        loadGeneration += 1
+        requestedScope = scope
         initialLoadError = nil
+        return loadGeneration
+    }
+
+    private func fetchShelf(repository: any ShelfRepository, scope: LibraryScope, generation: Int) async {
+        guard generation == loadGeneration else { return }
+        defer {
+            if generation == loadGeneration { requestedScope = nil }
+        }
         do {
-            async let fetchedSettings = repository.fetchLibrarySettings()
-            async let fetchedGroups = repository.fetchGroups()
-            let storedSettings = try await fetchedSettings
-            let settings = settingsSaveGeneration == 0 ? storedSettings : self.settings
-            async let fetchedAllBooks = repository.fetchBooks(
-                scope: .all,
-                sortOrder: settings.sortOrder
-            )
-            async let fetchedBooks = repository.fetchBooks(
+            let result = try await repository.fetchShelf(
                 scope: scope,
-                sortOrder: settings.sortOrder
+                sortOrder: settings.sortOrder,
+                includeLatest: snapshot == nil && settings.resumesLastBookOnLaunch
             )
-            let groups = try await fetchedGroups
-            let allBooks = try await fetchedAllBooks
-            let books = try await fetchedBooks
-            guard !Task.isCancelled, currentScope == scope, isCurrentLoadGeneration(generation) else {
-                return
+            guard generation == loadGeneration, !Task.isCancelled else { return }
+            let changedScope = currentScope != result.scope
+            snapshot = result
+            if changedScope {
+                exitSelection()
+            } else if !selectedBookIDs.isEmpty {
+                selectedBookIDs.formIntersection(result.books.lazy.map(\.id))
             }
-            // 设置读取开始后，用户的新选择优先于数据库旧快照。
-            if settingsSaveGeneration == settingsGeneration, settingsGeneration == 0 {
-                self.settings = settings
-                self.persistedSettings = settings
-            }
-            self.groups = groups
-            self.allBooks = allBooks
-            self.books = books
-            self.loadedSortOrder = settings.sortOrder
-            self.hasLoadedInitialData = true
-            pruneSelection()
         } catch is CancellationError {
         } catch {
-            guard !Task.isCancelled, currentScope == scope, isCurrentLoadGeneration(generation) else {
-                return
-            }
-            initialLoadError = error.localizedDescription
+            guard generation == loadGeneration, !Task.isCancelled else { return }
+            if snapshot == nil { initialLoadError = error.localizedDescription }
+            else { showError(error, title: "library.error.title") }
         }
     }
 
-    func loadBooks(
-        repository: any LibraryRepository,
-        scope: LibraryScope
-    ) async {
-        guard hasLoadedInitialData else {
-            await bootstrap(repository: repository, scope: scope)
-            return
-        }
-        currentScope = scope
-
-        let generation = nextLoadGeneration()
-        let sortOrder = settings.sortOrder
-        do {
-            async let fetchedGroups = repository.fetchGroups()
-            async let fetchedAllBooks = repository.fetchBooks(
-                scope: .all,
-                sortOrder: sortOrder
-            )
-            async let fetchedBooks = repository.fetchBooks(
-                scope: scope,
-                sortOrder: sortOrder
-            )
-            let groups = try await fetchedGroups
-            let allBooks = try await fetchedAllBooks
-            let books = try await fetchedBooks
-            guard !Task.isCancelled, currentScope == scope, isCurrentLoadGeneration(generation) else {
-                return
-            }
-            self.groups = groups
-            self.allBooks = allBooks
-            self.books = books
-            self.loadedSortOrder = sortOrder
-            self.hasLoadedInitialData = true
-            pruneSelection()
-        } catch is CancellationError {
-        } catch {
-            guard !Task.isCancelled, currentScope == scope, isCurrentLoadGeneration(generation) else {
-                return
-            }
-            hasLoadedInitialData = true
-            showError(error, title: "library.error.title")
-        }
+    func reloadCurrentBooks(repository: any ShelfRepository) async {
+        await loadBooks(repository: repository, scope: requestedScope ?? currentScope)
     }
 
-    private func reloadCurrentBooks(repository: any LibraryRepository) async {
-        await loadBooks(repository: repository, scope: currentScope)
-    }
-
-    func handleImportResult(
-        _ result: Result<[URL], Error>,
-        importService: ImportService,
-        targetGroupID: UUID?
-    ) {
-        guard !isImporting else {
-            return
-        }
-
-        switch result {
-        case let .success(urls):
-            guard let url = urls.first else {
-                return
-            }
-            _ = prepareImportPreview(
-                from: url,
-                importService: importService,
-                targetGroupID: targetGroupID
-            )
-        case let .failure(error):
-            showError(error, title: "import.error.title")
-        }
-    }
-
-    func handleBatchImportResult(
-        _ result: Result<[URL], Error>,
-        importService: ImportService,
-        targetGroupID: UUID?,
-        onCompleted: @escaping () -> Void
-    ) {
-        guard !isBatchImporting, !isImporting else {
-            return
-        }
-
-        switch result {
-        case let .success(urls):
-            guard let url = urls.first else {
-                return
-            }
-            // 在 picker 回调结束前取得访问范围，不能等待后台任务调度后再申请。
-            let directoryAccess = ImportDirectoryAccess(url: url)
-            startBatchImport(
-                directoryAccess: directoryAccess,
-                importService: importService,
-                targetGroupID: targetGroupID,
-                onCompleted: onCompleted
-            )
-        case let .failure(error):
-            showError(error, title: "import.error.title")
-        }
-    }
-
-    func loadIfNeededAfterPickerDismissal(
-        repository: any LibraryRepository,
-        scope: LibraryScope
-    ) {
-        Task {
-            await loadBooks(repository: repository, scope: scope)
-        }
+    func startBatchImport(from url: URL, importService: ImportService, targetGroupID: UUID?) {
+        guard !isBatchImporting, !isBusy else { return }
+        // 在选择器回调内取得目录权限，不能等到后台任务开始才申请。
+        let job = LibraryBatchImportJob(directoryAccess: ImportDirectoryAccess(url: url),
+                                        service: importService, targetGroupID: targetGroupID)
+        batchImportOutcome = nil
+        batchImportFileName = nil
+        showsBatchImportCard = true
+        batchImportProgress = ImportBatchProgress(phase: .scanning, processedCount: 0, totalCount: 0, currentFileName: nil)
+        batchJob = job
+        runBatchImport(job)
     }
 
     func beginSelection(with bookID: UUID) {
-        guard !isBusy, !isSelectionMode else { return }
-        isSelectionMode = true
+        guard !isBusy, currentScope != .favorites, !isSelecting else { return }
+        isSelecting = true
         selectedBookIDs = [bookID]
     }
 
@@ -275,19 +201,19 @@ final class LibraryViewModel: ObservableObject {
 
     func invertSelection() {
         guard !isBusy else { return }
-        isSelectionMode = true
+        isSelecting = true
         let visibleIDs = Set(books.map(\.id))
         selectedBookIDs = visibleIDs.subtracting(selectedBookIDs)
     }
 
     func exitSelection() {
-        isSelectionMode = false
+        isSelecting = false
         selectedBookIDs.removeAll()
     }
 
     func updateLibrarySettings(
         _ settings: LibrarySettings,
-        repository: any LibraryRepository
+        repository: any ShelfRepository
     ) {
         let previousSettings = self.settings
         guard settings != previousSettings else {
@@ -311,7 +237,7 @@ final class LibraryViewModel: ObservableObject {
                     return
                 }
                 // 比较列表实际采用的排序，连续保存外观等设置也不会漏掉先前的排序变更。
-                if loadedSortOrder != self.settings.sortOrder {
+                if snapshot?.sortOrder != self.settings.sortOrder {
                     await reloadCurrentBooks(repository: repository)
                 }
                 if isCurrentSettingsSaveGeneration(generation) {
@@ -326,7 +252,7 @@ final class LibraryViewModel: ObservableObject {
                     self.settings = persistedSettings
                 }
                 settingsSaveTask = nil
-                if loadedSortOrder != self.settings.sortOrder {
+                if snapshot?.sortOrder != self.settings.sortOrder {
                     await reloadCurrentBooks(repository: repository)
                 }
                 showError(error, title: "settings.error.title")
@@ -340,7 +266,7 @@ final class LibraryViewModel: ObservableObject {
 
     func moveSelectedBooks(
         to groupID: UUID?,
-        repository: any LibraryRepository
+        repository: any ShelfRepository
     ) {
         let ids = Set(books.filter { selectedBookIDs.contains($0.id) && $0.groupID != groupID }.map(\.id))
         guard !isBusy, !ids.isEmpty else {
@@ -360,7 +286,7 @@ final class LibraryViewModel: ObservableObject {
         }
     }
 
-    func toggleBookPin(_ book: Book, repository: any LibraryRepository) {
+    func toggleBookPin(_ book: Book, repository: any ShelfRepository) {
         guard !isBusy else { return }
         isMutating = true
         Task {
@@ -377,7 +303,7 @@ final class LibraryViewModel: ObservableObject {
     func setBookFavorite(
         id: UUID,
         isFavorite: Bool,
-        repository: any LibraryRepository
+        repository: any ShelfRepository
     ) {
         guard !isBusy else { return }
         isMutating = true
@@ -393,21 +319,19 @@ final class LibraryViewModel: ObservableObject {
     }
 
     func deleteBooks(
-        ids: Set<UUID>,
-        repository: any LibraryRepository,
+        _ deletion: PendingBookDeletion,
+        repository: any ShelfRepository,
         fileStore: AppFileStore
     ) {
-        let ids = ids.intersection(books.map(\.id))
-        guard !isBusy, !ids.isEmpty else {
-            return
-        }
+        guard !isBusy, currentScope != .favorites, scopeRevision == deletion.revision,
+              !deletion.ids.isEmpty, deletion.ids.isSubset(of: books.lazy.map(\.id)) else { return }
 
         isMutating = true
         Task {
             defer { isMutating = false }
             do {
                 try await BookDeletionService.deleteBooks(
-                    ids: Set(ids), fileStore: fileStore, repository: repository
+                    ids: deletion.ids, fileStore: fileStore, repository: repository
                 )
                 exitSelection()
                 await reloadCurrentBooks(repository: repository)
@@ -425,31 +349,28 @@ final class LibraryViewModel: ObservableObject {
         return try await BookExportService.prepareExport(for: selectedBooks, fileStore: fileStore)
     }
 
-    @discardableResult
     func prepareImportPreview(
         from url: URL,
         importService: ImportService,
-        targetGroupID: UUID?,
-        onFailure: @escaping () -> Void = {}
-    ) -> Bool {
-        guard !isImporting else {
-            return false
-        }
-
+        targetGroupID: UUID?
+    ) {
+        guard !isBusy else { return }
         showsBatchImportCard = false
         isImporting = true
         importTargetGroupID = targetGroupID
-        Task {
+        previewTask = Task {
             do {
-                importPreview = try await importService.previewImport(from: url)
+                let preview = try await importService.previewImport(from: url)
+                try Task.checkCancellation()
+                importPreview = preview
             } catch {
+                guard !Task.isCancelled else { return }
                 showError(error, title: "import.error.title")
                 importTargetGroupID = nil
-                onFailure()
             }
+            previewTask = nil
             isImporting = false
         }
-        return true
     }
 
     func presentBatchImportCard() {
@@ -495,72 +416,50 @@ final class LibraryViewModel: ObservableObject {
     }
 
     func cancelBatchImport() {
-        guard isBatchImporting, !isCancellingImport else { return }
+        guard let job = batchJob, !isCancellingImport else { return }
         isCancellingImport = true
-        batchPauseRequested = false
+        job.pauseRequested = false
         // 扫描还未进入逐本导入，取消后直接放弃，不留下取消汇总或顶部状态条。
-        discardsBatchImportResult = batchImportProgress?.phase == .scanning
-        if discardsBatchImportResult {
+        job.discardsResult = batchImportProgress?.phase == .scanning
+        if job.discardsResult {
             showsBatchImportCard = false
             batchImportProgress = nil
         }
-        if let task = batchImportTask { task.cancel() }
-        else if let job = batchJob {
-            batchImportTask = Task {
+        if let task = job.task { task.cancel() }
+        else {
+            job.task = Task {
                 let saved = await job.checkpoint.snapshot()
                 finishBatchImport(job: job, outcome: LibraryBatchImportOutcome(summary: saved.summary, wasCancelled: true))
             }
         }
     }
 
-    private func startBatchImport(
-        directoryAccess: ImportDirectoryAccess, importService: ImportService, targetGroupID: UUID?, onCompleted: @escaping () -> Void
-    ) {
-        guard !isBatchImporting else { return }
-        isBatchImporting = true
-        isCancellingImport = false
-        isBatchImportPaused = false
-        batchPauseRequested = false
-        discardsBatchImportResult = false
-        batchImportOutcome = nil
-        batchImportFileName = nil
-        showsBatchImportCard = true
-        batchImportProgress = ImportBatchProgress(phase: .scanning, processedCount: 0, totalCount: 0, currentFileName: nil)
-        let job = LibraryBatchImportJob(directoryAccess: directoryAccess, service: importService,
-            targetGroupID: targetGroupID, onCompleted: onCompleted)
-        batchJob = job
-        runBatchImport(job)
-    }
-
     private func runBatchImport(_ job: LibraryBatchImportJob) {
-        guard batchImportTask == nil, batchJob?.id == job.id else { return }
+        guard job.task == nil, batchJob === job else { return }
         isBatchImportPaused = false
-        batchPauseRequested = false
-        beginBatchBackgroundTask()
-        batchImportTask = Task(priority: .utility) {
+        job.pauseRequested = false
+        job.beginBackgroundTime(beginBackgroundTask, end: endBackgroundTask)
+        job.task = Task(priority: .utility) {
             do {
                 let summary = try await job.service.importBooks(in: job.directoryAccess.url,
                     targetGroupID: job.targetGroupID, checkpoint: job.checkpoint) { progress in
                     await MainActor.run {
-                        guard self.batchJob?.id == job.id, !self.isCancellingImport else { return }
-                        let previousCount = self.batchImportProgress?.importedCount ?? 0
+                        guard self.batchJob === job, !self.isCancellingImport else { return }
                         // 单本记账回调不带文件名，保留本批最近的书名，避免顶部闪回“正在导入”。
                         if progress.phase == .scanning { self.batchImportFileName = nil }
                         else if let name = progress.currentFileName { self.batchImportFileName = name }
                         self.batchImportProgress = progress
-                        if progress.importedCount > previousCount {
-                            self.batchNeedsShelfRefresh = true
-                            self.publishBatchShelfChanges()
-                        }
+                        self.recordShelfChanges(job: job, imported: progress.importedCount)
                     }
                 }
                 finishBatchImport(job: job, outcome: LibraryBatchImportOutcome(summary: summary))
             } catch is CancellationError {
                 let saved = await job.checkpoint.snapshot()
-                guard batchJob?.id == job.id else { return }
-                batchImportTask = nil
-                endBatchBackgroundTask()
-                if batchPauseRequested, !isCancellingImport {
+                guard batchJob === job else { return }
+                job.task = nil
+                job.endBackgroundTime()
+                if job.pauseRequested, !isCancellingImport {
+                    recordShelfChanges(job: job, imported: saved.summary.importedCount)
                     isBatchImportPaused = true
                     batchImportProgress = ImportBatchProgress(phase: saved.urls == nil ? .scanning : .importing, processedCount: saved.processedCount,
                         totalCount: saved.summary.totalCount, currentFileName: nil, importedCount: saved.summary.importedCount)
@@ -575,60 +474,32 @@ final class LibraryViewModel: ObservableObject {
         }
     }
 
+    private func recordShelfChanges(job: LibraryBatchImportJob, imported: Int) {
+        guard imported > job.reportedCount else { return }
+        job.reportedCount = imported
+        batchNeedsShelfRefresh = true
+        publishBatchShelfChanges()
+    }
+
     private func finishBatchImport(job: LibraryBatchImportJob, outcome: LibraryBatchImportOutcome) {
-        guard batchJob?.id == job.id else { return }
-        batchShelfPublishTask?.cancel()
-        batchShelfPublishTask = nil
-        endBatchBackgroundTask()
-        batchImportTask = nil
+        guard batchJob === job else { return }
+        job.endBackgroundTime()
+        job.task = nil
         batchJob = nil
-        isBatchImporting = false
         isBatchImportPaused = false
         isCancellingImport = false
-        batchPauseRequested = false
+        // 取消可能发生在落库之后、进度回调之前。只补发尚未记账的提交。
+        if outcome.summary.importedCount > job.reportedCount { batchNeedsShelfRefresh = true }
         batchImportProgress = nil
         batchImportFileName = nil
-        let shouldDiscardResult = discardsBatchImportResult
+        let shouldDiscardResult = job.discardsResult
             && outcome.summary.importedCount == 0
             && outcome.summary.duplicateCount == 0
-            && outcome.summary.failedCount == 0
-        discardsBatchImportResult = false
+            && outcome.summary.failedCount == 0 && outcome.summary.scanFailures.isEmpty
         batchImportOutcome = shouldDiscardResult ? nil : outcome
         if shouldDiscardResult { showsBatchImportCard = false }
         showsBatchImportCard = showsBatchImportCard && isShelfVisible
-        // 即使扫描取消前已有书入库，也必须刷新书架并完成外层回调。
-        batchNeedsShelfRefresh = true
         publishBatchShelfChanges(immediately: true)
-        job.onCompleted()
-    }
-
-    private func beginBatchBackgroundTask() {
-        guard batchBackgroundTask == .invalid else { return }
-        let sessionID = UUID()
-        batchBackgroundSessionID = sessionID
-        batchBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "YominkBatchImport") { [weak self] in
-            Task { @MainActor in
-                guard let self, self.batchBackgroundSessionID == sessionID else { return }
-                self.pauseBatchImportForBackgroundExpiration()
-            }
-        }
-    }
-
-    private func endBatchBackgroundTask() {
-        batchExpirationTask?.cancel()
-        batchExpirationTask = nil
-        batchBackgroundSessionID = nil
-        guard batchBackgroundTask != .invalid else { return }
-        let identifier = batchBackgroundTask
-        batchBackgroundTask = .invalid
-        UIApplication.shared.endBackgroundTask(identifier)
-    }
-
-    func pauseBatchImportForBackgroundExpiration() {
-        guard isBatchImporting else { endBatchBackgroundTask(); return }
-        if !isCancellingImport { batchPauseRequested = true }
-        // 等当前事务和取消清理退出后，由任务结束分支归还后台时间，不能带着文件锁挂起。
-        batchImportTask?.cancel()
     }
 
     func batchImportWillResignActive() {
@@ -636,30 +507,16 @@ final class LibraryViewModel: ObservableObject {
         isApplicationActive = false
     }
 
-    func batchImportDidEnterBackground() {
+    func batchImportDidEnterBackground(remaining: TimeInterval? = nil) {
         batchImportWillResignActive()
-        guard isBatchImporting else { return }
-        if batchBackgroundTask == .invalid { pauseBatchImportForBackgroundExpiration(); return }
-        let remaining = UIApplication.shared.backgroundTimeRemaining
-        guard remaining.isFinite, remaining < 86_400 else { return }
-        batchExpirationTask?.cancel()
-        let sessionID = batchBackgroundSessionID
-        // 提前停止接单，为在途事务退出保留时间；系统到期回调仍负责最后的取消通知。
-        batchExpirationTask = Task { [weak self] in
-            do { try await Task.sleep(nanoseconds: UInt64(max(0, remaining - 5) * 1_000_000_000)) }
-            catch { return }
-            guard let self, self.batchBackgroundSessionID == sessionID else { return }
-            self.pauseBatchImportForBackgroundExpiration()
-        }
+        batchJob?.schedulePause(remaining: remaining ?? UIApplication.shared.backgroundTimeRemaining)
     }
 
     func resumeBatchImportIfNeeded() {
         isApplicationActive = true
-        batchExpirationTask?.cancel()
-        batchExpirationTask = nil
+        batchJob?.cancelScheduledPause()
         publishBatchShelfChanges(immediately: true)
-        guard isBatchImporting, isBatchImportPaused, !isCancellingImport,
-              batchImportTask == nil, let job = batchJob else { return }
+        guard let job = batchJob, isBatchImportPaused, !isCancellingImport else { return }
         runBatchImport(job)
     }
 
@@ -676,22 +533,11 @@ final class LibraryViewModel: ObservableObject {
     }
 
     func clearImportPreview() {
+        previewTask?.cancel()
+        previewTask = nil
+        isImporting = false
         importPreview = nil
         importTargetGroupID = nil
-    }
-
-    private func pruneSelection() {
-        let visibleIDs = Set(books.map(\.id))
-        selectedBookIDs.formIntersection(visibleIDs)
-    }
-
-    private func nextLoadGeneration() -> Int {
-        loadGeneration += 1
-        return loadGeneration
-    }
-
-    private func isCurrentLoadGeneration(_ generation: Int) -> Bool {
-        generation == loadGeneration
     }
 
     private func isCurrentSettingsSaveGeneration(_ generation: Int) -> Bool {
@@ -699,13 +545,74 @@ final class LibraryViewModel: ObservableObject {
     }
 }
 
-private struct LibraryBatchImportJob {
-    let id = UUID()
+/// 批次持有自身的目录权限、检查点和运行任务。每次恢复只续借一段新的后台时间。
+@MainActor
+private final class LibraryBatchImportJob {
     let checkpoint = ImportBatchCheckpoint()
     let directoryAccess: ImportDirectoryAccess
     let service: ImportService
     let targetGroupID: UUID?
-    let onCompleted: () -> Void
+    var task: Task<Void, Never>?
+    var pauseRequested = false
+    var discardsResult = false
+    var reportedCount = 0
+    private var backgroundSessionID: UUID?
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private var expirationTask: Task<Void, Never>?
+    private var end: (@MainActor (UIBackgroundTaskIdentifier) -> Void)?
+
+    init(directoryAccess: ImportDirectoryAccess, service: ImportService, targetGroupID: UUID?) {
+        self.directoryAccess = directoryAccess
+        self.service = service
+        self.targetGroupID = targetGroupID
+    }
+
+    func beginBackgroundTime(
+        _ begin: @MainActor (@escaping @MainActor () -> Void) -> UIBackgroundTaskIdentifier,
+        end: @escaping @MainActor (UIBackgroundTaskIdentifier) -> Void
+    ) {
+        let id = UUID()
+        backgroundSessionID = id
+        self.end = end
+        backgroundTask = begin { [weak self] in
+            guard let self, self.backgroundSessionID == id else { return }
+            self.requestPause()
+            self.endBackgroundTime()
+        }
+    }
+
+    func endBackgroundTime() {
+        cancelScheduledPause()
+        backgroundSessionID = nil
+        let identifier = backgroundTask
+        backgroundTask = .invalid
+        if identifier != .invalid { end?(identifier) }
+        end = nil
+    }
+
+    private func requestPause() {
+        pauseRequested = true
+        task?.cancel()
+    }
+
+    func schedulePause(remaining: TimeInterval) {
+        guard backgroundTask != .invalid, remaining > 5 else { requestPause(); return }
+        guard remaining.isFinite, remaining < 86_400 else { return }
+        cancelScheduledPause()
+        let id = backgroundSessionID
+        // 提前暂停留出事务清理时间。系统最终到期时必须在回调返回前归还本次标识。
+        expirationTask = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: UInt64((remaining - 5) * 1_000_000_000)) }
+            catch { return }
+            guard let self, self.backgroundSessionID == id else { return }
+            self.requestPause()
+        }
+    }
+
+    func cancelScheduledPause() {
+        expirationTask?.cancel()
+        expirationTask = nil
+    }
 }
 
 struct LibraryBatchImportOutcome {
@@ -713,12 +620,20 @@ struct LibraryBatchImportOutcome {
     var wasCancelled = false
     var errorMessage: String? = nil
 
-    var hasWarning: Bool { wasCancelled || errorMessage != nil || summary.failedCount > 0 }
-    var hasDetails: Bool { errorMessage != nil || summary.failedCount > 0 }
+    var hasWarning: Bool { wasCancelled || hasDetails }
+    var hasDetails: Bool { errorMessage != nil || summary.failedCount > 0 || !summary.scanFailures.isEmpty }
 
     var title: String {
         NSLocalizedString(wasCancelled ? "import.batch.result.cancelled" :
             (errorMessage == nil ? "import.batch.result.title" : "import.error.title"), comment: "")
+    }
+
+    var compactMessage: String {
+        if !summary.scanFailures.isEmpty {
+            return String(format: NSLocalizedString("import.batch.scanFailures", comment: ""), summary.scanFailures.count)
+        }
+        return String(format: NSLocalizedString("import.batch.result.compact", comment: ""),
+                      summary.importedCount, summary.duplicateCount, summary.failedCount)
     }
 
     var summaryMessage: String {
@@ -726,6 +641,9 @@ struct LibraryBatchImportOutcome {
         if let errorMessage { messages.append(errorMessage) }
         messages.append(String(format: NSLocalizedString("import.batch.result.summary", comment: ""),
             summary.totalCount, summary.importedCount, summary.duplicateCount, summary.failedCount))
+        if !summary.scanFailures.isEmpty {
+            messages.append(compactMessage)
+        }
         return messages.joined(separator: "\n\n")
     }
 }

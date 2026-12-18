@@ -68,7 +68,7 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
     }
 
     private let bookID: UUID
-    private let repository: any LibraryRepository
+    private let repository: any ReaderRepository
     private let chapters: [Chapter]
     private let selectedChapterIndex: Int
     private let chapterByID: [UUID: Chapter]
@@ -118,7 +118,7 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
 
     init(
         bookID: UUID,
-        repository: any LibraryRepository,
+        repository: any ReaderRepository,
         chapters: [Chapter],
         selectedChapterIndex: Int,
         initialBookmarks: [Bookmark]? = nil,

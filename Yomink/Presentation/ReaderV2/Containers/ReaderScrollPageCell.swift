@@ -7,7 +7,6 @@ final class ReaderScrollPageCell: UITableViewCell {
     private(set) var textView = TextReadView(frame: .zero)
     private(set) var pageModel: ReaderPageModel?
     private var layout = ReaderLayout.notchedPhone
-    private var theme = ReaderTheme.standard
     private var textLeadingConstraint: NSLayoutConstraint?
     private var textTrailingConstraint: NSLayoutConstraint?
 
@@ -58,15 +57,10 @@ final class ReaderScrollPageCell: UITableViewCell {
         attributedText: NSAttributedString,
         pageModel: ReaderPageModel,
         layout: ReaderLayout,
-        theme: ReaderTheme,
-        chapterTitle _: String = "",
-        bookTitle _: String = "",
-        fullProgress _: Double = 0,
-        widgetVisibility _: ReaderSettings.WidgetVisibility = .default
+        theme: ReaderTheme
     ) {
         self.pageModel = pageModel
         self.layout = layout
-        self.theme = theme
         updateBackground(theme: theme)
         textLeadingConstraint?.constant = layout.leftMargin
         textTrailingConstraint?.constant = -layout.rightMargin
@@ -91,7 +85,6 @@ final class ReaderScrollPageCell: UITableViewCell {
     }
 
     func apply(theme: ReaderTheme) {
-        self.theme = theme
         updateBackground(theme: theme)
         textView.contentColor = theme.contentColor
     }

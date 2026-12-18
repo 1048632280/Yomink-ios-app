@@ -31,6 +31,32 @@ final class ImportPipelineTests: ReaderV2TestCase {
         XCTAssertFalse(didReadFile, "呈现回调不能影响原来的文件读取链路")
     }
 
+    @MainActor
+    func testPresentationReadinessWhenContainerIsMissingAndPresenterHasNotCleared() async throws {
+        final class DetachedPage: UIViewController {
+            var presenter: UIViewController?
+            override var presentingViewController: UIViewController? { presenter }
+            override var presentationController: UIPresentationController? { nil }
+        }
+        let readiness = LibraryPresentationReadiness()
+        let page = DetachedPage()
+        page.presenter = UIViewController()
+        let window = makeTestWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = page.presenter
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        window.addSubview(page.view)
+        var events: [Int] = []
+        readiness.afterDismissal(of: page) { events.append(1) }
+        await Task.yield()
+        XCTAssertTrue(events.isEmpty)
+        page.view.removeFromSuperview()
+        try await waitForImportUI { events == [1] }
+        readiness.afterDismissal(of: page) { events.append(2) }
+        readiness.afterDismissal(of: page) { events.append(3) }
+        try await waitForImportUI { events == [1, 3] }
+    }
+
     func testTextDecoderRecognizesUTF32BeforeUTF16AndLimitsDamagedUTF8() throws {
         let decoder = TXTTextDecoder()
         let little = Data([0xFF, 0xFE, 0, 0, 0xE0, 0x7A, 0, 0, 0, 0xF6, 1, 0])
@@ -119,14 +145,15 @@ final class ImportPipelineTests: ReaderV2TestCase {
     func testSharedImportMatchesInternalFormAndShelfHasNoRefreshControl() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
-        try await repository.saveLibrarySettings(LibrarySettings(viewMode: .list))
+        let model = LibraryViewModel()
+        model.applyInitialSettings(LibrarySettings(viewMode: .list))
         let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
         let source = fixture.fileStore.contentURL(for: fixture.book.id)
-        _ = try await service.importBook(from: source)
+        _ = try await service.importFixture(from: source)
         let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository, importService: service)
         let environment = AppEnvironment(bootstrapState: .ready(services), makeServices: { services })
         func views(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { views($0) } }
-        let root = UIHostingController(rootView: LibraryView().environmentObject(environment))
+        let root = UIHostingController(rootView: LibraryView(viewModel: model).environmentObject(environment))
         let window = makeTestWindow(frame: UIScreen.main.bounds)
         window.rootViewController = root
         window.makeKeyAndVisible()
@@ -166,7 +193,7 @@ final class ImportPipelineTests: ReaderV2TestCase {
         let preview = ImportBookPreview(sourceURL: source, fileName: source.lastPathComponent, title: "测试", author: nil, intro: nil)
         let internalRoot = UIHostingController(rootView: NativeLibraryReturnTestPage(state: state, screen: AnyView(
             ImportBookEditPage(preview: preview, importService: service, repository: repository,
-                               onImported: {}, onOpenExistingBook: { _ in })
+                               onCommitted: {}, onImported: {}, onOpenExistingBook: { _ in })
         )))
         let internalWindow = makeTestWindow(frame: UIScreen.main.bounds)
         internalWindow.rootViewController = internalRoot
@@ -266,10 +293,8 @@ final class ImportPipelineTests: ReaderV2TestCase {
         let root = try XCTUnwrap(window.rootViewController)
         defer { root.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
         var selection: LocalTextBookSelection?
-        let observer = NotificationCenter.default.addObserver(forName: .localTextBookSelected, object: nil, queue: .main) {
-            selection = $0.object as? LocalTextBookSelection
-        }
-        defer { NotificationCenter.default.removeObserver(observer) }
+        let subscription = delegate.environment.localTextBookSelections.sink { selection = $0 }
+        defer { subscription.cancel() }
         delegate.application(UIApplication.shared, open: source)
         delegate.application(UIApplication.shared, open: second)
         try await waitForImportUI { root.presentedViewController is UIAlertController }
@@ -477,6 +502,8 @@ final class ImportPipelineTests: ReaderV2TestCase {
     func testLocalTextUsesAppDelegateCopyDelivery() throws {
         XCTAssertNil(Bundle.main.object(forInfoDictionaryKey: "UIApplicationSceneManifest"))
         XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "LSSupportsOpeningDocumentsInPlace") as? Bool, false)
+        let types = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "CFBundleDocumentTypes") as? [[String: Any]])
+        XCTAssertEqual(types.flatMap { $0["LSItemContentTypes"] as? [String] ?? [] }, [LibraryView.txtContentType.identifier])
         let delegate = try XCTUnwrap(UIApplication.shared.delegate as? AppDelegate)
         XCTAssertNotNil(delegate.window?.rootViewController)
         XCTAssertTrue(delegate.responds(to: NSSelectorFromString("application:openURL:options:")))
@@ -496,8 +523,11 @@ final class ImportPipelineTests: ReaderV2TestCase {
             XCTAssertTrue(delegate.application(UIApplication.shared, didFinishLaunchingWithOptions: nil))
             let window = try XCTUnwrap(delegate.window)
             defer { window.rootViewController?.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
+            let remote = try XCTUnwrap(URL(string: "https://example.org/book.txt"))
+            XCTAssertFalse(delegate.application(UIApplication.shared, open: remote))
+            XCTAssertFalse(delegate.environment.receivedExternalDocument)
             XCTAssertTrue(delegate.application(UIApplication.shared, open: source))
-            XCTAssertNil(window.rootViewController?.presentedViewController, "系统回调不能同步弹窗，应先延迟")
+            XCTAssertNil(window.rootViewController?.presentedViewController, "系统回调不能同步弹窗，应等待宿主就绪")
             var confirmation: UIAlertController?
             for _ in 0..<500 {
                 confirmation = window.rootViewController?.presentedViewController as? UIAlertController
@@ -545,28 +575,35 @@ final class ImportPipelineTests: ReaderV2TestCase {
     }
 
     @MainActor
-    func testExternalImportInvalidatesDelayedReaderOpeningBeforeNavigationPush() async throws {
+    func testExternalImportInvalidatesPendingReaderOpeningBeforeNavigationPush() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
         let source = fixture.fileStore.contentURL(for: fixture.book.id)
-        let book = try await service.importBook(from: source)
+        let book = try await service.importFixture(from: source)
         let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository, importService: service)
         let environment = AppEnvironment(bootstrapState: .ready(services), makeServices: { services })
-        let root = UIHostingController(rootView: LibraryView().environmentObject(environment))
+        let model = LibraryViewModel()
+        let root = UIHostingController(rootView: LibraryView(viewModel: model).environmentObject(environment))
         let window = makeTestWindow(frame: UIScreen.main.bounds)
         window.rootViewController = root
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
         try await waitForImportUI { self.importNavigation(in: root) != nil }
         let preview = try await service.previewImport(from: source)
-        var released = false
-        NotificationCenter.default.post(name: .localTextBookSelected,
-            object: LocalTextBookSelection(book: book, onOpened: { released = true }))
+        var released = 0
+        model.prepareImportPreview(from: source, importService: service, targetGroupID: nil)
+        environment.localTextBookSelections.send(LocalTextBookSelection(book: book) { released += 1 })
         environment.receivedDocument()
         environment.localTextImport = LocalTextImportRoute(preview: preview,
             onImported: {}, onOpenExistingBook: { _ in }, onRemoved: {})
-        try await waitForImportUI { released && self.importNavigation(in: root)?.viewControllers.count == 2 }
+        try await waitForImportUI {
+            guard let navigation = self.importNavigation(in: root) else { return false }
+            return released == 1 && navigation.viewControllers.count == 2 && navigation.transitionCoordinator == nil
+                && self.importAction(in: navigation) != nil
+        }
+        XCTAssertNil(model.importPreview)
+        XCTAssertFalse(model.isImporting)
         func readers(_ controller: UIViewController) -> [ReaderV2ViewController] {
             (controller as? ReaderV2ViewController).map { [$0] } ?? controller.children.flatMap { readers($0) }
         }
@@ -579,7 +616,7 @@ final class ImportPipelineTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let originalService = ImportService(fileStore: fixture.fileStore, libraryRepository: base)
-        let original = try await originalService.importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let original = try await originalService.importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let target = try await base.createGroup(name: "导入目标")
         let moved = try await base.createGroup(name: "移动目标")
         let folder = fixture.fileStore.applicationSupportURL.appendingPathComponent("BatchInput", isDirectory: true)
@@ -591,8 +628,7 @@ final class ImportPipelineTests: ReaderV2TestCase {
         let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
         let model = LibraryViewModel()
         await model.loadBooks(repository: repository, scope: .all)
-        var completed = 0
-        model.handleBatchImportResult(.success([folder]), importService: service, targetGroupID: target.id) { completed += 1 }
+        model.startBatchImport(from: folder, importService: service, targetGroupID: target.id)
         try await waitForReviewGate(gate)
         XCTAssertTrue(model.isBatchImporting)
         XCTAssertFalse(model.isImporting)
@@ -600,7 +636,7 @@ final class ImportPipelineTests: ReaderV2TestCase {
         XCTAssertTrue(model.showsBatchImportCard)
         model.minimizeBatchImport()
         XCTAssertFalse(model.showsBatchImportCard)
-        model.handleBatchImportResult(.success([folder]), importService: service, targetGroupID: nil) { XCTFail("不能同时启动第二批") }
+        model.startBatchImport(from: folder, importService: service, targetGroupID: nil)
         await model.loadBooks(repository: repository, scope: .all)
         XCTAssertEqual(model.books.count, 2, "导入中仍可刷新书架，已提交书籍应可见")
         model.beginSelection(with: original.id)
@@ -613,7 +649,8 @@ final class ImportPipelineTests: ReaderV2TestCase {
         model.setBookFavorite(id: original.id, isFavorite: true, repository: repository)
         try await waitForImportUI { !model.isMutating }
         XCTAssertTrue(model.books.first { $0.id == original.id }?.isFavorite == true)
-        XCTAssertTrue(model.prepareImportPreview(from: folder.appendingPathComponent("2.txt"), importService: service, targetGroupID: nil))
+        model.prepareImportPreview(from: folder.appendingPathComponent("2.txt"), importService: service, targetGroupID: nil)
+        XCTAssertTrue(model.isImporting)
         try await waitForImportUI { !model.isImporting }
         XCTAssertNotNil(model.importPreview)
         XCTAssertNotNil(model.batchImportProgress, "单本预览不能清掉批量任务进度")
@@ -622,7 +659,8 @@ final class ImportPipelineTests: ReaderV2TestCase {
         let export = try await model.exportURLs(fileStore: fixture.fileStore)
         defer { try? FileManager.default.removeItem(at: export.directoryURL) }
         XCTAssertEqual(export.urls.count, 1)
-        model.deleteBooks(ids: [original.id], repository: repository, fileStore: fixture.fileStore)
+        model.deleteBooks(PendingBookDeletion(ids: [original.id], revision: model.scopeRevision),
+                          repository: repository, fileStore: fixture.fileStore)
         try await waitForImportUI { !model.isMutating }
         XCTAssertFalse(model.books.contains { $0.id == original.id })
         await model.loadBooks(repository: repository, scope: .group(moved.id))
@@ -630,7 +668,6 @@ final class ImportPipelineTests: ReaderV2TestCase {
         let revision = model.batchRefreshRevision
         await gate.release()
         try await waitForImportUI { !model.isBatchImporting }
-        XCTAssertEqual(completed, 1)
         XCTAssertEqual(model.batchImportOutcome?.summary.importedCount, 3)
         XCTAssertNil(model.importErrorMessage, "后台完成不能用 Alert 打断阅读或其他页面")
         XCTAssertFalse(model.showsBatchImportCard)
@@ -649,9 +686,8 @@ final class ImportPipelineTests: ReaderV2TestCase {
     func testBatchNativeAlertKeepsStatusVisibleAndSuccessfulSummaryOnlyHasDone() async throws {
         let fixture = try makeFileBackedBookFixture()
         let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
-        try await base.saveLibrarySettings(LibrarySettings(viewMode: .list))
         _ = try await ImportService(fileStore: fixture.fileStore, libraryRepository: base)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let hashGate = ModuleReviewGate()
         let insertGate = ModuleReviewGate()
         addTeardownBlock { await hashGate.release(); await insertGate.release() }
@@ -661,6 +697,7 @@ final class ImportPipelineTests: ReaderV2TestCase {
         let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository, importService: service)
         let environment = AppEnvironment(bootstrapState: .ready(services), makeServices: { services })
         let model = LibraryViewModel()
+        model.applyInitialSettings(LibrarySettings(viewMode: .list))
         let root = UIHostingController(rootView: LibraryView(viewModel: model).environmentObject(environment)
             .environment(\.scenePhase, .background).environment(\.dynamicTypeSize, .large))
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
@@ -686,7 +723,7 @@ final class ImportPipelineTests: ReaderV2TestCase {
         let folder = fixture.fileStore.applicationSupportURL.appendingPathComponent("BatchInput", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data("第一章\n真正原生的导入弹窗。".utf8).write(to: folder.appendingPathComponent("New.txt"))
-        model.handleBatchImportResult(.success([folder]), importService: service, targetGroupID: nil) {}
+        model.startBatchImport(from: folder, importService: service, targetGroupID: nil)
         try await waitForReviewGate(hashGate)
         try await waitForImportUI { alert(in: root) != nil && alert(in: root)?.isBeingPresented == false }
         let progressAlert = try XCTUnwrap(alert(in: root))
@@ -822,11 +859,10 @@ final class ImportPipelineTests: ReaderV2TestCase {
 
     @MainActor
     func testZeroFailureSummariesOnlyOfferDoneForSuccessDuplicatesAndMixedResults() async throws {
-        let book = makeBookFixture().book
         let cases = [
-            ImportBatchSummary(totalCount: 1, importedBooks: [book], duplicateBooks: [], failures: []),
-            ImportBatchSummary(totalCount: 1, importedBooks: [], duplicateBooks: [book], failures: []),
-            ImportBatchSummary(totalCount: 2, importedBooks: [book], duplicateBooks: [book], failures: [])
+            ImportBatchSummary(totalCount: 1, importedCount: 1, duplicateCount: 0, failures: []),
+            ImportBatchSummary(totalCount: 1, importedCount: 0, duplicateCount: 1, failures: []),
+            ImportBatchSummary(totalCount: 2, importedCount: 1, duplicateCount: 1, failures: [])
         ]
         for outcome in cases.flatMap({ [LibraryBatchImportOutcome(summary: $0), LibraryBatchImportOutcome(summary: $0, wasCancelled: true)] }) {
             let host = UIViewController()
@@ -850,8 +886,27 @@ final class ImportPipelineTests: ReaderV2TestCase {
         XCTAssertFalse(cancelled.summaryMessage.hasPrefix("\n"))
     }
 
+    @MainActor
+    func testDirectoryScanFailuresRemainSeparateFromBookCounts() throws {
+        let summary = ImportBatchSummary(totalCount: 1, importedCount: 1, duplicateCount: 0, failures: [],
+            scanFailures: [.init(fileName: "不可读取的文件夹", errorDescription: "无权限")])
+        let outcome = LibraryBatchImportOutcome(summary: summary)
+        XCTAssertTrue(outcome.hasWarning)
+        XCTAssertTrue(outcome.hasDetails)
+        XCTAssertEqual(summary.failedCount, 0)
+        let title = String(format: NSLocalizedString("import.batch.scanFailures", comment: ""), 1)
+        XCTAssertTrue(outcome.summaryMessage.contains(title))
+        let details = LibraryImportDetailsController(outcome: outcome)
+        details.loadViewIfNeeded()
+        XCTAssertEqual(details.tableView(details.tableView, titleForHeaderInSection: 1), title)
+        let row = details.tableView(details.tableView, cellForRowAt: IndexPath(row: 0, section: 1))
+        let text = try XCTUnwrap((row.contentConfiguration as? UIListContentConfiguration)?.text)
+        XCTAssertTrue(text.contains("不可读取的文件夹"))
+        XCTAssertTrue(text.contains("无权限"))
+    }
+
     func testEmptyBatchOnlyShowsStandardSummary() {
-        let empty = ImportBatchSummary(totalCount: 0, importedBooks: [], duplicateBooks: [], failures: [])
+        let empty = ImportBatchSummary(totalCount: 0, importedCount: 0, duplicateCount: 0, failures: [])
         let summary = String(format: NSLocalizedString("import.batch.result.summary", comment: ""), 0, 0, 0, 0)
         XCTAssertEqual(LibraryBatchImportOutcome(summary: empty).summaryMessage, summary)
         XCTAssertEqual(LibraryBatchImportOutcome(summary: empty, wasCancelled: true).summaryMessage, summary)
@@ -868,7 +923,6 @@ final class ImportPipelineTests: ReaderV2TestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data("第一章\n取消扫描后不应开始导入的正文".utf8).write(to: folder.appendingPathComponent("正文.txt"))
         let model = LibraryViewModel()
-        var completed = 0
         var completedFileNames: [String] = []
         let subscription = model.$batchImportProgress.sink { progress in
             if let progress, progress.phase == .importing, progress.processedCount > 0, progress.currentFileName == nil {
@@ -877,7 +931,7 @@ final class ImportPipelineTests: ReaderV2TestCase {
             }
         }
         defer { subscription.cancel() }
-        model.handleBatchImportResult(.success([folder]), importService: service, targetGroupID: nil) { completed += 1 }
+        model.startBatchImport(from: folder, importService: service, targetGroupID: nil)
         XCTAssertEqual(model.batchImportProgress?.phase, .scanning)
         model.cancelBatchImport()
         XCTAssertFalse(model.showsBatchImportCard)
@@ -887,23 +941,26 @@ final class ImportPipelineTests: ReaderV2TestCase {
         try await waitForImportUI { !model.isBatchImporting }
         XCTAssertNil(model.batchImportOutcome)
         XCTAssertNil(model.importErrorMessage)
-        XCTAssertEqual(completed, 1, "即使没有结果，取消清理结束也必须完成外层回调")
-        XCTAssertGreaterThan(model.batchRefreshRevision, 0)
+        XCTAssertEqual(model.batchRefreshRevision, 0, "取消扫描且无新增时不能刷新书架")
         let books = try await repository.fetchBooks(scope: .all, sortOrder: .importedAt)
         XCTAssertTrue(books.isEmpty)
-        model.handleBatchImportResult(.success([folder]), importService: service, targetGroupID: nil) { completed += 1 }
+        model.startBatchImport(from: folder, importService: service, targetGroupID: nil)
         try await waitForImportUI { !model.isBatchImporting }
         XCTAssertEqual(model.batchImportOutcome?.summary.importedCount, 1)
-        XCTAssertEqual(completed, 2)
+        XCTAssertEqual(model.batchRefreshRevision, 1)
         XCTAssertEqual(completedFileNames, ["正文.txt"])
         XCTAssertNil(model.batchImportFileName, "整批结束后清理书名，不能串到下一批")
+        model.startBatchImport(from: folder, importService: service, targetGroupID: nil)
+        try await waitForImportUI { !model.isBatchImporting }
+        XCTAssertEqual(model.batchImportOutcome?.summary.duplicateCount, 1)
+        XCTAssertEqual(model.batchRefreshRevision, 1, "全重复批次不必再刷新书架")
     }
 
     @MainActor
     func testNativeImportSummaryOpensScrollableDetailsWithEveryFailedName() async throws {
         let failures = (0..<60).map { ImportBatchFailure(fileName: "失败书籍 \($0).txt", errorDescription: $0.isMultiple(of: 2) ? "无法读取文件" : "文件内容为空") }
         let outcome = LibraryBatchImportOutcome(summary: ImportBatchSummary(totalCount: 60,
-            importedBooks: [], duplicateBooks: [], failures: failures))
+            importedCount: 0, duplicateCount: 0, failures: failures))
         let host = UIViewController()
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = host
@@ -957,7 +1014,7 @@ final class ImportPipelineTests: ReaderV2TestCase {
         let repository = ModuleReviewRepository(base: base, importInsertGate: gate, gatedImportFileName: "One.txt")
         let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
         let model = LibraryViewModel()
-        model.handleBatchImportResult(.success([folder]), importService: service, targetGroupID: nil) {}
+        model.startBatchImport(from: folder, importService: service, targetGroupID: nil)
         try await waitForReviewGate(gate)
         model.batchImportWillResignActive()
         let revision = model.batchRefreshRevision
@@ -995,7 +1052,7 @@ final class ImportPipelineTests: ReaderV2TestCase {
         for index in 0..<2 {
             try Data("第一章\n真实书架部分成功回归 \(index)".utf8).write(to: folder.appendingPathComponent("\(index).txt"))
         }
-        model.handleBatchImportResult(.success([folder]), importService: service, targetGroupID: nil) {}
+        model.startBatchImport(from: folder, importService: service, targetGroupID: nil)
         model.minimizeBatchImport()
         try await waitForReviewGate(gate)
         try await waitForImportUI { model.books.count == 1 }
@@ -1031,7 +1088,7 @@ final class ImportPipelineTests: ReaderV2TestCase {
             let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
             let model = LibraryViewModel()
             await model.loadBooks(repository: repository, scope: .all)
-            model.handleBatchImportResult(.success([folder]), importService: service, targetGroupID: nil) {}
+            model.startBatchImport(from: folder, importService: service, targetGroupID: nil)
             model.minimizeBatchImport()
             try await waitForReviewGate(gate)
             try await waitForImportUI { model.batchRefreshRevision > 0 }
@@ -1059,28 +1116,39 @@ final class ImportPipelineTests: ReaderV2TestCase {
             addTeardownBlock { await gate.release() }
             let repository = ModuleReviewRepository(base: base, importInsertGate: gate, gatedImportFileName: "1.txt")
             let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            let model = LibraryViewModel()
-            var completed = 0
-            model.handleBatchImportResult(.success([folder]), importService: service, targetGroupID: nil) { completed += 1 }
+            var ended: [UIBackgroundTaskIdentifier] = []
+            var expirations: [@MainActor () -> Void] = []
+            let model = LibraryViewModel(beginBackgroundTask: { expiration in
+                expirations.append(expiration)
+                return UIBackgroundTaskIdentifier(rawValue: numericCast(expirations.count))
+            }, endBackgroundTask: { ended.append($0) })
+            model.startBatchImport(from: folder, importService: service, targetGroupID: nil)
             try await waitForReviewGate(gate)
             XCTAssertEqual(model.batchImportProgress?.importedCount, 1)
             model.setShelfVisible(false)
-            model.batchImportDidEnterBackground()
+            model.batchImportDidEnterBackground(remaining: cancels ? 60 : 4)
+            let expire = try XCTUnwrap(expirations.first)
             if cancels { model.cancelBatchImport() }
-            else { model.pauseBatchImportForBackgroundExpiration() }
+            XCTAssertTrue(ended.isEmpty, "提前暂停应留出清理时间")
+            expire()
+            expire()
+            XCTAssertEqual(ended, [UIBackgroundTaskIdentifier(rawValue: 1)], "事务仍阻塞时必须归还一次后台时间")
             await gate.release()
             if !cancels {
                 try await waitForImportUI { model.isBatchImportPaused }
-                XCTAssertEqual(completed, 0)
+                XCTAssertNil(model.batchImportOutcome)
                 XCTAssertTrue(model.isBatchImporting)
                 XCTAssertFalse(model.isBusy)
                 XCTAssertEqual(model.batchImportProgress?.processedCount, 1)
                 try FileManager.default.removeItem(at: folder.appendingPathComponent("0.txt"))
                 try Data("不属于本批队列的文件".utf8).write(to: folder.appendingPathComponent("Later.txt"))
                 model.resumeBatchImportIfNeeded()
+                XCTAssertEqual(expirations.count, 2)
+                expire()
+                XCTAssertEqual(ended.count, 1, "旧回调不得终止已恢复的新会话")
             }
             try await waitForImportUI { !model.isBatchImporting }
-            XCTAssertEqual(completed, 1)
+            XCTAssertEqual(ended.count, cancels ? 1 : 2)
             XCTAssertEqual(model.batchImportOutcome?.wasCancelled, cancels)
             XCTAssertEqual(model.batchImportOutcome?.summary.importedCount, cancels ? 1 : 3)
             XCTAssertEqual(model.batchImportOutcome?.summary.duplicateCount, 0)
@@ -1100,7 +1168,7 @@ final class ImportPipelineTests: ReaderV2TestCase {
         let base = GRDBLibraryRepository(database: database)
         let initialService = ImportService(fileStore: fixture.fileStore, libraryRepository: base)
         let source = fixture.fileStore.contentURL(for: fixture.book.id)
-        let original = try await initialService.importBook(from: source)
+        let original = try await initialService.importFixture(from: source)
         try await database.writer.write { db in
             try db.execute(sql: "UPDATE books SET contentHash = NULL WHERE id = ?", arguments: [original.id.uuidString])
         }
@@ -1110,7 +1178,7 @@ final class ImportPipelineTests: ReaderV2TestCase {
         let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
         let cancelled = expectation(description: "取消的单本等待及时结束")
         let single = Task {
-            do { _ = try await service.findExistingBook(for: source); XCTFail("应取消当前等待") }
+            do { _ = try await service.importBookCheckingDuplicate(from: source); XCTFail("应取消当前等待") }
             catch { XCTAssertTrue(error is CancellationError) }
             cancelled.fulfill()
         }
@@ -1253,13 +1321,13 @@ final class ImportPipelineTests: ReaderV2TestCase {
         try Data(text.utf8).write(to: source)
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-        let imported = try await service.importBook(from: source)
+        let imported = try await service.importFixture(from: source)
         XCTAssertEqual(imported.intro, String(repeating: "首", count: 99) + "。")
         let loaded = try await repository.fetchBooks(scope: .all, sortOrder: .lastReadAt)
         XCTAssertEqual(loaded.first?.intro, imported.intro)
         let manualSource = source.deletingLastPathComponent().appendingPathComponent("manual.txt")
         try Data((text + "不同正文").utf8).write(to: manualSource)
-        let manual = try await service.importBook(from: manualSource,
+        let manual = try await service.importFixture(from: manualSource,
             metadata: ImportBookMetadata(title: "手填", author: nil, intro: "我的完整简介"))
         XCTAssertEqual(manual.intro, "我的完整简介")
     }

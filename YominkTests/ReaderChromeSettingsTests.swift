@@ -15,7 +15,7 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
         let repository = GRDBLibraryRepository(database: database)
         try await repository.saveReaderSettings(.default)
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let reader = ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: repository, onClose: {}, onStatusBarHiddenChange: { _ in })
         let window = makeTestWindow(frame: UIScreen.main.bounds)
         window.rootViewController = reader
@@ -62,6 +62,59 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
         XCTFail("最后一次阅读设置没有保存")
+    }
+
+    @MainActor
+    func testCrossModelSettingsCoalesceAndRecoverLastSuccessfulValue() async throws {
+        let database = try AppDatabase.inMemory()
+        let repository = GRDBLibraryRepository(database: database)
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: repository, readerSettingsSaveGate: gate)
+        try await database.writer.write { db in
+            try db.execute(sql: #"CREATE TRIGGER reject_last BEFORE UPDATE ON app_settings WHEN instr(NEW.value, '"fontSize":25') > 0 BEGIN SELECT RAISE(ABORT, '最后一次失败'); END"#)
+        }
+        let first = GlobalReaderSettingsModel(repository: delayed, initialSettings: .default)
+        let second = GlobalReaderSettingsModel(repository: delayed, initialSettings: .default)
+        var next = ReaderSettings.default
+        next.fontSize = 20
+        first.change(next)
+        try await waitForReviewGate(gate)
+        for size in 21...25 {
+            next.fontSize = Double(size)
+            second.change(next)
+        }
+        await gate.release()
+        await first.waitForPendingSaves()
+        let writes = await gate.entries
+        XCTAssertEqual(writes, 2)
+        XCTAssertEqual(second.settings.fontSize, 20)
+        XCTAssertNotNil(second.saveError)
+        let reopened = GlobalReaderSettingsModel(repository: repository)
+        await reopened.load()
+        XCTAssertEqual(reopened.settings.fontSize, 20)
+    }
+
+    @MainActor
+    func testSettingsFailureFromOlderScreenRestoresAnotherScreensCommittedValue() async throws {
+        let database = try AppDatabase.inMemory()
+        let repository = GRDBLibraryRepository(database: database)
+        let older = GlobalReaderSettingsModel(repository: repository, initialSettings: .default)
+        let newer = GlobalReaderSettingsModel(repository: repository, initialSettings: .default)
+        var next = ReaderSettings.default
+        next.fontSize = 21
+        newer.change(next)
+        await newer.waitForPendingSaves()
+        try await database.writer.write { db in
+            try db.execute(sql: "CREATE TRIGGER reject_edit BEFORE UPDATE ON app_settings BEGIN SELECT RAISE(ABORT, '保存失败'); END")
+        }
+        next.fontSize = 25
+        older.change(next)
+        await older.waitForPendingSaves()
+        XCTAssertNotNil(older.saveError)
+        XCTAssertEqual(older.settings.fontSize, 21)
+        let persisted = try await repository.fetchReaderSettings()
+        XCTAssertEqual(older.settings, persisted)
     }
 
     @MainActor
@@ -131,7 +184,7 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let reader = ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: repository,
             onClose: {}, onStatusBarHiddenChange: { _ in })
         let root = YominkHostingController(rootView: NavigationView {
@@ -144,10 +197,14 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
         try await waitForImportUI {
             reader.view.frame = window.bounds
             reader.view.layoutIfNeeded()
-            return reader.children.contains { ($0 as? any ReaderContainerProtocol)?.currentPageModel?.isNormal == true }
+            return reader.children.contains { ($0 as? any ReaderContainerProtocol)?.currentPageModel != nil }
         }
         XCTAssertFalse(reader.children.isEmpty)
-        for _ in 0..<10 { HostingControllerHomeIndicatorBridge.install(in: reader) }
+        for _ in 0..<10 { reader.refreshHomeIndicatorDeferralPreferences() }
+        XCTAssertTrue(root.readerGestureBridge.activeReader(in: root) === reader)
+        XCTAssertNil(root.childForScreenEdgesDeferringSystemGestures)
+        XCTAssertNil(root.childForHomeIndicatorAutoHidden)
+        XCTAssertFalse(root.prefersHomeIndicatorAutoHidden)
         XCTAssertEqual(root.preferredScreenEdgesDeferringSystemGestures, .bottom)
         let panel = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? ReaderV2SettingsPanelView }.first)
         panel.homeIndicatorSwitch.isOn = false
@@ -156,22 +213,36 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
         panel.homeIndicatorSwitch.isOn = true
         panel.homeIndicatorSwitch.sendActions(for: .valueChanged)
         XCTAssertEqual(root.preferredScreenEdgesDeferringSystemGestures, .bottom)
+        let alert = UIAlertController(title: "临时提示", message: nil, preferredStyle: .alert)
+        root.present(alert, animated: false)
+        XCTAssertNil(root.readerGestureBridge.activeReader(in: root))
+        alert.dismiss(animated: false)
+        XCTAssertEqual(root.preferredScreenEdgesDeferringSystemGestures, .bottom)
         reader.beginAppearanceTransition(false, animated: false)
         reader.endAppearanceTransition()
+        XCTAssertNil(root.readerGestureBridge.activeReader(in: root))
         XCTAssertEqual(root.preferredScreenEdgesDeferringSystemGestures, [])
+        reader.beginAppearanceTransition(true, animated: false)
+        reader.endAppearanceTransition()
+        XCTAssertEqual(root.preferredScreenEdgesDeferringSystemGestures, .bottom, "取消侧滑后恢复偏好")
     }
 
     @MainActor
-    func testHostingBridgeHonorsSeparateUIKitChildPolicies() {
+    func testHostingBridgeLeavesOtherHostsAndUIKitChildPoliciesUntouched() {
         let root = UIHostingController(rootView: Text("桥接策略测试"))
         root.loadViewIfNeeded()
         let container = SeparateSystemGesturePolicyTestController()
         root.addChild(container)
         root.view.addSubview(container.view)
         container.didMove(toParent: root)
-        HostingControllerHomeIndicatorBridge.install(in: container)
-        XCTAssertEqual(root.preferredScreenEdgesDeferringSystemGestures, .bottom)
-        XCTAssertTrue(root.childForHomeIndicatorAutoHidden === container)
+        let previousEdges = root.preferredScreenEdgesDeferringSystemGestures
+        let previousChild = root.childForHomeIndicatorAutoHidden
+        let owner = YominkHostingController(rootView: Text("另一个窗口"))
+        owner.readerGestureBridge.update(container, visible: true)
+        XCTAssertNil(owner.readerGestureBridge.activeReader(in: owner))
+        XCTAssertEqual(root.preferredScreenEdgesDeferringSystemGestures, previousEdges)
+        XCTAssertTrue(root.childForHomeIndicatorAutoHidden === previousChild)
+        XCTAssertEqual(container.preferredScreenEdgesDeferringSystemGestures, .bottom)
         XCTAssertTrue(container.childForHomeIndicatorAutoHidden === container.homeChild)
         XCTAssertNil(container.childForScreenEdgesDeferringSystemGestures)
     }
@@ -181,7 +252,7 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         try await repository.saveReaderSettings(ReaderSettings(theme: .dark))
         let root = StatusBarCleanupTestHost()
         var reader: ReaderV2ViewController? = ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: repository,
@@ -199,7 +270,7 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
         try await waitForImportUI {
             reader?.view.frame = window.bounds
             reader?.view.layoutIfNeeded()
-            return reader?.children.contains { ($0 as? any ReaderContainerProtocol)?.currentPageModel?.isNormal == true } == true
+            return reader?.children.contains { ($0 as? any ReaderContainerProtocol)?.currentPageModel != nil } == true
                 && root.readerStyle == .lightContent
         }
         // 不派发离场回调，模拟路由直接拆卸后销毁，根宿主仍在窗口上。
@@ -323,7 +394,7 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
         let bridge = ReaderProgressBridge(book: fixture.book, chapters: fixture.chapters)
         let page = ReaderPageModel(
             chapterCount: 2, chapterIndex: 1, pageCount: 2, pageIndex: 1,
-            chapterProgress: 1, usesPageIndex: true, originalByteOffset: 100
+            chapterProgress: 1, originalByteOffset: 100
         )
         let progress = try XCTUnwrap(bridge.readingProgress(from: page))
         XCTAssertEqual(bridge.chapterProgress(from: page), 0.5, accuracy: 0.0001)
@@ -389,12 +460,11 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
     }
 
     @MainActor
-    func testReaderPageViewControllerUpdatesReaderWidgets() {
+    func testReaderPageViewControllerUpdatesReaderWidgets() throws {
         let manager = PaibanManager(layout: .notchedPhone, theme: .standard)
-        let result = manager.divideText(
-            readerV2LongText(repeating: 4),
+        let result = try manager.divideText(
+            ReaderTextFilter.identityFilteredText(for: readerV2LongText(repeating: 4)),
             chapterTitle: "章节标题",
-            chapterIndex: 0,
             pageSize: CGSize(width: 260, height: 360)
         )
         guard let page = result.pages.first else {
@@ -406,8 +476,7 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
             chapterIndex: 0,
             pageCount: result.pageCount,
             pageIndex: 0,
-            chapterProgress: 0,
-            usesPageIndex: true
+            chapterProgress: 0
         )
         var visibility = ReaderSettings.WidgetVisibility.default
         visibility.time = true
@@ -502,12 +571,10 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
             showTime: true,
             showBatteryView: true,
             showBatteryLabel: true,
-            showChapterTitle: true,
             showPageProgress: true,
             showFullProgress: false
         )
         widget.updateContent(
-            chapterTitle: "Chapter",
             pageIndex: 0,
             pageCount: 1,
             fullProgress: 0
@@ -530,12 +597,10 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
             showTime: true,
             showBatteryView: true,
             showBatteryLabel: true,
-            showChapterTitle: true,
             showPageProgress: true,
             showFullProgress: false
         )
         widget.updateContent(
-            chapterTitle: "Chapter",
             pageIndex: 0,
             pageCount: 1,
             fullProgress: 0
@@ -557,12 +622,10 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
             showTime: true,
             showBatteryView: true,
             showBatteryLabel: true,
-            showChapterTitle: true,
             showPageProgress: true,
             showFullProgress: false
         )
         widget.updateContent(
-            chapterTitle: "Chapter",
             pageIndex: 0,
             pageCount: 1,
             fullProgress: 0
@@ -597,10 +660,10 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
             footer.frame = CGRect(x: 0, y: 0, width: width, height: 14)
             for showsLeft in [false, true] {
                 footer.updateSettings(showTime: showsLeft, showBatteryView: showsLeft,
-                    showBatteryLabel: showsLeft, showChapterTitle: true,
+                    showBatteryLabel: showsLeft,
                     showPageProgress: true, showFullProgress: true)
                 for count in [1, 1_000_000] {
-                    footer.updateContent(chapterTitle: "章节", pageIndex: count - 1, pageCount: count, fullProgress: 0.9999)
+                    footer.updateContent(pageIndex: count - 1, pageCount: count, fullProgress: 0.9999)
                     footer.layoutIfNeeded()
                     let right = footer.progressLabel.frame
                     XCTAssertEqual(right.maxX, width, accuracy: 0.1)
@@ -640,6 +703,14 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
         var chromeOnlyChanged = settings
         chromeOnlyChanged.keepScreenAwake.toggle()
         XCTAssertFalse(ReaderThemeManager.needsRepagination(from: settings, to: chromeOnlyChanged))
+
+        var changed = settings
+        changed.layoutPreset = .custom
+        changed.customLayoutValues = settings.effectiveLayout
+        changed.customLayoutValues?.widgetBottomMargin += 5
+        XCTAssertFalse(ReaderThemeManager.needsRepagination(from: settings, to: changed))
+        changed.customLayoutValues?.bodyLineSpacing += 1
+        XCTAssertTrue(ReaderThemeManager.needsRepagination(from: settings, to: changed))
     }
 
     @MainActor
@@ -783,15 +854,15 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
             panel.setSettings(settings)
             panel.layoutControl.selectedSegmentIndex = try XCTUnwrap(ReaderSettings.LayoutPreset.allCases.firstIndex(of: .custom))
             panel.layoutControl.sendActions(for: .valueChanged)
-            XCTAssertEqual(emitted?.customLayoutValues, ReaderThemeManager.layoutValues(from: settings))
+            XCTAssertEqual(emitted?.customLayoutValues, settings.effectiveLayout)
         }
         func descendants(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { descendants($0) } }
         let buttons = descendants(panel).compactMap { $0 as? ReaderV2SettingsPanelView.LayoutAdjustmentButton }
-        XCTAssertEqual(buttons.count, ReaderV2SettingsPanelView.LayoutAdjustment.allCases.count * 2)
+        XCTAssertEqual(buttons.count, ReaderSettings.LayoutAdjustment.allCases.count * 2)
         for direction in [-1.0, 1.0] {
             var settings = ReaderSettings.default
             var values = ReaderSettings.LayoutValues.standard
-            for adjustment in ReaderV2SettingsPanelView.LayoutAdjustment.allCases { adjustment.apply(delta: direction * 10_000, to: &values) }
+            for adjustment in ReaderSettings.LayoutAdjustment.allCases { adjustment.apply(delta: direction * 10_000, to: &values) }
             settings.layoutPreset = .custom
             settings.customLayoutValues = values
             settings.fontSize = direction < 0 ? ReaderSettings.minimumFontSize : ReaderSettings.maximumFontSize
@@ -845,12 +916,11 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
         var events: [String] = []
         var values: [Double] = []
         menu.onProgressSliderBegan = { events.append("开始") }
-        menu.onProgressSliderChanged = { _ in events.append("预览") }
         menu.onProgressSliderFinished = { values.append($0); events.append("提交") }
-        menu.updateProgress(chapterTitle: "章节", chapterProgress: 0.2, globalProgress: 0.1, pageIndex: 1, pageCount: 8)
+        menu.updateProgress(chapterProgress: 0.2, pageIndex: 1, pageCount: 8)
         menu.progressSlider.value = 0.6
         menu.progressSlider.sendActions(for: .valueChanged)
-        XCTAssertEqual(events, ["开始", "预览", "提交"])
+        XCTAssertEqual(events, ["开始", "提交"])
         XCTAssertEqual(values.first ?? -1, 0.6, accuracy: 0.0001)
         menu.progressSlider.sendActions(for: .touchUpInside)
         XCTAssertEqual(values.count, 1)
@@ -867,7 +937,7 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
         let menu = ReaderV2MenuView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         var finished = 0
         menu.onProgressSliderFinished = { _ in finished += 1 }
-        menu.updateProgress(chapterTitle: "第一章", chapterProgress: 0.2, globalProgress: 0.1, pageIndex: 1, pageCount: 8)
+        menu.updateProgress(chapterProgress: 0.2, pageIndex: 1, pageCount: 8)
         menu.setMenuVisible(true, animated: false)
         menu.progressSlider.sendActions(for: .touchDown)
         menu.progressSlider.value = 0.8
@@ -923,7 +993,7 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
         try Data(("第一章 开始\n" + String(repeating: "这是连续滚动的正文，用于验证原始阅读位置。\n", count: 450)
             + "第二章 继续\n" + String(repeating: "后续正文。\n", count: 100)).utf8).write(to: source)
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
-        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository).importBook(from: source)
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository).importFixture(from: source)
         let chapters = try await repository.fetchChapters(bookID: book.id)
         XCTAssertFalse(chapters.isEmpty, "必须先确认导入的章节存在，不能把数据问题报成界面等待超时")
         XCTAssertTrue(FileManager.default.fileExists(atPath: try fixture.fileStore.url(forRelativePath: book.sourcePath).path))
@@ -951,7 +1021,7 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
             reader.view.setNeedsLayout()
             reader.view.layoutIfNeeded()
             guard let container = reader.children.compactMap({ $0 as? ReaderScrollContainer }).first else { return false }
-            return container.currentPageModel?.isNormal == true && !container.sections.isEmpty
+            return container.currentPageModel != nil && !container.sections.isEmpty
                 && container.tableView.indexPathsForVisibleRows?.isEmpty == false
         }
         let container = try XCTUnwrap(reader.children.compactMap { $0 as? ReaderScrollContainer }.first)
@@ -969,12 +1039,12 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
             XCTAssertTrue(table.cellForRow(at: first) === cell)
             XCTAssertEqual(table.contentOffset.y, offset.y, accuracy: 0.1)
         }
-        let pages = container.sections.flatMap(\.pageModels)
+        let pages = container.sections.flatMap(\.rows).map(\.model)
         for _ in 0..<2 {
             menu.darkModeButton.sendActions(for: .touchUpInside)
             XCTAssertTrue(table.cellForRow(at: first) === cell)
             XCTAssertEqual(table.contentOffset.y, offset.y, accuracy: 0.1)
-            XCTAssertEqual(container.sections.flatMap(\.pageModels), pages)
+            XCTAssertEqual(container.sections.flatMap(\.rows).map(\.model), pages)
         }
         XCTAssertEqual(panel.themeControl.selectedSegmentIndex, ReaderSettings.Theme.allCases.firstIndex(of: .paper))
         XCTAssertEqual(cell.textView.contentColor, ReaderThemeManager.theme(from: settings).contentColor)
@@ -1054,7 +1124,6 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
         var contentFilterCount = 0
         var pageTouchAreasCount = 0
         var progressBeganCount = 0
-        var changedProgress: Double?
         var finishedProgress: Double?
 
         menuView.onClose = {
@@ -1096,17 +1165,12 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
         menuView.onProgressSliderBegan = {
             progressBeganCount += 1
         }
-        menuView.onProgressSliderChanged = { progress in
-            changedProgress = progress
-        }
         menuView.onProgressSliderFinished = { progress in
             finishedProgress = progress
         }
         menuView.configure(bookTitle: "Book")
         menuView.updateProgress(
-            chapterTitle: "Chapter",
             chapterProgress: model.chapterProgress,
-            globalProgress: 0.42,
             pageIndex: model.pageIndex,
             pageCount: model.pageCount
         )
@@ -1157,6 +1221,7 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
         menuView.progressSlider.sendActions(for: .touchDown)
         menuView.progressSlider.value = 0.75
         menuView.progressSlider.sendActions(for: .valueChanged)
+        XCTAssertFalse(menuView.progressTooltipLabel.text?.isEmpty ?? true)
         menuView.progressSlider.sendActions(for: .touchUpInside)
 
         XCTAssertEqual(closeCount, 1)
@@ -1172,7 +1237,6 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
         XCTAssertEqual(contentFilterCount, 1)
         XCTAssertEqual(pageTouchAreasCount, 1)
         XCTAssertEqual(progressBeganCount, 1)
-        XCTAssertEqual(changedProgress ?? 0, 0.75, accuracy: 0.0001)
         XCTAssertEqual(finishedProgress ?? 0, 0.75, accuracy: 0.0001)
 
         menuView.updateBookmark(isBookmarked: true)
@@ -1217,7 +1281,7 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let state = LibraryDrawerNavigationTestState()
         state.drawerIsOpen = false
         let root = UIHostingController(rootView: ReaderCloseRouteTestPage(state: state, book: book,
@@ -1500,7 +1564,7 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         var hiddenChanges: [Bool] = []
         let reader = ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: repository,
                                             onClose: {}, onStatusBarHiddenChange: { hiddenChanges.append($0) })

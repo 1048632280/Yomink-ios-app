@@ -85,7 +85,7 @@ struct LocalTextImportRouteTestPage: View {
                         if let route, case let .ready(services) = environment.bootstrapState {
                             ImportBookEditPage(preview: route.preview, importService: services.importService,
                                                repository: services.libraryRepository,
-                                               onImported: route.onImported, onOpenExistingBook: route.onOpenExistingBook)
+                                               onCommitted: {}, onImported: route.onImported, onOpenExistingBook: route.onOpenExistingBook)
                                 .background(ImportNavigationLifetimeObserver(onRemoved: route.onRemoved).frame(width: 0, height: 0))
                                 .id(route.id)
                         }

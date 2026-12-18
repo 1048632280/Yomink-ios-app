@@ -11,10 +11,11 @@ extension ReaderV2ViewController {
         showLoading(true)
 
         loadTask?.cancel()
-        let settingsModel = settingsModel
         loadTask = Task { [weak self] in
             do {
-                await settingsModel?.waitForPendingSaves()
+                await ReaderProgressWriter.waitForPendingSave(repository: repository, bookID: bookID)
+                await GlobalReaderSettingsModel.waitForPendingSaves(repository: repository)
+                try Task.checkCancellation()
                 async let chapters = repository.fetchChapters(bookID: bookID)
                 async let progress = repository.fetchReadingProgress(bookID: bookID)
                 async let settings = repository.fetchReaderSettings()
@@ -68,7 +69,7 @@ extension ReaderV2ViewController {
         self.bookmarks = bookmarks
         self.filterRules = filterRules
         currentBookmark = nil
-        readerSettings = settings.normalized
+        readerSettings = settings
         let model = GlobalReaderSettingsModel(repository: repository, initialSettings: readerSettings)
         model.onSaveFailure = { [weak self] restored, message in
             guard let self else { return }
@@ -80,8 +81,6 @@ extension ReaderV2ViewController {
         }
         settingsModel = model
         refreshSettingsProjection()
-        paginationCache.removeAll()
-        loadedScrollChapterIndexes.removeAll()
         configureContainer(for: ReaderThemeManager.turnPageType(from: readerSettings))
         updateSystemAppearance()
         updateMenuState()
@@ -96,41 +95,6 @@ extension ReaderV2ViewController {
         recordBridge = adapter.recordBridge
         pendingInitialRecord = adapter.progressBridge.record(from: progress)
         openPendingInitialRecordIfPossible()
-    }
-
-    func resetReaderState() {
-        clearTextSelection()
-        loadTask?.cancel()
-        openTask?.cancel()
-        saveTask?.cancel()
-        favoriteTask?.cancel()
-        bookmarkTask?.cancel()
-        chapterPreloader.cancelAll()
-        stopAutoReading(animated: false, restoresEntryPageMode: false)
-        beginOpenOperation()
-        waitingAutoReadChapterIndex = nil
-        autoReadEntryPageMode = nil
-        isReflowingAutoRead = false
-        isRestoringAutoReadMode = false
-        pendingModeRestoreRecord = nil
-        scrollChapterFailures.removeAll()
-        chapters = []
-        chapterProvider = nil
-        progressBridge = nil
-        recordBridge = nil
-        bookmarks = []
-        currentBookmark = nil
-        filterRules = []
-        favoriteTask = nil
-        bookmarkTask = nil
-        paginationCache.removeAll()
-        loadedScrollChapterIndexes.removeAll()
-        currentPageModel = nil
-        pendingInitialRecord = nil
-        openingRecord = nil
-        progressWriter = nil
-        openedAt = Date()
-        lastPaginationSize = .zero
     }
 
     func currentPaginationSize(
@@ -181,7 +145,7 @@ extension ReaderV2ViewController {
         guard changed else {
             return
         }
-        let record = pendingInitialRecord == nil ? (openingRecord ?? recordForCurrentPage()) : nil
+        let record = pendingInitialRecord == nil ? (pagination.openingRecord ?? recordForCurrentPage()) : nil
         if autoReadController.isReading {
             saveProgressImmediately()
             autoReadController.pauseForPagination()
@@ -189,14 +153,10 @@ extension ReaderV2ViewController {
         }
         clearTextSelection()
         lastPaginationSize = size
-        openTask?.cancel()
-        chapterPreloader.cancelAll()
-        paginationCache.removeAll()
-        loadedScrollChapterIndexes.removeAll()
-        scrollChapterFailures.removeAll()
+        pagination.invalidateLayout()
         if let record {
             if isRestoringAutoReadMode { restoreEntryPageMode(record: record) }
-            else { open(record: record, animated: false) }
+            else { open(record: record) }
         } else if autoReadController.isReading {
             stopAutoReading(animated: false)
         }
@@ -208,16 +168,16 @@ extension ReaderV2ViewController {
             return
         }
         pendingInitialRecord = nil
-        open(record: record, animated: false)
+        open(record: record)
     }
 
     func open(
         record: ReaderRecord,
-        animated: Bool,
         showsLoading: Bool = true,
         closesMenuOnSuccess: Bool = false,
         onSuccess: (() -> Void)? = nil
     ) {
+        guard !sessionEnded else { return }
         cancelPendingAutoRead()
         if isRestoringAutoReadMode || pendingModeRestoreRecord != nil {
             restoreEntryPageMode(record: record) { [weak self] in
@@ -226,27 +186,20 @@ extension ReaderV2ViewController {
             }
             return
         }
-        waitingAutoReadChapterIndex = nil
-        scrollChapterFailures.removeAll()
         if autoReadController.isReading {
             if !isReflowingAutoRead { saveProgressImmediately() }
             autoReadController.pauseForPagination()
             isReflowingAutoRead = true
         }
-        beginOpenOperation(showsLoading: showsLoading)
-        let generation = openGeneration
-        // 首屏完成前还没有 currentPageModel，尺寸变化时必须沿用正在打开的原文锚点。
-        openingRecord = record
-        openTask?.cancel()
-        chapterPreloader.cancelAll()
-        if activeTurnPageType == .verticalContinuous {
-            loadedScrollChapterIndexes.removeAll()
-        }
-        openTask = Task { [weak self] in
+        // 首屏或重排中途改变尺寸时，保留未提交的原文锚点。
+        let generation = beginOpenOperation(record: record, showsLoading: showsLoading)
+        (activeContainer as? ReaderScrollContainer)?.cancelRestoration()
+        (activeContainer as? ReaderScrollContainer)?.cancelPendingPageStep()
+        pagination.openTask = Task { [weak self] in
             defer {
                 // 旧任务取消后不能清掉新一轮开书的锚点。
-                if let self, self.openGeneration == generation {
-                    self.openingRecord = nil
+                if let self, self.pagination.generation == generation {
+                    self.pagination.openingRecord = nil
                     self.showLoading(false)
                     self.presentSettingsSaveErrorIfNeeded()
                 }
@@ -257,14 +210,13 @@ extension ReaderV2ViewController {
                 }
                 let model = try await self.pageModel(from: record)
                 try Task.checkCancellation()
-                guard self.openGeneration == generation else {
+                guard self.pagination.generation == generation else {
                     return
                 }
+                self.pagination.openingRecord = nil
                 try self.display(
                     pageModel: model,
                     direction: .forward,
-                    animated: animated,
-                    savesProgress: true,
                     savesProgressImmediately: true
                 )
                 if closesMenuOnSuccess {
@@ -274,21 +226,15 @@ extension ReaderV2ViewController {
                 self.primeNextScrollChapterForAutoRead()
                 self.resumeAutoReadAfterPaginationIfPossible()
                 onSuccess?()
-                if showsLoading {
-                    self.showLoading(false)
-                }
             } catch is CancellationError {
-                if let self, self.openGeneration == generation, self.isReflowingAutoRead {
+                if let self, self.pagination.generation == generation, self.isReflowingAutoRead {
                     self.isReflowingAutoRead = false
                     self.stopAutoReading(animated: false)
                 }
             } catch {
                 guard let self,
-                      self.openGeneration == generation else {
+                      self.pagination.generation == generation else {
                     return
-                }
-                if showsLoading {
-                    self.showLoading(false)
                 }
                 self.isReflowingAutoRead = false
                 self.stopAutoReading(animated: false)
@@ -304,6 +250,7 @@ extension ReaderV2ViewController {
         }
         let chapterIndex = min(max(record.chapterIndex, 0), chapterProvider.chapterCount - 1)
         let result = try await divisionResult(forChapterAt: chapterIndex)
+        guard !result.pages.isEmpty else { throw ReaderV2Error.pageUnavailable }
         return pageModel(from: record, chapterIndex: chapterIndex, result: result)
     }
 
@@ -314,56 +261,41 @@ extension ReaderV2ViewController {
     ) -> ReaderPageModel {
         // 页数相同也不能证明排版相同，恢复位置统一依赖原文锚点。
         let pageIndex = result.pageIndex(for: record)
-        let offset = record.originalByteOffset ?? result.positionMap.flatMap { map -> Int? in
-            guard result.pages.indices.contains(pageIndex) else {
-                return nil
-            }
-            return map.originalByteOffset(atDisplayUTF16Index: result.pages[pageIndex].displayRange.location)
-        }
+        let offset = record.originalByteOffset ?? result.positionMap.originalByteOffset(
+            atDisplayUTF16Index: result.pages[pageIndex].displayRange.location
+        )
         return ReaderPageModel(
             chapterCount: chapterProvider?.chapterCount ?? chapters.count,
             chapterIndex: chapterIndex,
             pageCount: result.pageCount,
             pageIndex: pageIndex,
-            chapterProgress: offset.map { Double($0) / Double(max(chapters[chapterIndex].byteLength, 1)) }
-                ?? record.progress,
-            usesPageIndex: false,
-            pageStatus: .normal,
+            chapterProgress: Double(offset) / Double(max(chapters[chapterIndex].byteLength, 1)),
             originalByteOffset: offset
         )
     }
 
     private func divisionResult(forChapterAt index: Int) async throws -> ReaderDivisionResult {
-        if let cached = paginationCache[index] {
-            return cached
-        }
         guard let pageSize = currentPaginationSize() else {
             throw ReaderV2Error.layoutUnavailable
         }
 
-        let generation = openGeneration
-        let result: ReaderDivisionResult
-        if let preloaded = try await chapterPreloader.resultIfLoading(index) {
-            result = preloaded
-        } else {
-            result = try await makeDivisionResult(
-                forChapterAt: index,
-                pageSize: pageSize,
-                returnsHeights: activeTurnPageType == .verticalContinuous
-            )
+        let generation = pagination.generation
+        let returnsHeights = activeTurnPageType == .verticalContinuous
+        let result = try await pagination.result(for: index) { [weak self] in
+            guard let self else { throw CancellationError() }
+            return try await self.makeDivisionResult(forChapterAt: index, pageSize: pageSize, returnsHeights: returnsHeights)
         }
-        try Task.checkCancellation()
-        guard generation == openGeneration else {
+        guard generation == pagination.generation else {
             throw CancellationError()
         }
-        paginationCache[index] = result
         return result
     }
 
     func makeDivisionResult(
         forChapterAt index: Int,
         pageSize: CGSize,
-        returnsHeights: Bool
+        returnsHeights: Bool,
+        priority: TaskPriority = .userInitiated
     ) async throws -> ReaderDivisionResult {
         guard let chapterProvider,
               let chapter = chapterProvider.chapter(at: index) else {
@@ -373,23 +305,20 @@ extension ReaderV2ViewController {
         let currentLayout = layout
         let currentTheme = theme
         let chapterTitle = chapter.title
-        let task = Task.detached(priority: .userInitiated) {
+        let task = Task.detached(priority: priority) {
             try Task.checkCancellation()
             let rawText = try chapterProvider.text(forChapterAt: index)
             try Task.checkCancellation()
-            let text = ReaderTextFilter.readingFilteredText(
+            let text = try ReaderTextFilter.readingFilteredText(
                 rules: currentFilterRules,
                 to: rawText
             )
             let manager = PaibanManager(layout: currentLayout, theme: currentTheme)
-            let result = manager.divideText(
-                text.displayText,
+            let result = try manager.divideText(
+                text,
                 chapterTitle: chapterTitle,
-                chapterIndex: index,
                 pageSize: pageSize,
-                doubleColumn: false,
-                returnsHeights: returnsHeights,
-                sourceText: text
+                returnsHeights: returnsHeights
             )
             try Task.checkCancellation()
             return result
@@ -404,63 +333,36 @@ extension ReaderV2ViewController {
     func display(
         pageModel: ReaderPageModel,
         direction: ReaderPageTurnDirection,
-        animated: Bool,
-        savesProgress: Bool,
         savesProgressImmediately: Bool
     ) throws {
         clearTextSelection()
-        guard activeContainer != nil,
-              let pageController = makePageViewController(for: pageModel) else {
+        if let scroll = activeContainer as? ReaderScrollContainer {
+            guard let section = scrollSection(forChapterAt: pageModel.chapterIndex) else {
+                throw ReaderV2Error.pageUnavailable
+            }
+            scroll.reload(sections: [section], layout: layout, theme: theme,
+                          widgetVisibility: readerSettings.widgetVisibility)
+            scroll.display(pageModel: pageModel)
+        } else if let paged = activeContainer as? ReaderPageContainer,
+                  let controller = makePageViewController(for: pageModel) {
+            paged.display(pageModel: pageModel, pageController: controller, direction: direction)
+        } else {
             throw ReaderV2Error.pageUnavailable
         }
-        displayPreparedPage(pageModel, controller: pageController, direction: direction, animated: animated,
-            savesProgress: savesProgress, savesProgressImmediately: savesProgressImmediately)
-    }
-
-    func displayPreparedPage(
-        _ pageModel: ReaderPageModel, controller: ReaderPageViewController,
-        direction: ReaderPageTurnDirection, animated: Bool,
-        savesProgress: Bool, savesProgressImmediately: Bool
-    ) {
-        guard let activeContainer else { return }
-        if let scrollContainer = activeContainer as? ReaderScrollContainer {
-            ensureScrollChapterLoaded(pageModel.chapterIndex)
-            scrollContainer.reload(
-                sections: scrollSections(),
-                layout: layout,
-                theme: theme,
-                widgetVisibility: readerSettings.normalized.widgetVisibility
-            )
-        }
-        activeContainer.display(
-            pageModel: pageModel,
-            pageController: controller,
-            direction: direction,
-            animated: animated
-        )
         currentPageModel = pageModel
         prunePaginationCache()
         updateMenuState()
         if activeTurnPageType != .verticalContinuous {
             preloadAround(chapterIndex: pageModel.chapterIndex)
         }
-        if savesProgress {
-            saveProgress(
-                for: pageModel,
-                immediately: savesProgressImmediately
-            )
-        }
+        saveProgress(for: pageModel, immediately: savesProgressImmediately)
     }
 
     func makePageViewController(for pageModel: ReaderPageModel) -> ReaderPageViewController? {
-        guard let result = paginationCache[pageModel.chapterIndex],
+        guard let result = pagination.cache[pageModel.chapterIndex],
               result.pages.indices.contains(pageModel.pageIndex) else {
             return nil
         }
-        return makePageViewController(for: pageModel, result: result)
-    }
-
-    func makePageViewController(for pageModel: ReaderPageModel, result: ReaderDivisionResult) -> ReaderPageViewController {
         let controller = ReaderPageViewController()
         let fullProgress = progressBridge?.readingProgress(from: pageModel)?.globalProgress ?? 0
         controller.configure(
@@ -471,7 +373,7 @@ extension ReaderV2ViewController {
             chapterTitle: chapterTitle(at: pageModel.chapterIndex),
             bookTitle: book.title,
             fullProgress: fullProgress,
-            widgetVisibility: readerSettings.normalized.widgetVisibility
+            widgetVisibility: readerSettings.widgetVisibility
         )
         return controller
     }
@@ -480,26 +382,28 @@ extension ReaderV2ViewController {
         from pageModel: ReaderPageModel,
         delta: Int
     ) -> ReaderPageModel? {
+        guard pagination.openingRecord == nil, let chapter = pagination.cache[pageModel.chapterIndex],
+              chapter.pageCount == pageModel.pageCount else { return nil }
         let targetPageIndex = pageModel.pageIndex + delta
         if targetPageIndex >= 0,
            targetPageIndex < pageModel.pageCount {
             return makePageModel(
                 chapterIndex: pageModel.chapterIndex,
                 pageIndex: targetPageIndex,
-                pageCount: pageModel.pageCount
+                result: chapter
             )
         }
 
         let targetChapterIndex = pageModel.chapterIndex + delta
         guard chapters.indices.contains(targetChapterIndex),
-              let result = paginationCache[targetChapterIndex],
+              let result = pagination.cache[targetChapterIndex],
               result.pageCount > 0 else {
             return nil
         }
         return makePageModel(
             chapterIndex: targetChapterIndex,
             pageIndex: delta > 0 ? 0 : result.pageCount - 1,
-            pageCount: result.pageCount
+            result: result
         )
     }
 
@@ -522,286 +426,116 @@ extension ReaderV2ViewController {
         return makePageModel(
             chapterIndex: targetChapterIndex,
             pageIndex: delta > 0 ? 0 : result.pageCount - 1,
-            pageCount: result.pageCount
+            result: result
         )
     }
 
-    private func makePageModel(
-        chapterIndex: Int,
-        pageIndex: Int,
-        pageCount: Int
-    ) -> ReaderPageModel {
-        let result = paginationCache[chapterIndex]
-        let offset = result.flatMap { result -> Int? in
-            guard result.pages.indices.contains(pageIndex) else {
-                return nil
-            }
-            return result.positionMap?.originalByteOffset(
-                atDisplayUTF16Index: result.pages[pageIndex].displayRange.location
-            )
-        }
-        return ReaderPageModel(
-            chapterCount: chapters.count,
-            chapterIndex: chapterIndex,
-            pageCount: pageCount,
-            pageIndex: pageIndex,
-            chapterProgress: offset.map { Double($0) / Double(max(chapters[chapterIndex].byteLength, 1)) } ?? 0,
-            usesPageIndex: true,
-            pageStatus: .normal,
-            originalByteOffset: offset
-        )
-    }
-
-    private func makeScrollPageModel(
-        chapterIndex: Int,
-        pageIndex: Int,
-        pageCount: Int,
-        page: ReaderDivisionPage,
-        sourceLength: Int
-    ) -> ReaderPageModel {
-        let offset = paginationCache[chapterIndex]?.positionMap?.originalByteOffset(
-            atDisplayUTF16Index: page.displayRange.location
+    private func makePageModel(chapterIndex: Int, pageIndex: Int, result: ReaderDivisionResult) -> ReaderPageModel {
+        let offset = result.positionMap.originalByteOffset(
+            atDisplayUTF16Index: result.pages[pageIndex].displayRange.location
         )
         return ReaderPageModel(
-            chapterCount: chapters.count,
-            chapterIndex: chapterIndex,
-            pageCount: pageCount,
-            pageIndex: pageIndex,
-            chapterProgress: offset.map { Double($0) / Double(max(chapters[chapterIndex].byteLength, 1)) }
-                ?? contentProgress(for: page.displayRange.location, sourceLength: sourceLength),
-            usesPageIndex: false,
-            pageStatus: .normal,
+            chapterCount: chapters.count, chapterIndex: chapterIndex,
+            pageCount: result.pageCount, pageIndex: pageIndex,
+            chapterProgress: Double(offset) / Double(max(chapters[chapterIndex].byteLength, 1)),
             originalByteOffset: offset
         )
-    }
-
-    private func sourceLength(for result: ReaderDivisionResult) -> Int {
-        result.pages.reduce(0) { partial, page in
-            max(
-                partial,
-                page.sourceTextLength,
-                page.displayRange.location + page.displayRange.length
-            )
-        }
-    }
-
-    private func contentProgress(
-        for sourceLocation: Int,
-        sourceLength: Int
-    ) -> Double {
-        guard sourceLength > 0 else {
-            return 0
-        }
-        return ReaderPageModel.clampedProgress(
-            Double(max(sourceLocation, 0)) / Double(sourceLength)
-        )
-    }
-
-    func scrollSections() -> [ReaderScrollSection] {
-        let chapterIndexes = activeTurnPageType == .verticalContinuous
-            ? loadedScrollChapterIndexes
-            : paginationCache.keys.sorted()
-        return chapterIndexes.compactMap(scrollSection)
     }
 
     func scrollSection(forChapterAt chapterIndex: Int) -> ReaderScrollSection? {
-        guard let result = paginationCache[chapterIndex],
-              result.pageCount > 0 else {
-            return nil
-        }
-
-        let sourceLength = sourceLength(for: result)
-        let pageModels = result.pages.indices.map { pageIndex in
-            makeScrollPageModel(
-                chapterIndex: chapterIndex,
-                pageIndex: pageIndex,
-                pageCount: result.pageCount,
-                page: result.pages[pageIndex],
-                sourceLength: sourceLength
+        guard let result = pagination.cache[chapterIndex], !result.pages.isEmpty else { return nil }
+        let rows = result.pages.indices.map { index in
+            let model = makePageModel(chapterIndex: chapterIndex, pageIndex: index, result: result)
+            return ReaderScrollSection.Row(
+                page: result.pages[index], model: model,
+                fullProgress: progressBridge?.readingProgress(from: model)?.globalProgress ?? 0
             )
         }
-        let fallbackHeight = max(lastPaginationSize.height, view.bounds.height, 1)
-        let heights = result.pageHeights.count == result.pages.count
-            ? result.pageHeights
-            : Array(repeating: fallbackHeight, count: result.pages.count)
         return ReaderScrollSection(
-            chapterIndex: chapterIndex,
-            title: chapterTitle(at: chapterIndex),
-            items: result.pages.map(\.attributedText),
-            heights: heights,
-            pageModels: pageModels,
-            fullProgresses: pageModels.map { pageModel in
-                globalProgress(
-                    chapterIndex: pageModel.chapterIndex,
-                    chapterProgress: pageModel.chapterProgress
-                )
-            },
-            sourceRanges: result.pages.map(\.displayRange),
-            sourceLengths: Array(repeating: sourceLength, count: result.pages.count),
-            bookTitle: book.title,
-            positionMap: result.positionMap,
-            chapterByteLength: chapters[chapterIndex].byteLength
+            chapterIndex: chapterIndex, title: chapterTitle(at: chapterIndex),
+            rows: rows, positionMap: result.positionMap, chapterByteLength: chapters[chapterIndex].byteLength
         )
-    }
-
-    func insertLoadedScrollChapter(
-        _ chapterIndex: Int,
-        atBeginning: Bool
-    ) -> Bool {
-        guard chapters.indices.contains(chapterIndex),
-              !loadedScrollChapterIndexes.contains(chapterIndex) else {
-            return false
-        }
-        if atBeginning {
-            loadedScrollChapterIndexes.insert(chapterIndex, at: 0)
-        } else {
-            loadedScrollChapterIndexes.append(chapterIndex)
-        }
-        return true
-    }
-
-    func ensureScrollChapterLoaded(_ chapterIndex: Int) {
-        let insertsAtBeginning = loadedScrollChapterIndexes.first.map {
-            chapterIndex < $0
-        } ?? false
-        _ = insertLoadedScrollChapter(
-            chapterIndex,
-            atBeginning: insertsAtBeginning
-        )
-    }
-
-    func loadPreviousScrollChapterIfNeeded() {
-        guard !isReflowingAutoRead, !isRestoringAutoReadMode else { return }
-        guard activeTurnPageType == .verticalContinuous,
-              let first = loadedScrollChapterIndexes.first,
-              chapters.indices.contains(first - 1),
-              !chapterPreloader.isLoading(first - 1) else {
-            return
-        }
-        let previousChapterIndex = first - 1
-        let visibleFirst = (activeContainer as? ReaderScrollContainer)?.visibleChapterIndexes.min()
-            ?? currentPageModel?.chapterIndex ?? first
-        guard previousChapterIndex >= visibleFirst - 2 else { return }
-        if paginationCache[previousChapterIndex] != nil {
-            if let scroll = activeContainer as? ReaderScrollContainer,
-               scroll.tableView.contentOffset.y < -scroll.tableView.adjustedContentInset.top - 0.5 { return }
-            let inserted = insertLoadedScrollChapter(
-                previousChapterIndex,
-                atBeginning: true
-            )
-            if let scrollContainer = activeContainer as? ReaderScrollContainer {
-                if inserted,
-                   let section = scrollSection(forChapterAt: previousChapterIndex) {
-                    scrollContainer.prependSections([section]) { [weak self] in
-                        self?.schedulePaginationPrune()
-                    }
-                }
-            }
-            return
-        }
-        loadScrollChapter(previousChapterIndex, insertsAtBeginning: true)
     }
 
     @discardableResult
     func loadNextScrollChapterIfNeeded() -> Bool {
-        guard activeTurnPageType == .verticalContinuous, !isReflowingAutoRead, !isRestoringAutoReadMode,
-              let last = loadedScrollChapterIndexes.last ?? currentPageModel?.chapterIndex else {
-            return false
-        }
-        let nextChapterIndex = last + 1
-        let visibleLast = (activeContainer as? ReaderScrollContainer)?.visibleChapterIndexes.max()
-            ?? currentPageModel?.chapterIndex ?? last
-        guard nextChapterIndex <= visibleLast + 2,
-              chapters.indices.contains(nextChapterIndex) else {
-            return false
-        }
-        guard scrollChapterFailures[nextChapterIndex] == nil else { return false }
-        if chapterPreloader.isLoading(nextChapterIndex) {
-            return true
-        }
-        if paginationCache[nextChapterIndex] != nil {
-            let inserted = insertLoadedScrollChapter(
-                nextChapterIndex,
-                atBeginning: false
-            )
-            if let scrollContainer = activeContainer as? ReaderScrollContainer {
-                if inserted,
-                   let section = scrollSection(forChapterAt: nextChapterIndex) {
-                    scrollContainer.appendSections([section]) { [weak self] in
-                        self?.schedulePaginationPrune()
-                    }
-                }
-            }
-            return true
-        }
-        loadScrollChapter(
-            nextChapterIndex,
-            insertsAtBeginning: false
-        )
-        return true
+        loadScrollChapterIfNeeded(delta: 1)
     }
 
-    private func loadScrollChapter(
-        _ chapterIndex: Int,
-        insertsAtBeginning: Bool
-    ) {
-        let generation = openGeneration
-        guard !isReflowingAutoRead, !isRestoringAutoReadMode,
-              scrollChapterFailures[chapterIndex] == nil,
-              let pageSize = currentPaginationSize(for: .verticalContinuous) else { return }
-        chapterPreloader.load(chapterIndex) { [weak self] in
-            guard let self else { throw CancellationError() }
-            return try await self.makeDivisionResult(
-                forChapterAt: chapterIndex, pageSize: pageSize, returnsHeights: true
-            )
-        } onLoaded: { [weak self] result in
-            guard let self, self.openGeneration == generation else { return }
-            self.paginationCache[chapterIndex] = result
-            // 顶部回弹时只缓存上一章，待回弹结束再插入，避免改变弹性滚动中的内容长度。
-            if insertsAtBeginning, let scroll = self.activeContainer as? ReaderScrollContainer,
+    // 同一方向最多保留两章，边界点击可重试失败的预读，普通滚动事件不触发重试风暴。
+    @discardableResult
+    func loadScrollChapterIfNeeded(delta: Int) -> Bool {
+        guard !isReflowingAutoRead, !isRestoringAutoReadMode, !sessionEnded, pagination.openingRecord == nil,
+              let scroll = activeContainer as? ReaderScrollContainer,
+              let edge = (delta < 0 ? scroll.sections.first : scroll.sections.last)?.chapterIndex,
+              let pageSize = currentPaginationSize(for: .verticalContinuous) else { return false }
+        let index = edge + delta
+        guard chapters.indices.contains(index) else { return false }
+        let requested = scroll.pendingPageStep == delta
+        if requested { pagination.failures[index] = nil }
+        guard pagination.failures[index] == nil else { return false }
+        if pagination.isLoading(index) { return true }
+        let visible = scroll.visibleChapterIndexes
+        let limit = (delta < 0 ? visible.min() : visible.max()) ?? currentPageModel?.chapterIndex ?? edge
+        let radius = pagination.exceedsCacheBudget ? 1 : 2
+        guard requested || abs(index - limit) <= radius else { return false }
+
+        let generation = pagination.generation
+        let install: @MainActor () -> Void = { [weak self, weak scroll] in
+            guard let self, let scroll, self.pagination.generation == generation else { return }
+            // 顶部回弹先只缓存，待减速结束后再插入，避免打断弹性滚动。
+            if delta < 0, scroll.pendingPageStep == nil,
                scroll.tableView.contentOffset.y < -scroll.tableView.adjustedContentInset.top - 0.5 { return }
-            let inserted = self.insertLoadedScrollChapter(chapterIndex, atBeginning: insertsAtBeginning)
-            if let scrollContainer = self.activeContainer as? ReaderScrollContainer,
-               inserted, let section = self.scrollSection(forChapterAt: chapterIndex) {
-                let completion: () -> Void = { [weak self] in self?.schedulePaginationPrune() }
-                if insertsAtBeginning {
-                    scrollContainer.prependSections([section], completion: completion)
-                } else {
-                    scrollContainer.appendSections([section], completion: completion)
-                }
+            guard (delta < 0 ? scroll.sections.first : scroll.sections.last)?.chapterIndex == edge,
+                  let section = self.scrollSection(forChapterAt: index) else { return }
+            let completion: () -> Void = { [weak self] in self?.schedulePaginationPrune() }
+            if delta < 0 {
+                scroll.prependSections([section], completion: completion)
+            } else {
+                scroll.appendSections([section], completion: completion)
+                if scroll.pendingRestoration != nil { self.loadNextScrollChapterIfNeeded() }
             }
-            if self.waitingAutoReadChapterIndex == chapterIndex { self.waitingAutoReadChapterIndex = nil }
+            if self.pagination.waitingChapter == index { self.pagination.waitingChapter = nil }
             self.resumeAutoReadAfterPaginationIfPossible()
-        } onError: { [weak self] error in
-            guard let self, self.openGeneration == generation else { return }
-            self.scrollChapterFailures[chapterIndex] = error
-            (self.activeContainer as? ReaderScrollContainer)?.cancelPendingPageStep()
-            readerV2Logger.error("ReaderV2 scroll chapter load failed: \(error.localizedDescription, privacy: .public)")
-            if self.waitingAutoReadChapterIndex == chapterIndex {
-                self.waitingAutoReadChapterIndex = nil
-                // 后台只记录失败，保留分页暂停；回到前台检查触底后再停机提示。
-                if self.autoReadController.isReading, self.isViewVisible, self.isApplicationActive {
-                    self.stopAutoReading(animated: true)
-                    self.showError(error)
-                }
-            }
         }
+        if pagination.cache[index] != nil {
+            install()
+            return true
+        }
+
+        pagination.load(index) { [weak self] in
+            guard let self else { throw CancellationError() }
+            return try await self.makeDivisionResult(forChapterAt: index, pageSize: pageSize,
+                returnsHeights: true, priority: requested ? .userInitiated : .utility)
+        } onLoaded: { _ in
+            install()
+        } onError: { [weak self, weak scroll] error in
+            guard let self, let scroll, self.pagination.generation == generation else { return }
+            self.pagination.failures[index] = error
+            let manual = scroll.pendingPageStep == delta
+            if manual { scroll.cancelPendingPageStep() }
+            let waiting = self.pagination.waitingChapter == index
+            if waiting { self.pagination.waitingChapter = nil }
+            readerV2Logger.error("ReaderV2 scroll chapter load failed: \(error.localizedDescription, privacy: .public)")
+            guard self.isViewVisible, self.isApplicationActive else { return }
+            if waiting && self.autoReadController.isReading { self.stopAutoReading(animated: true) }
+            if manual || waiting { self.showError(error) }
+        }
+        return true
     }
 
     func preloadAround(chapterIndex: Int) {
         guard let pageSize = currentPaginationSize() else { return }
-        let returnsHeights = activeTurnPageType == .verticalContinuous
         for index in [chapterIndex - 1, chapterIndex + 1] {
-            guard chapters.indices.contains(index), paginationCache[index] == nil else { continue }
-            chapterPreloader.load(index) { [weak self] in
+            guard chapters.indices.contains(index), pagination.cache[index] == nil else { continue }
+            pagination.load(index) { [weak self] in
                 guard let self else { throw CancellationError() }
                 return try await self.makeDivisionResult(
-                    forChapterAt: index, pageSize: pageSize, returnsHeights: returnsHeights
+                    forChapterAt: index, pageSize: pageSize, returnsHeights: false, priority: .utility
                 )
-            } onLoaded: { [weak self] result in
+            } onLoaded: { [weak self] _ in
                 // 排版失效由 cancelAll 和预加载任务身份隔离；同版式的点翻页不应丢弃在途结果。
                 guard let self else { return }
-                self.paginationCache[index] = result
                 if let current = self.currentPageModel, abs(current.chapterIndex - index) == 1 {
                     (self.activeContainer as? ReaderPageContainer)?.invalidateAdjacentPages()
                 }
@@ -813,35 +547,14 @@ extension ReaderV2ViewController {
     }
 
     func schedulePaginationPrune() {
-        guard pendingPaginationPruneID == nil else { return }
-        let id = UUID()
-        let generation = openGeneration
-        pendingPaginationPruneID = id
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.pendingPaginationPruneID == id else { return }
-            self.pendingPaginationPruneID = nil
-            guard self.openGeneration == generation else { return }
-            self.prunePaginationCache()
-        }
+        pagination.schedulePrune { [weak self] in self?.prunePaginationCache() }
     }
 
     func prunePaginationCache() {
-        guard let currentPageModel else {
-            return
-        }
-        let scrollContainer = activeContainer as? ReaderScrollContainer
-        var retained = ReaderPageCalculator.cachedChapterIndexes(
-            around: currentPageModel.chapterIndex,
-            chapterCount: chapters.count,
-            visibleIndexes: scrollContainer?.visibleChapterIndexes ?? []
-        )
-        // 等待中的章节拥有独立于可见范围的存活期，不能被排队的淘汰请求取消。
-        if let waitingAutoReadChapterIndex { retained.insert(waitingAutoReadChapterIndex) }
-        chapterPreloader.retainChapters(retained)
-        scrollContainer?.retainChapters(retained)
-        loadedScrollChapterIndexes.removeAll { !retained.contains($0) }
-        for index in Array(paginationCache.keys) where !retained.contains(index) {
-            paginationCache.removeValue(forKey: index)
-        }
+        guard let currentPageModel else { return }
+        let scroll = activeContainer as? ReaderScrollContainer
+        let retained = pagination.prune(around: currentPageModel.chapterIndex, chapterCount: chapters.count,
+            visible: scroll?.visibleChapterIndexes ?? [])
+        scroll?.retainChapters(retained)
     }
 }

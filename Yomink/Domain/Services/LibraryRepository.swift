@@ -38,29 +38,40 @@ enum LibraryRepositoryError: LocalizedError, Sendable {
     }
 }
 
-protocol LibraryRepository: Sendable {
-    func fetchBooks(scope: LibraryScope, sortOrder: LibrarySettings.SortOrder) async throws -> [Book]
+struct LibraryCounts: Equatable, Sendable {
+    var groups: [UUID: Int] = [:]
+    var ungrouped = 0
+    var favorites = 0
+}
+
+struct ShelfSnapshot: Equatable, Sendable {
+    let scope: LibraryScope
+    let sortOrder: LibrarySettings.SortOrder
+    let books: [Book]
+    let groups: [BookGroup]
+    let counts: LibraryCounts
+    let latestBook: Book?
+}
+
+protocol BookImportRepository: Sendable {
+    func insertImportedBook(_ draft: ImportedBookDraft) async throws -> Book
     func findBook(contentHash: String) async throws -> Book?
     func fetchBooksMissingContentHash() async throws -> [Book]
-    func saveBookContentHash(id: UUID, contentHash: String) async throws
-    func searchBooks(keyword: String, sortOrder: LibrarySettings.SortOrder) async throws -> [Book]
-    func fetchSearchHistory() async throws -> [SearchHistoryItem]
-    func saveSearchKeyword(_ keyword: String) async throws
-    func clearSearchHistory() async throws
+    @discardableResult func saveBookContentHash(id: UUID, contentHash: String) async throws -> Bool
+}
+
+protocol ReadingRepository: Sendable {
+    var readerWrites: ReaderWriteQueue { get }
+    func fetchReadingProgress(bookID: UUID) async throws -> ReadingProgress?
+    func saveReadingProgress(_ progress: ReadingProgress, openedAt: Date?) async throws
+    func fetchReaderSettings() async throws -> ReaderSettings
+    func saveReaderSettings(_ settings: ReaderSettings) async throws
+}
+
+protocol BookDetailsRepository: Sendable {
     func fetchTagsWithUsage() async throws -> [BookTagUsage]
     func fetchTags(bookID: UUID) async throws -> [BookTag]
-    func createTag(name: String) async throws -> BookTag
-    func renameTag(id: UUID, name: String) async throws
-    func deleteTag(id: UUID) async throws
-    func fetchGroups() async throws -> [BookGroup]
-    func createGroup(name: String) async throws -> BookGroup
-    func renameGroup(id: UUID, name: String) async throws
-    func deleteGroup(id: UUID) async throws
-    func reorderGroups(ids: [UUID]) async throws
-    func moveBooks(ids: Set<UUID>, to groupID: UUID?) async throws
-    func setBookPinned(id: UUID, isPinned: Bool) async throws
-    func setBookFavorite(id: UUID, isFavorite: Bool) async throws -> Book
-    // 元数据与标签在同一事务中提交，避免部分保存。
+    func createTag(name: String) async throws -> (tag: BookTag, created: Bool)
     func updateBookDetails(
         id: UUID,
         title: String,
@@ -68,6 +79,13 @@ protocol LibraryRepository: Sendable {
         intro: String?,
         tagIDs: Set<UUID>?
     ) async throws -> Book
+}
+
+protocol BookFavoriteRepository: Sendable {
+    func setBookFavorite(id: UUID, isFavorite: Bool) async throws -> Book
+}
+
+protocol ReaderRepository: ReadingRepository, BookDetailsRepository, BookFavoriteRepository {
     func fetchChapters(bookID: UUID) async throws -> [Chapter]
     func fetchBookmarks(bookID: UUID) async throws -> [Bookmark]
     func createBookmark(
@@ -89,22 +107,35 @@ protocol LibraryRepository: Sendable {
         replacement: String?
     ) async throws -> TextFilterRule
     func deleteFilterRule(id: UUID) async throws
-    func fetchReadingProgress(bookID: UUID) async throws -> ReadingProgress?
-    func saveReadingProgress(_ progress: ReadingProgress) async throws
+}
+
+protocol ShelfRepository: BookFavoriteRepository {
+    func fetchShelf(scope: LibraryScope, sortOrder: LibrarySettings.SortOrder, includeLatest: Bool) async throws -> ShelfSnapshot
+    func fetchGroupCounts() async throws -> LibraryCounts
+    func fetchBooks(scope: LibraryScope, sortOrder: LibrarySettings.SortOrder) async throws -> [Book]
+    func fetchGroups() async throws -> [BookGroup]
+    func createGroup(name: String) async throws -> BookGroup
+    func renameGroup(id: UUID, name: String) async throws
+    func deleteGroup(id: UUID) async throws
+    func reorderGroups(ids: [UUID]) async throws
+    func moveBooks(ids: Set<UUID>, to groupID: UUID?) async throws
+    func setBookPinned(id: UUID, isPinned: Bool) async throws
+    func fetchLibrarySettings() async throws -> LibrarySettings
+    func saveLibrarySettings(_ settings: LibrarySettings) async throws
+    /// 仅删除数据库记录，调用方须先暂存正文。
+    func deleteBooks(ids: Set<UUID>) async throws
+}
+
+protocol LibraryRepository: BookImportRepository, ReaderRepository, ShelfRepository {
+    func searchBooks(keyword: String, sortOrder: LibrarySettings.SortOrder) async throws -> [Book]
+    func fetchSearchHistory() async throws -> [SearchHistoryItem]
+    func saveSearchKeyword(_ keyword: String) async throws
+    func clearSearchHistory() async throws
+    func renameTag(id: UUID, name: String) async throws
+    func deleteTag(id: UUID) async throws
     func fetchReadingHistory(limit: Int) async throws -> [ReadingHistoryItem]
     func deleteReadingHistory(bookID: UUID) async throws
     func clearReadingHistory() async throws
-    func fetchLibrarySettings() async throws -> LibrarySettings
-    func saveLibrarySettings(_ settings: LibrarySettings) async throws
     func fetchRandomPickerState() async throws -> RandomPickerState
     func saveRandomPickerState(_ state: RandomPickerState) async throws
-    func fetchReaderSettings() async throws -> ReaderSettings
-    func saveReaderSettings(_ settings: ReaderSettings) async throws
-    func markBookOpened(id: UUID, at date: Date) async throws
-    func insertImportedBook(_ draft: ImportedBookDraft) async throws -> Book
-
-    /// Removes database rows only.
-    /// Caller should stage on-disk artifacts before deleting rows so failures remain retryable.
-    func deleteBook(id: UUID) async throws
-    func deleteBooks(ids: Set<UUID>) async throws
 }

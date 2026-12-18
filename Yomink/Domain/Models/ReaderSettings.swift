@@ -21,6 +21,153 @@ struct ReaderSettings: Codable, Equatable, Sendable {
         case custom
     }
 
+    enum LayoutAdjustment: CaseIterable, Hashable, Sendable {
+        case bodyKern
+        case bodyLineSpacing
+        case bodyParagraphSpacing
+        case bodyTopMargin
+        case bodyBottomMargin
+        case bodyLeftMargin
+        case bodyRightMargin
+        case bodyFontWeight
+        case firstLineIndent
+        case titleKern
+        case titleLineSpacing
+        case titleParagraphSpacing
+        case titleFontWeight
+        case titleFontSizeDelta
+        case widgetHorizontalMargin
+        case widgetBottomMargin
+        case widgetTitleTopMargin
+        case widgetTitleLeftMargin
+
+        enum Group: CaseIterable, Hashable {
+            case body, title, widget
+            var titleKey: String {
+                switch self {
+                case .body: return "reader.settings.layout.bodyGroup"
+                case .title: return "reader.settings.layout.titleGroup"
+                case .widget: return "reader.settings.layout.widgetGroup"
+                }
+            }
+        }
+
+        var group: Group {
+            switch self {
+            case .bodyKern, .bodyLineSpacing, .bodyParagraphSpacing, .bodyTopMargin, .bodyBottomMargin,
+                 .bodyLeftMargin, .bodyRightMargin, .bodyFontWeight, .firstLineIndent:
+                return .body
+            case .titleKern, .titleLineSpacing, .titleParagraphSpacing, .titleFontWeight, .titleFontSizeDelta:
+                return .title
+            case .widgetHorizontalMargin, .widgetBottomMargin, .widgetTitleTopMargin, .widgetTitleLeftMargin:
+                return .widget
+            }
+        }
+
+        var range: ClosedRange<Double> {
+            switch self {
+            case .bodyKern, .titleKern: return -1...3
+            case .bodyLineSpacing, .titleLineSpacing: return 0...28
+            case .bodyParagraphSpacing: return 0...36
+            case .bodyTopMargin: return 0...160
+            case .bodyBottomMargin: return 0...140
+            case .bodyLeftMargin, .bodyRightMargin, .widgetHorizontalMargin, .widgetTitleLeftMargin: return 0...80
+            case .bodyFontWeight, .titleFontWeight: return 0...5
+            case .firstLineIndent: return 0...4
+            case .titleParagraphSpacing: return 0...40
+            case .titleFontSizeDelta: return 0...8
+            case .widgetBottomMargin: return 0...90
+            case .widgetTitleTopMargin: return 0...120
+            }
+        }
+
+        var titleKey: String {
+            switch self {
+            case .bodyKern:
+                return "reader.settings.layout.bodyKern"
+            case .bodyLineSpacing:
+                return "reader.settings.layout.bodyLineSpacing"
+            case .bodyParagraphSpacing:
+                return "reader.settings.layout.bodyParagraphSpacing"
+            case .bodyTopMargin:
+                return "reader.settings.layout.bodyTopMargin"
+            case .bodyBottomMargin:
+                return "reader.settings.layout.bodyBottomMargin"
+            case .bodyLeftMargin:
+                return "reader.settings.layout.bodyLeftMargin"
+            case .bodyRightMargin:
+                return "reader.settings.layout.bodyRightMargin"
+            case .bodyFontWeight:
+                return "reader.settings.layout.bodyFontWeight"
+            case .firstLineIndent:
+                return "reader.settings.layout.firstLineIndent"
+            case .titleKern:
+                return "reader.settings.layout.titleKern"
+            case .titleLineSpacing:
+                return "reader.settings.layout.titleLineSpacing"
+            case .titleParagraphSpacing:
+                return "reader.settings.layout.titleParagraphSpacing"
+            case .titleFontWeight:
+                return "reader.settings.layout.titleFontWeight"
+            case .titleFontSizeDelta:
+                return "reader.settings.layout.titleFontSizeDelta"
+            case .widgetHorizontalMargin:
+                return "reader.settings.layout.widgetHorizontalMargin"
+            case .widgetBottomMargin:
+                return "reader.settings.layout.widgetBottomMargin"
+            case .widgetTitleTopMargin:
+                return "reader.settings.layout.widgetTitleTopMargin"
+            case .widgetTitleLeftMargin:
+                return "reader.settings.layout.widgetTitleLeftMargin"
+            }
+        }
+
+        var step: Double {
+            switch self {
+            case .bodyKern, .titleKern, .firstLineIndent:
+                return 0.5
+            default:
+                return 1
+            }
+        }
+
+        var keyPath: WritableKeyPath<LayoutValues, Double> {
+            switch self {
+            case .bodyKern: return \.bodyKern
+            case .bodyLineSpacing: return \.bodyLineSpacing
+            case .bodyParagraphSpacing: return \.bodyParagraphSpacing
+            case .bodyTopMargin: return \.bodyTopMargin
+            case .bodyBottomMargin: return \.bodyBottomMargin
+            case .bodyLeftMargin: return \.bodyLeftMargin
+            case .bodyRightMargin: return \.bodyRightMargin
+            case .bodyFontWeight: return \.bodyFontWeightValue
+            case .firstLineIndent: return \.firstLineIndentEms
+            case .titleKern: return \.titleKern
+            case .titleLineSpacing: return \.titleLineSpacing
+            case .titleParagraphSpacing: return \.titleParagraphSpacing
+            case .titleFontWeight: return \.titleFontWeightValue
+            case .titleFontSizeDelta: return \.titleFontSizeDelta
+            case .widgetHorizontalMargin: return \.widgetHorizontalMargin
+            case .widgetBottomMargin: return \.widgetBottomMargin
+            case .widgetTitleTopMargin: return \.widgetTitleTopMargin
+            case .widgetTitleLeftMargin: return \.widgetTitleLeftMargin
+            }
+        }
+
+        func value(in values: LayoutValues) -> Double { values[keyPath: keyPath] }
+
+        func apply(delta: Double, to values: inout LayoutValues) {
+            let next = value(in: values) + delta
+            let number = next.isFinite ? next : value(in: .standard)
+            let rounded = self == .bodyFontWeight || self == .titleFontWeight ? number.rounded() : number
+            values[keyPath: keyPath] = min(max(rounded, range.lowerBound), range.upperBound)
+        }
+
+        func formattedValue(_ value: Double) -> String {
+            String(format: step == 0.5 ? "%.1f" : "%.0f", value)
+        }
+    }
+
     struct LayoutValues: Codable, Equatable, Sendable {
         var bodyKern: Double
         var bodyLineSpacing: Double
@@ -190,24 +337,7 @@ struct ReaderSettings: Codable, Equatable, Sendable {
 
         var normalized: LayoutValues {
             var values = self
-            values.bodyKern = min(max(values.bodyKern, -1), 3)
-            values.bodyLineSpacing = min(max(values.bodyLineSpacing, 0), 28)
-            values.bodyParagraphSpacing = min(max(values.bodyParagraphSpacing, 0), 36)
-            values.bodyTopMargin = min(max(values.bodyTopMargin, 0), 160)
-            values.bodyBottomMargin = min(max(values.bodyBottomMargin, 0), 140)
-            values.bodyLeftMargin = min(max(values.bodyLeftMargin, 0), 80)
-            values.bodyRightMargin = min(max(values.bodyRightMargin, 0), 80)
-            values.bodyFontWeightValue = min(max(values.bodyFontWeightValue.rounded(), 0), 5)
-            values.firstLineIndentEms = min(max(values.firstLineIndentEms, 0), 4)
-            values.titleKern = min(max(values.titleKern, -1), 3)
-            values.titleLineSpacing = min(max(values.titleLineSpacing, 0), 28)
-            values.titleParagraphSpacing = min(max(values.titleParagraphSpacing, 0), 40)
-            values.titleFontWeightValue = min(max(values.titleFontWeightValue.rounded(), 0), 5)
-            values.titleFontSizeDelta = min(max(values.titleFontSizeDelta, 0), 8)
-            values.widgetHorizontalMargin = min(max(values.widgetHorizontalMargin, 0), 80)
-            values.widgetBottomMargin = min(max(values.widgetBottomMargin, 0), 90)
-            values.widgetTitleTopMargin = min(max(values.widgetTitleTopMargin, 0), 120)
-            values.widgetTitleLeftMargin = min(max(values.widgetTitleLeftMargin, 0), 80)
+            for adjustment in LayoutAdjustment.allCases { adjustment.apply(delta: 0, to: &values) }
             return values
         }
     }
@@ -356,10 +486,19 @@ struct ReaderSettings: Codable, Equatable, Sendable {
         widgetVisibility = (try? container.decodeIfPresent(WidgetVisibility.self, forKey: .widgetVisibility)) ?? .default
     }
 
+    var effectiveLayout: LayoutValues {
+        switch layoutPreset {
+        case .compact: return .compact
+        case .standard: return .standard
+        case .relaxed: return .relaxed
+        case .custom: return customLayoutValues ?? .standard
+        }
+    }
+
     var normalized: ReaderSettings {
         var settings = self
         settings.fontSize = min(
-            max(settings.fontSize, Self.minimumFontSize),
+            max(settings.fontSize.isFinite ? settings.fontSize : Self.default.fontSize, Self.minimumFontSize),
             Self.maximumFontSize
         )
         settings.autoReadSpeed = Self.normalizedAutoReadSpeed(settings.autoReadSpeed)

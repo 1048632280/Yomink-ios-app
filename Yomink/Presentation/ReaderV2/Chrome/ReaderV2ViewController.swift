@@ -26,10 +26,11 @@ enum ReaderV2Error: LocalizedError {
 @MainActor
 final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegate {
     let fileStore: AppFileStore
-    let repository: any LibraryRepository
+    let repository: any ReaderRepository
     let onClose: () -> Void
     weak var lastReaderNavigation: UINavigationController?
     weak var lastReaderStackController: UIViewController?
+    private(set) var sessionEnded = false
     private var didNotifyNavigationRemoval = false
     let onStatusBarHiddenChange: (Bool) -> Void
 
@@ -43,7 +44,6 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     var textSelectionController: ReaderTextSelectionController?
 
     private var isConfiguringContainer = false
-    var pendingPaginationPruneID: UUID?
     var activeContainer: ReaderContainerProtocol?
     var activeTurnPageType: ReaderTurnPageType = .horizontalScroll
     var book: Book
@@ -58,33 +58,24 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     var layout = ReaderLayout.notchedPhone
     var theme = ReaderTheme.standard
     var lastLightTheme = ReaderSettings.Theme.white
-    var paginationCache: [Int: ReaderDivisionResult] = [:]
-    var loadedScrollChapterIndexes: [Int] = []
     var completedAutoReadPage: ReaderPageModel?
     var currentPageModel: ReaderPageModel?
     var pendingInitialRecord: ReaderRecord?
-    var openingRecord: ReaderRecord?
     var lastPaginationSize = CGSize.zero
     var isViewVisible = false
     var closesMenuAfterAuxiliaryReturn = false
     var isApplicationActive = UIApplication.shared.applicationState == .active
     var isPreparingAutoRead = false
     var isAutoReading: Bool { autoReadController.isReading }
-    var waitingAutoReadChapterIndex: Int?
     var isReflowingAutoRead = false
     var isRestoringAutoReadMode = false
-    var scrollChapterFailures: [Int: Error] = [:]
     var autoReadEntryPageMode: ReaderSettings.PageMode?
-    var progressWriter: ReaderProgressWriter?
-    var openedAt = Date()
+    let progressWriter: ReaderProgressWriter
     weak var configuredInteractivePopGesture: UIGestureRecognizer?
     weak var systemInteractivePopDelegate: UIGestureRecognizerDelegate?
 
     var loadGeneration = 0
-    var openGeneration = 0
-    var saveGeneration = 0
     var loadTask: Task<Void, Never>?
-    var openTask: Task<Void, Never>?
     var saveTask: Task<Void, Never>?
     var settingsModel: GlobalReaderSettingsModel?
     var pendingSettingsSaveError: String?
@@ -92,18 +83,19 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     var pendingModeRestoreRecord: ReaderRecord?
     var favoriteTask: Task<Void, Never>?
     var bookmarkTask: Task<Void, Never>?
-    let chapterPreloader = ReaderChapterPreloader()
+    let pagination = ReaderPaginationSession()
 
     init(
         book: Book,
         fileStore: AppFileStore,
-        repository: any LibraryRepository,
+        repository: any ReaderRepository,
         onClose: @escaping () -> Void,
         onStatusBarHiddenChange: @escaping (Bool) -> Void
     ) {
         self.book = book
         self.fileStore = fileStore
         self.repository = repository
+        self.progressWriter = ReaderProgressWriter(repository: repository, openedAt: Date())
         self.onClose = onClose
         self.onStatusBarHiddenChange = onStatusBarHiddenChange
         super.init(nibName: nil, bundle: nil)
@@ -121,7 +113,6 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     deinit {
         loadTask?.cancel()
-        openTask?.cancel()
         saveTask?.cancel()
         favoriteTask?.cancel()
         bookmarkTask?.cancel()
@@ -203,9 +194,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             systemAppearanceController.deferStatusBarUpdates()
         }
         isViewVisible = true
-        didNotifyNavigationRemoval = false
         rememberReaderNavigation()
-        HostingControllerHomeIndicatorBridge.install(in: self)
         refreshHomeIndicatorDeferralPreferences()
         if !isReturningFromAuxiliaryPage { restoreReaderInteractivePopGesture() }
         bindReaderGesturesToInteractivePopIfNeeded()
@@ -235,7 +224,6 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         if navigationController?.topViewController === navigationStackControllerForReader() {
             navigationController?.setNavigationBarHidden(true, animated: false)
         }
-        HostingControllerHomeIndicatorBridge.install(in: self)
         refreshHomeIndicatorDeferralPreferencesOnNextRunLoop()
     }
 
@@ -247,13 +235,18 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     func reconcileNavigationRemoval() {
         guard !didNotifyNavigationRemoval, let navigation = lastReaderNavigation else { return }
         let page = lastReaderStackController
-        // 外层 HostingController 已释放也表示离栈；SwiftUI 拆卸与消失回调共用一次通知。
         DispatchQueue.main.async { [self, weak navigation] in
             guard !didNotifyNavigationRemoval, let navigation else { return }
             if let page, navigation.viewControllers.contains(where: { $0 === page }) { return }
-            didNotifyNavigationRemoval = true
-            onClose()
+            finishNavigationRemoval()
         }
+    }
+
+    func finishNavigationRemoval() {
+        guard !didNotifyNavigationRemoval else { return }
+        didNotifyNavigationRemoval = true
+        endSession()
+        onClose()
     }
 
     override func viewSafeAreaInsetsDidChange() {
@@ -266,7 +259,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        guard !isConfiguringContainer else { return }
+        guard !isConfiguringContainer, !sessionEnded else { return }
         rememberReaderNavigation()
         reopenIfPaginationSizeChanged()
         openPendingInitialRecordIfPossible()
@@ -296,21 +289,24 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         systemAppearanceController.resumeStatusBarUpdates()
     }
 
-    func update(book: Book) {
-        guard book.id != self.book.id else {
-            return
-        }
-        self.book = book
-        menuView.configure(bookTitle: book.title)
-        resetReaderState()
-        startInitialLoad()
+    // 只有真正离栈或显式关闭才失效。辅助页跳转和取消侧滑仍可继续本次阅读。
+    func endSession() {
+        guard !sessionEnded else { return }
+        saveProgressImmediately()
+        sessionEnded = true
+        isViewVisible = false
+        saveTask?.cancel()
+        showLoading(false)
+        settingsModel?.onSaveFailure = nil
+        loadGeneration += 1
+        loadTask?.cancel()
+        pagination.invalidateLayout()
+        autoReadController.stop()
+        NotificationCenter.default.removeObserver(self)
     }
 
     func configureContainer(for turnPageType: ReaderTurnPageType) {
-        guard activeContainer == nil || activeTurnPageType != turnPageType else {
-            activeContainer?.apply(theme: theme)
-            return
-        }
+        guard activeContainer == nil || activeTurnPageType != turnPageType else { return }
 
         isConfiguringContainer = true
         defer { isConfiguringContainer = false }
@@ -331,28 +327,34 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             container = ReaderScrollContainer()
         }
 
-        container.makePageController = { [weak self] pageModel in
-            self?.makePageViewController(for: pageModel)
-        }
-        container.adjacentPageModel = { [weak self] pageModel, delta in
-            self?.adjacentPageModel(from: pageModel, delta: delta)
+        if let paged = container as? ReaderPageContainer {
+            paged.makePageController = { [weak self] model in
+                self?.makePageViewController(for: model)
+            }
+            paged.adjacentPageModel = { [weak self] pageModel, delta in
+                self?.adjacentPageModel(from: pageModel, delta: delta)
+            }
         }
         container.onPageTurnCompleted = { [weak self] pageModel in
             self?.pageTurnCompleted(to: pageModel)
         }
         if let scrollContainer = container as? ReaderScrollContainer {
-            scrollContainer.onLoadPreviousChapter = { [weak self] in
-                self?.loadPreviousScrollChapterIfNeeded()
+            scrollContainer.onLoadPreviousChapter = { [weak self, weak scrollContainer] in
+                if self?.loadScrollChapterIfNeeded(delta: -1) != true, scrollContainer?.pendingPageStep == -1 {
+                    scrollContainer?.cancelPendingPageStep()
+                }
             }
-            scrollContainer.onLoadNextChapter = { [weak self] in
-                self?.loadNextScrollChapterIfNeeded()
+            scrollContainer.onLoadNextChapter = { [weak self, weak scrollContainer] in
+                if self?.loadNextScrollChapterIfNeeded() != true, scrollContainer?.pendingPageStep == 1 {
+                    scrollContainer?.cancelPendingPageStep()
+                }
             }
             scrollContainer.onManualScrollFinished = { [weak self] in
                 guard let self else { return }
                 self.saveProgressImmediately()
                 // 用户可能已拖离等待中的章尾，不能让过期的等待状态一直阻止续滚。
                 if self.autoReadController.isReading, !self.isReflowingAutoRead {
-                    self.waitingAutoReadChapterIndex = nil
+                    self.pagination.waitingChapter = nil
                     self.resumeAutoReadAfterPaginationIfPossible()
                     self.primeNextScrollChapterForAutoRead()
                 }
@@ -389,17 +391,6 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         containerViewController.view.layoutIfNeeded()
         bindReaderGesturesToInteractivePopIfNeeded()
         refreshHomeIndicatorDeferralPreferences()
-
-        if let currentPageModel,
-           paginationCache[currentPageModel.chapterIndex]?.pages.indices.contains(currentPageModel.pageIndex) == true {
-            try? display(
-                pageModel: currentPageModel,
-                direction: .forward,
-                animated: false,
-                savesProgress: false,
-                savesProgressImmediately: false
-            )
-        }
     }
 
     private func configureAutoReadController() {
@@ -561,10 +552,11 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         showFilterRules(initialSource: source)
     }
 
-    func beginOpenOperation(showsLoading: Bool = false) {
-        openGeneration += 1
+    @discardableResult
+    func beginOpenOperation(record: ReaderRecord? = nil, showsLoading: Bool = false) -> Int {
         completedAutoReadPage = nil
         showLoading(showsLoading)
+        return pagination.beginOpen(record: record)
     }
 
     func showLoading(_ visible: Bool) {
@@ -605,30 +597,13 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     }
 
     func refreshHomeIndicatorDeferralPreferences() {
-        var controllers: [UIViewController] = [self]
-
-        if let navigationController {
-            controllers.append(navigationController)
-        }
-
-        var ancestor = parent
-        while let current = ancestor {
-            controllers.append(current)
-            ancestor = current.parent
-        }
-
-        if let rootViewController = view.window?.rootViewController {
-            controllers.append(rootViewController)
-        }
-
-        var visited = Set<ObjectIdentifier>()
-        for controller in controllers {
-            guard visited.insert(ObjectIdentifier(controller)).inserted else {
-                continue
-            }
-            controller.setNeedsUpdateOfHomeIndicatorAutoHidden()
-            controller.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
-        }
+        setNeedsUpdateOfHomeIndicatorAutoHidden()
+        setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
+        guard let root = viewIfLoaded?.window?.rootViewController,
+              let host = root as? any ReaderSystemGestureHosting else { return }
+        host.readerGestureBridge.update(self, visible: isViewVisible)
+        root.setNeedsUpdateOfHomeIndicatorAutoHidden()
+        root.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
     }
 
     func refreshHomeIndicatorDeferralPreferencesOnNextRunLoop() {
@@ -643,7 +618,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     }
 
     static func screenEdgesDeferringSystemGestures(for settings: ReaderSettings) -> UIRectEdge {
-        settings.normalized.autoHideHomeIndicator ? .bottom : []
+        settings.autoHideHomeIndicator ? .bottom : []
     }
 
     func chapterTitle(at index: Int) -> String {

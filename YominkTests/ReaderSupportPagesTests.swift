@@ -24,7 +24,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let prefix = String(repeating: "之前的正文。", count: 20)
         let original = "广告" + prefix + "目标🙂e\u{301}下一页后文" + String(repeating: "结尾。", count: 100)
         let rule = TextFilterRule(id: UUID(), bookID: UUID(), source: "广告", replacement: nil, createdAt: Date())
-        let map = ReaderTextFilter.apply(rules: [rule], to: original)
+        let map = try ReaderTextFilter.apply(rules: [rule], to: original)
         let source = NSAttributedString(string: map.displayText)
         let split = prefix.utf16.count + "目标".utf16.count
         let pages = [NSRange(location: 0, length: split), NSRange(location: split, length: source.length - split)].map {
@@ -45,12 +45,12 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
     @MainActor
     func testScrollBookmarkRangeTracksOnlyTopVisibleTextLine() throws {
         let text = (0..<100).map { "第\($0)行正文用于书签定位。" }.joined(separator: "\n")
-        let map = ReaderTextFilter.identityFilteredText(for: text)
+        let map = try ReaderTextFilter.identityFilteredText(for: text)
         let model = readerV2PageModel(pageIndex: 0, pageCount: 1)
         let attributed = NSAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: 18)])
         let section = ReaderScrollSection(chapterIndex: 0, title: "章节",
-            items: [attributed], heights: [4000], pageModels: [model], fullProgresses: [0],
-            sourceRanges: [NSRange(location: 0, length: attributed.length)], sourceLengths: [attributed.length],
+            rows: [.init(page: ReaderDivisionPage(attributedText: attributed,
+                displayRange: NSRange(location: 0, length: attributed.length), usedHeight: 4000), model: model, fullProgress: 0)],
             positionMap: map, chapterByteLength: text.utf8.count)
         let container = ReaderScrollContainer()
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
@@ -76,14 +76,14 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
         let texts = ["上一章末行", String(repeating: "下一章正文。\n", count: 70)]
-        let sections = texts.enumerated().map { index, text in
+        let sections = try texts.enumerated().map { index, text in
             let attributed = NSAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: 18)])
             let model = ReaderPageModel(chapterCount: 2, chapterIndex: index, pageCount: 1, pageIndex: 0,
-                chapterProgress: 0, usesPageIndex: false, originalByteOffset: 0)
+                chapterProgress: 0, originalByteOffset: 0)
             return ReaderScrollSection(chapterIndex: index, title: "章节",
-                items: [attributed], heights: [index == 0 ? 240 : 2000], pageModels: [model], fullProgresses: [Double(index) / 2],
-                sourceRanges: [NSRange(location: 0, length: attributed.length)], sourceLengths: [attributed.length],
-                positionMap: ReaderTextFilter.identityFilteredText(for: text), chapterByteLength: text.utf8.count)
+                rows: [.init(page: ReaderDivisionPage(attributedText: attributed,
+                displayRange: NSRange(location: 0, length: attributed.length), usedHeight: index == 0 ? 240 : 2000), model: model, fullProgress: Double(index) / 2)],
+                positionMap: try ReaderTextFilter.identityFilteredText(for: text), chapterByteLength: text.utf8.count)
         }
         container.reload(sections: sections, layout: .phone, theme: .dark)
         container.view.layoutIfNeeded()
@@ -103,7 +103,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let loadedChapters = try await repository.fetchChapters(bookID: book.id)
         let chapter = try XCTUnwrap(loadedChapters.first)
         let bookmark = try await repository.createBookmark(bookID: book.id, chapterID: chapter.id, offset: 0, preview: "正文")
@@ -144,7 +144,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let chapters = try await repository.fetchChapters(bookID: book.id)
         for offset in [0, 3] {
             _ = try await repository.createBookmark(bookID: book.id, chapterID: chapters[0].id, offset: offset, preview: "书签")
@@ -194,7 +194,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         try text.write(to: fixture.fileStore.contentURL(for: fixture.book.id), atomically: true, encoding: .utf8)
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let chapters = try await repository.fetchChapters(bookID: book.id)
         XCTAssertGreaterThan(chapters.count, 5)
         let reader = ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: repository,
@@ -237,7 +237,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
             let fixture = try makeFileBackedBookFixture()
             let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
             let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-                .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+                .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
             let first = try await repository.createFilterRule(bookID: book.id, source: "第一个", replacement: nil)
             let second = try await repository.createFilterRule(bookID: book.id, source: "第二个", replacement: nil)
             let gate = ModuleReviewGate()
@@ -477,6 +477,50 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         XCTAssertTrue(found.prefix(43).allSatisfy { $0.chapterID == fixture.chapters[0].id })
         XCTAssertEqual(found.last?.chapterID, fixture.chapters[2].id)
         XCTAssertEqual(found.last?.offset, "下一章".utf8.count)
+    }
+
+    @MainActor
+    func testSearchContinuesCachedChapterWithoutReopeningFile() throws {
+        let fixture = try makeSearchFixture(texts: [String(repeating: "目标。", count: 43)])
+        let first = try ReaderContentSearchViewController.scanBatch(
+            book: fixture.book, chapters: fixture.chapters, startPosition: .start, limit: 20,
+            keyword: "目标", filterRules: [], cachedChapter: nil, fileStore: fixture.fileStore)
+        try FileManager.default.removeItem(at: fixture.fileStore.contentURL(for: fixture.book.id))
+        let next = try ReaderContentSearchViewController.scanBatch(
+            book: fixture.book, chapters: fixture.chapters, startPosition: first.nextPosition, limit: 20,
+            keyword: "目标", filterRules: [], cachedChapter: first.cachedChapter, fileStore: fixture.fileStore)
+        XCTAssertEqual(next.results.count, 20)
+        XCTAssertEqual(next.results.first?.offset, 20 * "目标。".utf8.count)
+    }
+
+    @MainActor
+    func testSearchReadFailureKeepsRowsAndRetriesFromUncommittedPosition() async throws {
+        let first = String(repeating: "目标。", count: 21)
+        let second = "下一章目标。"
+        let fixture = try makeSearchFixture(texts: [first, second])
+        let url = fixture.fileStore.contentURL(for: fixture.book.id)
+        let controller = ReaderContentSearchViewController(book: fixture.book, fileStore: fixture.fileStore,
+            chapters: fixture.chapters, filterRules: [], initialKeyword: "目标", onSelect: { _ in })
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let table = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UITableView }.first)
+        let footer = try XCTUnwrap(table.tableFooterView as? UIButton)
+        try await waitForImportUI { table.numberOfSections == 1 && table.numberOfRows(inSection: 0) == 20 }
+        try Data(first.utf8).write(to: url, options: .atomic)
+        footer.sendActions(for: .touchUpInside)
+        try await waitForImportUI { controller.presentedViewController is UIAlertController }
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 20)
+        XCTAssertEqual(footer.accessibilityLabel, NSLocalizedString("common.retry", comment: ""))
+        XCTAssertTrue(footer.isEnabled)
+        controller.dismiss(animated: false)
+        try Data((first + second).utf8).write(to: url, options: .atomic)
+        footer.sendActions(for: .touchUpInside)
+        try await waitForImportUI { table.numberOfSections == 2 }
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 21)
+        XCTAssertEqual(table.numberOfRows(inSection: 1), 1)
+        XCTAssertFalse(footer.isEnabled)
     }
 
     @MainActor
@@ -846,7 +890,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let imported = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let book = try await repository.updateBookDetails(id: imported.id, title: imported.title, author: nil, intro: nil, tagIDs: nil)
         var saved: Book?
         let page = ReaderBookDetailViewController(book: book, repository: repository,
@@ -983,7 +1027,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let gate = ModuleReviewGate()
         addTeardownBlock { await gate.release() }
         let delayed = ModuleReviewRepository(base: repository, bookDetailsSaveGate: gate)
@@ -1003,6 +1047,8 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         title.sendActions(for: .editingChanged)
         _ = editor.perform(try XCTUnwrap(editor.navigationItem.rightBarButtonItem?.action))
         try await waitForReviewGate(gate)
+        XCTAssertFalse(title.isEnabled)
+        XCTAssertFalse(try XCTUnwrap(views(editor.view).compactMap { $0 as? UITextView }.first).isEditable)
         XCTAssertNotNil(editor.navigationController(navigation, animationControllerFor: .pop, from: editor, to: root))
         navigation.popViewController(animated: true)
         try await waitForImportUI { navigation.transitionCoordinator == nil && navigation.topViewController === editor }
@@ -1052,7 +1098,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let reader = ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: repository,
                                             onClose: {}, onStatusBarHiddenChange: { _ in })
         let navigation = UINavigationController(rootViewController: UIViewController())
@@ -1087,9 +1133,9 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let imported = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let book = try await repository.updateBookDetails(id: imported.id, title: imported.title, author: nil, intro: nil, tagIDs: nil)
-        let tag = try await repository.createTag(name: "原有标签")
+        let tag = try await repository.createTag(name: "原有标签").tag
         _ = try await repository.updateBookDetails(id: book.id, title: book.title, author: book.author, intro: book.intro, tagIDs: [tag.id])
         let attempts = TagLoadAttempts()
         let delayed = ModuleReviewRepository(base: repository, tagLoadAttempts: attempts)
@@ -1162,8 +1208,8 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
-        let tag = try await repository.createTag(name: "已有标签")
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let tag = try await repository.createTag(name: "已有标签").tag
         _ = try await repository.updateBookDetails(id: book.id, title: book.title, author: book.author, intro: book.intro, tagIDs: [tag.id])
         let gate = ModuleReviewGate()
         addTeardownBlock { await gate.release() }
@@ -1191,40 +1237,63 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         XCTAssertEqual(savedTags.map(\.id), [tag.id])
     }
 
-    func testFilterOptimizationPreservesChainedRulesAndOriginalEndpoints() {
-        func apply(_ text: String, _ pairs: [(String, String?)]) -> FilteredReaderText {
-            ReaderTextFilter.apply(rules: pairs.map {
+    func testFilterRejectsExcessiveExpansionWithoutTruncation() throws {
+        let rule = TextFilterRule(id: UUID(), bookID: UUID(), source: "x",
+                                  replacement: String(repeating: "x", count: 1024), createdAt: Date())
+        XCTAssertThrowsError(try ReaderTextFilter.apply(rules: [rule, rule, rule], to: "xx")) {
+            XCTAssertTrue($0 is ReaderTextFilter.FilterError)
+        }
+    }
+
+    func testFilterBlankLinesAndCanonicalBreaksPreserveOffsets() throws {
+        for (input, expected) in [("甲\n乙", "甲\n乙"), (" \r\n 甲\n \n乙 \r\n", "甲\n乙"),
+                                  ("甲 \t\r\n 乙", "甲\n乙"), ("\n甲\n\n", "甲"), ("甲\u{2028}乙", "甲\n乙")] {
+            let filtered = try ReaderTextFilter.readingFilteredText(rules: [], to: input)
+            let text = try ReaderTextFilter.paginationText(from: filtered, chapterTitle: "")
+            XCTAssertEqual(text.displayText, expected)
+            XCTAssertEqual(text.originalByteOffsetsByUTF16Index.count, expected.utf16.count + 1)
+            for value in ["甲", "乙"] where expected.contains(value) {
+                let range = try XCTUnwrap(input.range(of: value))
+                let location = (expected as NSString).range(of: value).location
+                XCTAssertEqual(text.originalByteOffset(atDisplayUTF16Index: location), input[..<range.lowerBound].utf8.count)
+            }
+        }
+    }
+
+    func testFilterOptimizationPreservesChainedRulesAndOriginalEndpoints() throws {
+        func apply(_ text: String, _ pairs: [(String, String?)]) throws -> FilteredReaderText {
+            try ReaderTextFilter.apply(rules: pairs.map {
                 TextFilterRule(id: UUID(), bookID: UUID(), source: $0.0, replacement: $0.1, createdAt: Date())
             }, to: text)
         }
-        let chained = apply("广告", [("广告", "提示"), ("提示", "通知")])
+        let chained = try apply("广告", [("广告", "提示"), ("提示", "通知")])
         XCTAssertEqual(chained.displayText, "通知")
         XCTAssertEqual(chained.originalByteOffsetsByUTF16Index, [0, 0, 6])
-        let oldFirst = apply("广告", [("广告", "提示"), ("广告", "通知")])
+        let oldFirst = try apply("广告", [("广告", "提示"), ("广告", "通知")])
         XCTAssertEqual(oldFirst.displayText, "提示")
-        let gap = apply("ABC", [("B", nil), ("C", nil)])
+        let gap = try apply("ABC", [("B", nil), ("C", nil)])
         XCTAssertEqual(gap.displayText, "A")
         XCTAssertEqual(gap.originalByteOffsetsByUTF16Index, [0, 1])
-        let shortenedReplacement = apply("广告", [("广告", "AB"), ("B", nil)])
+        let shortenedReplacement = try apply("广告", [("广告", "AB"), ("B", nil)])
         XCTAssertEqual(shortenedReplacement.displayText, "A")
         XCTAssertEqual(shortenedReplacement.originalByteOffsetsByUTF16Index, [0, 6])
-        let emptied = apply("ABC", [("C", nil), ("AB", nil)])
+        let emptied = try apply("ABC", [("C", nil), ("AB", nil)])
         XCTAssertEqual(emptied.displayText, "")
         XCTAssertEqual(emptied.originalByteOffsetsByUTF16Index, [3])
-        let joined = apply("唐广告三", [("广告", nil), ("唐三", nil)])
+        let joined = try apply("唐广告三", [("广告", nil), ("唐三", nil)])
         XCTAssertEqual(joined.displayText, "")
         XCTAssertEqual(joined.originalByteOffsetsByUTF16Index, [12])
-        let combined = apply("e\u{301}广告", [("é", "提示"), ("提示", "通知")])
+        let combined = try apply("e\u{301}广告", [("é", "提示"), ("提示", "通知")])
         XCTAssertEqual(combined.displayText, "通知广告")
         XCTAssertEqual(combined.originalByteOffsetsByUTF16Index, [0, 0, 3, 6, 9])
-        let equivalent = apply("é", [("e\u{301}", "A")])
+        let equivalent = try apply("é", [("e\u{301}", "A")])
         XCTAssertEqual(equivalent.displayText, "A")
         XCTAssertEqual(equivalent.originalByteOffsetsByUTF16Index, [0, 2])
-        let unsplittable = apply("👨‍👩‍👧‍👦", [("👨", nil)])
+        let unsplittable = try apply("👨‍👩‍👧‍👦", [("👨", nil)])
         XCTAssertEqual(unsplittable.displayText, "👨‍👩‍👧‍👦")
     }
 
-    func testFilterOptimizationMatchesLegacyTextAndEveryOffset() {
+    func testFilterOptimizationMatchesLegacyTextAndEveryOffset() throws {
         // 保留旧算法仅作为测试判定基准，对比原始字节及每个 UTF-16 位置，而不只比较显示文本。
         func legacy(_ text: String, _ rules: [TextFilterRule]) -> FilteredReaderText {
             var byteOffset = 0
@@ -1273,7 +1342,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
                                replacement: replacements[next(replacements.count)], createdAt: Date())
             }
             let expected = legacy(text, rules)
-            let actual = ReaderTextFilter.apply(rules: rules, to: text)
+            let actual = try ReaderTextFilter.apply(rules: rules, to: text)
             XCTAssertEqual(Array(actual.displayText.utf8), Array(expected.displayText.utf8), "case \(iteration)")
             XCTAssertEqual(actual.originalByteOffsetsByUTF16Index, expected.originalByteOffsetsByUTF16Index, "case \(iteration)")
         }
@@ -1281,7 +1350,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
             TextFilterRule(id: UUID(), bookID: UUID(), source: "无命中广告\($0)", replacement: nil, createdAt: Date())
         }
         let large = String(repeating: "正文🙂e\u{301}。\n", count: 4_000)
-        let actual = ReaderTextFilter.apply(rules: noMatches, to: large)
+        let actual = try ReaderTextFilter.apply(rules: noMatches, to: large)
         let expected = legacy(large, noMatches)
         XCTAssertEqual(Array(actual.displayText.utf8), Array(expected.displayText.utf8))
         XCTAssertEqual(actual.originalByteOffsetsByUTF16Index, expected.originalByteOffsetsByUTF16Index)
@@ -1292,13 +1361,10 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let bodyPrefix = String(repeating: "正文内容。", count: 200)
         let rawText = prefix + bodyPrefix + "唯一目标🙂" + String(repeating: "结尾。", count: 200)
         let rule = TextFilterRule(id: UUID(), bookID: UUID(), source: prefix, replacement: nil, createdAt: Date())
-        let filtered = ReaderTextFilter.readingFilteredText(rules: [rule], to: rawText)
+        let filtered = try ReaderTextFilter.readingFilteredText(rules: [rule], to: rawText)
         let originalOffset = prefix.utf8.count + bodyPrefix.utf8.count
         for size in [CGSize(width: 240, height: 260), CGSize(width: 300, height: 440)] {
-            let result = PaibanManager().divideText(
-                filtered.displayText, chapterTitle: "伪章节", chapterIndex: 0,
-                pageSize: size, sourceText: filtered
-            )
+            let result = try PaibanManager().divideText(filtered, chapterTitle: "伪章节", pageSize: size)
             let map = try XCTUnwrap(result.positionMap)
             let location = try XCTUnwrap(map.displayText.range(of: "唯一目标🙂"))
                 .lowerBound.utf16Offset(in: map.displayText)

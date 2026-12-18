@@ -182,7 +182,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
             let repository = GRDBLibraryRepository(database: database)
             let id = try XCTUnwrap(bookID)
             defer { window.isHidden = true; window.rootViewController = nil }
-            let container = try XCTUnwrap(reader.children.compactMap { $0 as? any ReaderContainerProtocol }.first)
+            let container = try XCTUnwrap(reader.activeContainer as? ReaderPageContainer)
             var target = try XCTUnwrap(container.currentPageModel)
             try await waitForImportUI {
                 for _ in 0..<100 {
@@ -193,15 +193,20 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
                 return false
             }
             let page = try XCTUnwrap(container.makePageController?(target))
-            container.display(pageModel: target, pageController: page, direction: .forward, animated: false)
+            container.display(pageModel: target, pageController: page, direction: .forward)
             container.onPageTurnCompleted?(target)
-            // 等待手动翻到末页的真实进度写入，随后验证自动阅读没有把它倒写。
+            XCTAssertTrue(page.textView.attributedText.string.contains("故事结束"))
+            // 首章和尾章的首屏偏移都可能为零，必须同时等待章节标识写入。
+            let expectedID = reader.chapters[target.chapterIndex].id
+            let expectedOffset = Int64(try XCTUnwrap(target.originalByteOffset))
+            var before: ReadingProgress?
             for _ in 0..<200 {
-                let saved = try await repository.fetchReadingProgress(bookID: id)
-                if saved?.chapterOffset == Int64(target.originalByteOffset ?? -1), saved?.pageIndex == target.pageIndex { break }
+                before = try await repository.fetchReadingProgress(bookID: id)
+                if before?.chapterID == expectedID, before?.chapterOffset == expectedOffset { break }
                 try await Task.sleep(nanoseconds: 10_000_000)
             }
-            let before = try await repository.fetchReadingProgress(bookID: id)
+            XCTAssertEqual(before?.chapterID, expectedID)
+            XCTAssertEqual(before?.chapterOffset, expectedOffset)
             reader.requestStartAutoReading()
             try await waitForImportUI { !reader.isPreparingAutoRead }
             XCTAssertFalse(reader.isAutoReading)
@@ -220,6 +225,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
         reader.requestStartAutoReading()
         try await waitForImportUI { reader.isAutoReading }
         let scroll = try XCTUnwrap(reader.children.compactMap { $0 as? ReaderScrollContainer }.first)
+        try await waitForImportUI { scroll.sections.last?.chapterIndex == 1 }
         let table = scroll.tableView
         let bottom = max(-table.adjustedContentInset.top, table.contentSize.height + table.adjustedContentInset.bottom - table.bounds.height)
         table.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
@@ -229,6 +235,56 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
             guard !reader.isAutoReading, let container = reader.children.compactMap({ $0 as? ReaderPageContainer }).first else { return false }
             return container.currentPageModel?.chapterIndex == 1 && container.currentPageModel?.pageIndex == 0
         }
+    }
+
+    @MainActor
+    func testScrollBookEndBookmarksTopLineAndMovingBackClearsCompletion() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .scroll, endingText: "故事结束。\n")
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let scroll = try XCTUnwrap(reader.activeContainer as? ReaderScrollContainer)
+        try await waitForImportUI { scroll.sections.last?.chapterIndex == 1 }
+        reader.requestStartAutoReading()
+        try await waitForImportUI { reader.isAutoReading }
+        let table = scroll.tableView
+        let bottom = table.contentSize.height + table.adjustedContentInset.bottom - table.bounds.height
+        table.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
+        table.layoutIfNeeded()
+        try await waitForImportUI { !reader.isAutoReading }
+        XCTAssertEqual(reader.completedAutoReadPage?.chapterIndex, 1)
+        let top = try XCTUnwrap(scroll.topVisiblePageModel())
+        XCTAssertEqual(top.chapterIndex, 0)
+        let chapter = reader.chapters[top.chapterIndex]
+        let offset = try XCTUnwrap(top.originalByteOffset)
+        let preview = reader.bookmarkPreview(for: top)
+        reader.toggleBookmark()
+        await reader.bookmarkTask?.value
+        let bookmarks = try await reader.repository.fetchBookmarks(bookID: reader.book.id)
+        XCTAssertEqual(bookmarks.count, 1)
+        XCTAssertEqual(bookmarks.first?.chapterID, chapter.id)
+        XCTAssertEqual(bookmarks.first?.offset, offset)
+        XCTAssertEqual(bookmarks.first?.preview, preview)
+        reader.toggleBookmark()
+        await reader.bookmarkTask?.value
+        let remaining = try await reader.repository.fetchBookmarks(bookID: reader.book.id)
+        XCTAssertTrue(remaining.isEmpty)
+        scroll.scrollByPage(delta: 1)
+        XCTAssertEqual(reader.completedAutoReadPage?.chapterIndex, 1)
+        scroll.scrollByPage(delta: -1)
+        XCTAssertNil(reader.completedAutoReadPage)
+        let moved = try XCTUnwrap(scroll.topVisiblePageModel())
+        let movedOffset = try XCTUnwrap(moved.originalByteOffset)
+        XCTAssertLessThan(movedOffset, offset)
+        reader.applicationDidEnterBackground()
+        reader.endSession()
+        let reopened = ReaderV2ViewController(book: reader.book, fileStore: reader.fileStore, repository: reader.repository,
+            onClose: {}, onStatusBarHiddenChange: { _ in })
+        window.rootViewController = reopened
+        try await waitForImportUI {
+            reopened.view.layoutIfNeeded()
+            return reopened.currentPageModel != nil
+        }
+        XCTAssertEqual(reopened.currentPageModel?.chapterIndex, moved.chapterIndex)
+        XCTAssertEqual(reopened.currentPageModel?.originalByteOffset, movedOffset)
     }
 
     @MainActor
@@ -279,7 +335,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
         settings.pageModeControl.selectedSegmentIndex = try XCTUnwrap(ReaderSettings.PageMode.allCases.firstIndex(of: .paged))
         settings.pageModeControl.sendActions(for: .valueChanged)
         try await waitForImportUI {
-            reader.children.contains { $0 is ReaderPageContainer && ($0 as? ReaderPageContainer)?.currentPageModel?.isNormal == true }
+            reader.children.contains { $0 is ReaderPageContainer && ($0 as? ReaderPageContainer)?.currentPageModel != nil }
         }
         XCTAssertFalse(spinner.isAnimating)
     }
@@ -315,7 +371,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
         let text = (1...6).map { "第\($0)章 正文\n" + String(repeating: "验证后台章节失败提示和前台恢复的正文。\n", count: 100) }.joined()
         try text.write(to: source, atomically: true, encoding: .utf8)
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
-        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository).importBook(from: source)
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository).importFixture(from: source)
         try await repository.saveReaderSettings(ReaderSettings(pageMode: .scroll))
         let reader = ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: repository,
             onClose: {}, onStatusBarHiddenChange: { _ in })
@@ -331,7 +387,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
         }
         try await waitForImportUI {
             reader.view.layoutIfNeeded()
-            return reader.children.compactMap { $0 as? ReaderScrollContainer }.first?.currentPageModel?.isNormal == true
+            return reader.children.compactMap { $0 as? ReaderScrollContainer }.first?.currentPageModel != nil
         }
         NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
         reader.requestStartAutoReading()
@@ -397,7 +453,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
         for mode in [ReaderSettings.PageMode.paged, .curl] {
             let (reader, window) = try await makeReadyAutoReadReader(mode: mode)
             defer { window.isHidden = true; window.rootViewController = nil }
-            let original = try XCTUnwrap(reader.children.compactMap { $0 as? any ReaderContainerProtocol }.first)
+            let original = try XCTUnwrap(reader.activeContainer as? ReaderPageContainer)
             var target = try XCTUnwrap(original.currentPageModel)
             // 直接选择本章末页，更容易暴露零尺寸视口造成的越界与下一帧弹跳。
             for _ in 0..<target.pageCount {
@@ -406,7 +462,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
             }
             XCTAssertGreaterThan(target.pageIndex, 0)
             let page = try XCTUnwrap(original.makePageController?(target))
-            original.display(pageModel: target, pageController: page, direction: .forward, animated: false)
+            original.display(pageModel: target, pageController: page, direction: .forward)
             original.onPageTurnCompleted?(target)
             reader.requestStartAutoReading()
             try await waitForImportUI { reader.isAutoReading }
@@ -418,7 +474,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
             let section = scroll.sections[path.section]
             let map = try XCTUnwrap(section.positionMap)
             let byteOffset = try XCTUnwrap(target.originalByteOffset)
-            let index = map.displayUTF16Index(containingOriginalByteOffset: byteOffset) - section.sourceRanges[path.row].location
+            let index = map.displayUTF16Index(containingOriginalByteOffset: byteOffset) - section.rows[path.row].page.displayRange.location
             let cell = try XCTUnwrap(table.cellForRow(at: path) as? ReaderScrollPageCell)
             let rect = try XCTUnwrap(cell.textView.textRects(for: NSRange(location: index, length: 1)).first)
             let lineY = cell.textView.convert(rect, to: table).minY
@@ -452,7 +508,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
                 return reader.children.contains {
                     guard let container = $0 as? any ReaderContainerProtocol else { return false }
                     return container.turnPageType == ReaderThemeManager.turnPageType(from: ReaderSettings(pageMode: mode))
-                        && container.currentPageModel?.isNormal == true
+                        && container.currentPageModel != nil
                 }
             }
         }
@@ -463,7 +519,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let controller = ReaderV2ViewController(
             book: book, fileStore: fixture.fileStore, repository: repository,
             onClose: {}, onStatusBarHiddenChange: { _ in }
@@ -481,7 +537,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
             controller.view.setNeedsLayout()
             controller.view.layoutIfNeeded()
             didDisplayPage = controller.children.contains { child in
-                (child as? any ReaderContainerProtocol)?.currentPageModel?.isNormal == true
+                (child as? any ReaderContainerProtocol)?.currentPageModel != nil
             }
             if didDisplayPage { break }
             try await Task.sleep(nanoseconds: 10_000_000)
@@ -517,7 +573,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
             .write(to: source, atomically: true, encoding: .utf8)
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let controller = ReaderV2ViewController(
             book: book, fileStore: fixture.fileStore, repository: repository,
             onClose: {}, onStatusBarHiddenChange: { _ in }
@@ -538,7 +594,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
             controller.view.frame = window.bounds
             controller.view.layoutIfNeeded()
             return controller.children.contains {
-                ($0 as? any ReaderContainerProtocol)?.currentPageModel?.isNormal == true
+                ($0 as? any ReaderContainerProtocol)?.currentPageModel != nil
             }
         }
         NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -570,7 +626,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
         XCTAssertFalse(panel.isPanelVisible)
     }
 
-    func testAutoReadStitchingKeepsPagedBreaksInsteadOfFullHeightRepagination() {
+    func testAutoReadStitchingKeepsPagedBreaksInsteadOfFullHeightRepagination() throws {
         let layout = ReaderLayout.notchedPhone
         let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
         let pagedSize = layout.contentRect(in: bounds).size
@@ -578,17 +634,15 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
         let text = readerV2LongText(repeating: 120)
         let manager = PaibanManager(layout: layout, theme: .standard)
 
-        let paged = manager.divideText(
-            text,
+        let paged = try manager.divideText(
+            ReaderTextFilter.readingFilteredText(rules: [], to: text),
             chapterTitle: "拼接",
-            chapterIndex: 0,
             pageSize: pagedSize,
             returnsHeights: true
         )
-        let fullHeight = manager.divideText(
-            text,
+        let fullHeight = try manager.divideText(
+            ReaderTextFilter.readingFilteredText(rules: [], to: text),
             chapterTitle: "拼接",
-            chapterIndex: 0,
             pageSize: fullHeightSize,
             returnsHeights: true
         )
@@ -819,6 +873,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
         XCTAssertNil(panel.speedSlider.maximumValueImage)
         XCTAssertEqual(panel.exitButton.layer.cornerRadius, CGFloat(21))
 
+        panel.speedSlider.sendActions(for: .touchDown)
         panel.speedSlider.value = ReaderV2AutoReadPanelView.sliderValue(forSpeed: 45)
         panel.speedSlider.sendActions(for: .valueChanged)
         XCTAssertEqual(liveSpeed, 45)
@@ -833,5 +888,17 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
         XCTAssertTrue(panel.isPanelVisible)
         panel.setPanelVisible(false, animated: false)
         XCTAssertFalse(panel.isPanelVisible)
+    }
+
+    @MainActor
+    func testAutoReadSpeedAdjustmentWithoutTouchCommitsImmediately() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .scroll)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let slider = reader.autoReadPanelView.speedSlider
+        slider.value = ReaderV2AutoReadPanelView.sliderValue(forSpeed: 45)
+        slider.sendActions(for: .valueChanged)
+        await GlobalReaderSettingsModel.waitForPendingSaves(repository: reader.repository)
+        let saved = try await reader.repository.fetchReaderSettings()
+        XCTAssertEqual(saved.autoReadSpeed, 45)
     }
 }

@@ -37,22 +37,18 @@ final class ExportPayload: Identifiable {
     func cleanup() {
         guard needsCleanup else { return }
         needsCleanup = false
-        BookExportService.cleanupExportDirectory(directoryURL)
+        BookExportService.scheduleCleanup(of: directoryURL)
     }
 
     deinit {
-        if needsCleanup { BookExportService.cleanupExportDirectory(directoryURL) }
+        if needsCleanup { BookExportService.scheduleCleanup(of: directoryURL) }
     }
 }
 
 struct PendingBookDeletion: Identifiable {
-    let id: String
+    let id = UUID()
     let ids: Set<UUID>
-
-    init(ids: Set<UUID>) {
-        self.ids = ids
-        self.id = ids.map(\.uuidString).sorted().joined(separator: "-")
-    }
+    let revision: Int
 
     var message: String {
         if ids.count <= 1 {

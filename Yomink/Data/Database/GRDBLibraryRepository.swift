@@ -4,6 +4,7 @@ import OSLog
 
 struct GRDBLibraryRepository: LibraryRepository {
     let database: AppDatabase
+    var readerWrites: ReaderWriteQueue { database.readerWrites }
     private static let settingsLogger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "Yomink",
         category: "AppSettings"
@@ -34,7 +35,7 @@ struct GRDBLibraryRepository: LibraryRepository {
     }
 
     func saveReaderSettings(_ settings: ReaderSettings) async throws {
-        try await saveSetting(settings.normalized, key: ReaderSettings.storageKey)
+        try await saveSetting(settings, key: ReaderSettings.storageKey)
     }
 
     private struct AppSettingRecord: Codable, FetchableRecord, PersistableRecord, Sendable {

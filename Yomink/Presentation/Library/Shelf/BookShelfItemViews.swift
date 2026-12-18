@@ -56,7 +56,7 @@ struct BookRowView: View {
                 Spacer(minLength: 8)
 
                 HStack(spacing: 8) {
-                    PreciseProgressBar(value: clampedProgress)
+                    PreciseProgressBar(value: book.progressPercentage)
                         .frame(maxWidth: 120)
                         .frame(height: BookListStyle.progressHeight)
 
@@ -97,31 +97,14 @@ struct BookRowView: View {
         return trimmed.isEmpty ? NSLocalizedString("library.untitledBook", comment: "") : trimmed
     }
 
-    private var clampedProgress: Double {
-        min(max(book.progressPercentage, 0), 1)
-    }
-
     private var progressText: String {
-        ReadingProgressFormatter.percentString(from: clampedProgress)
+        ReadingProgressFormatter.percentString(from: book.progressPercentage)
     }
 }
 
 struct BookGridItemView: View {
-    @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .subheadline) private var titleFontSize: CGFloat = 14
-    private let book: Book
-    private let isSelecting: Bool
-    private let isSelected: Bool
-    private let hasSelection: Bool
-
-    init(book: Book, isSelecting: Bool, isSelected: Bool, hasSelection: Bool = false) {
-        self.book = book
-        self.isSelecting = isSelecting
-        self.isSelected = isSelected
-        self.hasSelection = hasSelection
-    }
-
-    private var contentOpacity: Double { isSelecting && !isSelected && hasSelection ? 0.82 : 1 }
+    let book: Book
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -133,7 +116,6 @@ struct BookGridItemView: View {
                 .lineLimit(2)
                 .truncationMode(.tail)
                 .fixedSize(horizontal: false, vertical: true)
-                .opacity(contentOpacity)
 
             Text(progressText)
                 .font(.caption)
@@ -141,7 +123,6 @@ struct BookGridItemView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .monospacedDigit()
-                .opacity(contentOpacity)
         }
         .padding(.horizontal, BookGridStyle.coverHorizontalInset)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -155,14 +136,6 @@ struct BookGridItemView: View {
             initialFontSize: BookGridStyle.coverInitialFontSize
         )
         .aspectRatio(BookCoverStyle.aspectRatio, contentMode: .fit)
-        .overlay {
-            if isSelecting && isSelected {
-                RoundedRectangle(cornerRadius: BookCoverStyle.cornerRadius)
-                    .fill(Color.accentColor.opacity(colorScheme == .dark ? 0.08 : 0.04))
-                    .allowsHitTesting(false)
-            }
-        }
-        .opacity(contentOpacity)
         .overlay(alignment: .topLeading) {
             if book.pinnedAt != nil {
                 Image(systemName: "pin.fill")
@@ -175,11 +148,6 @@ struct BookGridItemView: View {
                     .transition(.opacity)
             }
         }
-        .overlay(alignment: .bottomTrailing) {
-            if isSelecting {
-                SelectionCheckmark(isSelected: isSelected).padding(6)
-            }
-        }
     }
 
     private var displayTitle: String {
@@ -187,12 +155,8 @@ struct BookGridItemView: View {
         return trimmed.isEmpty ? NSLocalizedString("library.untitledBook", comment: "") : trimmed
     }
 
-    private var clampedProgress: Double {
-        min(max(book.progressPercentage, 0), 1)
-    }
-
     private var progressText: String {
-        let progress = ReadingProgressFormatter.percentString(from: clampedProgress)
+        let progress = ReadingProgressFormatter.percentString(from: book.progressPercentage)
         return String(
             format: NSLocalizedString("library.grid.progress", comment: ""),
             progress
@@ -223,36 +187,12 @@ struct BookCoverPlaceholder: View {
     }
 }
 
-private struct SelectionCheckmark: View {
-    let isSelected: Bool
-
-    var body: some View {
-        Group {
-            if isSelected {
-                Image(systemName: "checkmark.circle.fill")
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(Color.white, Color.accentColor)
-                    .background(Circle().fill(Color.accentColor))
-                    .overlay { Circle().strokeBorder(Color(uiColor: .systemBackground), lineWidth: 1.5) }
-                    .shadow(color: .black.opacity(0.1), radius: 1, y: 1)
-            } else {
-                Image(systemName: "circle")
-                    .foregroundColor(Color(uiColor: .secondaryLabel))
-            }
-        }
-        .font(.title3)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-}
-
 private struct PreciseProgressBar: View {
     let value: Double
 
     var body: some View {
         GeometryReader { proxy in
-            let clampedValue = min(max(value, 0), 1)
-            let fillWidth = proxy.size.width * clampedValue
+            let fillWidth = proxy.size.width * value
 
             ZStack(alignment: .leading) {
                 Capsule()

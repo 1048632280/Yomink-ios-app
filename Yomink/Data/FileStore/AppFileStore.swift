@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import OSLog
 
@@ -17,6 +18,7 @@ final class AppFileStore: @unchecked Sendable {
         }
     }
 
+    private let stagingLock = NSLock()
     let booksURL: URL
     let applicationSupportURL: URL
     let databaseURL: URL
@@ -87,7 +89,103 @@ final class AppFileStore: @unchecked Sendable {
             .appendingPathComponent("content.txt", isDirectory: false)
     }
 
+    private var pendingImportsURL: URL {
+        applicationSupportURL.appendingPathComponent(".importing", isDirectory: true)
+    }
+
+    private func importMarker(for id: UUID) -> URL {
+        pendingImportsURL.appendingPathComponent(id.uuidString.lowercased(), isDirectory: false)
+    }
+
+    // 只给新建的随机目录写标记。标记先于正文落盘，数据库提交后才能移除。
+    func writePendingImport(id: UUID, data: Data) throws {
+        let manager = FileManager.default
+        let directory = bookDirectoryURL(for: id)
+        let content = contentURL(for: id)
+        let marker = importMarker(for: id)
+        guard !manager.fileExists(atPath: directory.path) else { throw CocoaError(.fileWriteFileExists) }
+        try manager.createDirectory(at: pendingImportsURL, withIntermediateDirectories: true)
+        let path = try relativePath(for: content)
+        try Data(path.utf8).write(to: marker, options: .withoutOverwriting)
+        do {
+            try manager.createDirectory(at: directory, withIntermediateDirectories: false)
+        } catch {
+            try? manager.removeItem(at: marker)
+            throw error
+        }
+        do {
+            try Task.checkCancellation()
+            try data.write(to: content, options: .withoutOverwriting)
+        } catch {
+            finishPendingImport(id: id, committed: false)
+            throw error
+        }
+    }
+
+    func finishPendingImport(id: UUID, committed: Bool) {
+        let manager = FileManager.default
+        let content = contentURL(for: id)
+        let directory = bookDirectoryURL(for: id)
+        do {
+            if manager.fileExists(atPath: directory.path) {
+                let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                guard values.isDirectory == true, values.isSymbolicLink != true else {
+                    throw StoreError.invalidRelativePath(directory.lastPathComponent)
+                }
+            }
+            if committed {
+                let values = try content.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard values.isRegularFile == true, values.isSymbolicLink != true else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+            } else {
+                // 只移除该次导入的正文，目录中有其他内容时保留现场。
+                if manager.fileExists(atPath: content.path) {
+                    let values = try content.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                    guard values.isRegularFile == true, values.isSymbolicLink != true else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    try manager.removeItem(at: content)
+                }
+                if rmdir(directory.path) != 0 && errno != ENOENT {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+            }
+            try manager.removeItem(at: importMarker(for: id))
+        } catch {
+            Self.recoveryLogger.error("导入收尾失败，保留标记：\(id.uuidString, privacy: .public)，\(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    // 启动仅枚举应用登记的待提交项，绝不从 Books 目录差集推断可删除文件。
+    func pendingImports() throws -> [UUID: String] {
+        let manager = FileManager.default
+        guard manager.fileExists(atPath: pendingImportsURL.path) else { return [:] }
+        let values = try pendingImportsURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard values.isDirectory == true, values.isSymbolicLink != true else {
+            throw StoreError.invalidRelativePath(pendingImportsURL.lastPathComponent)
+        }
+        let markers = try manager.contentsOfDirectory(at: pendingImportsURL,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        var paths: [UUID: String] = [:]
+        for marker in markers {
+            guard let id = UUID(uuidString: marker.lastPathComponent),
+                  marker.lastPathComponent == id.uuidString.lowercased(),
+                  let values = try? marker.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                  values.isRegularFile == true, values.isSymbolicLink != true,
+                  let path = try? String(contentsOf: marker, encoding: .utf8),
+                  path == (try? relativePath(for: contentURL(for: id))) else {
+                Self.recoveryLogger.error("待提交标记无效，保留现场")
+                continue
+            }
+            paths[id] = path
+        }
+        return paths
+    }
+
     func stageBookFilesForDeletion(id bookID: UUID) throws -> URL? {
+        stagingLock.lock()
+        defer { stagingLock.unlock() }
         let bookDirectoryURL = bookDirectoryURL(for: bookID)
         guard FileManager.default.fileExists(atPath: bookDirectoryURL.path) else {
             return nil
@@ -109,11 +207,8 @@ final class AppFileStore: @unchecked Sendable {
 
     func restoreStagedBookFiles(_ stagedURL: URL, id bookID: UUID) throws {
         let bookDirectoryURL = bookDirectoryURL(for: bookID)
-        if FileManager.default.fileExists(atPath: bookDirectoryURL.path) {
-            try FileManager.default.removeItem(at: bookDirectoryURL)
-        }
+        // 目标被另一操作恢复时不能先删除目标，保留冲突暂存项交给启动核对。
         try FileManager.default.moveItem(at: stagedURL, to: bookDirectoryURL)
-        try removeEmptyDeletionStagingDirectoryIfNeeded()
     }
 
     func removeStagedBookFiles(_ stagedURL: URL) throws {
@@ -121,7 +216,6 @@ final class AppFileStore: @unchecked Sendable {
             return
         }
         try FileManager.default.removeItem(at: stagedURL)
-        try removeEmptyDeletionStagingDirectoryIfNeeded()
     }
 
     var hasStagedBookDeletions: Bool {
@@ -138,6 +232,7 @@ final class AppFileStore: @unchecked Sendable {
             at: stagingURL,
             includingPropertiesForKeys: [.isDirectoryKey]
         )
+        defer { finishDeletionBatch() }
         for stagedURL in stagedURLs {
             do {
                 let values = try stagedURL.resourceValues(forKeys: [.isDirectoryKey])
@@ -160,18 +255,9 @@ final class AppFileStore: @unchecked Sendable {
                 Self.recoveryLogger.error("单项暂存删书恢复失败，保留文件继续处理其他书籍：\(stagedURL.lastPathComponent, privacy: .public)，\(error.localizedDescription, privacy: .public)")
             }
         }
-
-        try removeEmptyDeletionStagingDirectoryIfNeeded()
     }
 
-    static func removeBookFiles(at bookDirectoryURL: URL) throws {
-        guard FileManager.default.fileExists(atPath: bookDirectoryURL.path) else {
-            return
-        }
-        try FileManager.default.removeItem(at: bookDirectoryURL)
-    }
-
-    /// Returns a database-safe path for files stored below the app's private storage root.
+    /// 数据库只保存位于应用私有存储根目录下的相对路径。
     func relativePath(for url: URL) throws -> String {
         let rootURL = applicationSupportURL.standardizedFileURL
         let targetURL = url.standardizedFileURL
@@ -218,18 +304,12 @@ final class AppFileStore: @unchecked Sendable {
         booksURL.appendingPathComponent(".deleting", isDirectory: true)
     }
 
-    private func removeEmptyDeletionStagingDirectoryIfNeeded() throws {
-        let stagingURL = deletionStagingURL()
-        guard FileManager.default.fileExists(atPath: stagingURL.path) else {
-            return
-        }
-
-        let contents = try FileManager.default.contentsOfDirectory(
-            at: stagingURL,
-            includingPropertiesForKeys: nil
-        )
-        if contents.isEmpty {
-            try FileManager.default.removeItem(at: stagingURL)
+    func finishDeletionBatch() {
+        stagingLock.lock()
+        defer { stagingLock.unlock() }
+        // rmdir 原子地只删除空目录，不枚举或递归删除另一批操作的暂存项。
+        if rmdir(deletionStagingURL().path) != 0 && errno != ENOENT && errno != ENOTEMPTY {
+            Self.recoveryLogger.error("暂存目录收尾失败，保留至下次启动重试")
         }
     }
 

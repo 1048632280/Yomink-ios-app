@@ -2,7 +2,7 @@ import UIKit
 
 enum ReaderThemeManager {
     static func turnPageType(from settings: ReaderSettings) -> ReaderTurnPageType {
-        switch settings.normalized.pageMode {
+        switch settings.pageMode {
         case .paged:
             return .horizontalScroll
         case .curl:
@@ -13,8 +13,7 @@ enum ReaderThemeManager {
     }
 
     static func layout(from settings: ReaderSettings) -> ReaderLayout {
-        let normalized = settings.normalized
-        let values = layoutValues(from: normalized)
+        let values = settings.effectiveLayout
 
         return ReaderLayout(
             topMargin: CGFloat(values.bodyTopMargin),
@@ -25,7 +24,7 @@ enum ReaderThemeManager {
             paragraphSpacing: CGFloat(values.bodyParagraphSpacing),
             wordSpacing: CGFloat(values.bodyKern),
             headIndent: CGFloat(values.firstLineIndentEms),
-            fontSize: CGFloat(normalized.fontSize),
+            fontSize: CGFloat(settings.fontSize),
             fontWeight: CGFloat(values.bodyFontWeightValue),
             titleFontWeight: CGFloat(values.titleFontWeightValue),
             titleFontSizeOffset: CGFloat(values.titleFontSizeDelta),
@@ -41,7 +40,7 @@ enum ReaderThemeManager {
     }
 
     static func theme(from settings: ReaderSettings) -> ReaderTheme {
-        switch settings.normalized.theme {
+        switch settings.theme {
         case .white:
             return .standard
         case .eyeCare:
@@ -69,29 +68,11 @@ enum ReaderThemeManager {
         from previous: ReaderSettings,
         to next: ReaderSettings
     ) -> Bool {
-        let previous = previous.normalized
-        let next = next.normalized
-        return previous.pageMode != next.pageMode
-            || previous.layoutPreset != next.layoutPreset
-            || previous.customLayoutValues != next.customLayoutValues
-            || previous.fontSize != next.fontSize
-    }
-
-    static func layoutValues(from settings: ReaderSettings) -> ReaderSettings.LayoutValues {
-        let normalized = settings.normalized
-        if normalized.layoutPreset == .custom {
-            return normalized.customLayoutValues?.normalized ?? .standard
-        }
-
-        switch normalized.layoutPreset {
-        case .compact:
-            return .compact
-        case .standard:
-            return .standard
-        case .relaxed:
-            return .relaxed
-        case .custom:
-            return .standard
+        if previous.pageMode != next.pageMode || previous.fontSize != next.fontSize { return true }
+        let before = previous.effectiveLayout
+        let after = next.effectiveLayout
+        return ReaderSettings.LayoutAdjustment.allCases.contains {
+            $0.group != .widget && $0.value(in: before) != $0.value(in: after)
         }
     }
 }

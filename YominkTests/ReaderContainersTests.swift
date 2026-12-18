@@ -15,9 +15,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
         container.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         let sections = (0..<3).map { index -> ReaderScrollSection in
             let model = readerV2PageModel(pageIndex: 0, pageCount: 1, chapterIndex: index)
-            var section = readerV2ScrollSection(chapterIndex: index, model: model)
-            section.heights = [1200]
-            return section
+            return readerV2ScrollSection(chapterIndex: index, model: model, height: 1200)
         }
         container.reload(sections: Array(sections.prefix(2)), layout: .phone, theme: .standard)
         container.view.layoutIfNeeded()
@@ -25,7 +23,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
         container.tableView.layoutIfNeeded()
         let visible = container.visibleChapterIndexes
         let oldOffset = container.tableView.contentOffset.y
-        container.reload(sections: sections, layout: .phone, theme: .standard, preservesVisualPosition: true)
+        container.appendSections([sections[2]])
         XCTAssertEqual(container.visibleChapterIndexes, visible)
         XCTAssertEqual(container.tableView.contentOffset.y, oldOffset, accuracy: 0.5)
     }
@@ -37,9 +35,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
         container.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         let sections = (0..<3).map { index -> ReaderScrollSection in
             let model = readerV2PageModel(pageIndex: 0, pageCount: 1, chapterIndex: index)
-            var section = readerV2ScrollSection(chapterIndex: index, model: model)
-            section.heights = [1200]
-            return section
+            return readerV2ScrollSection(chapterIndex: index, model: model, height: 1200)
         }
         container.reload(sections: Array(sections.suffix(2)), layout: .phone, theme: .standard)
         container.view.layoutIfNeeded()
@@ -47,10 +43,31 @@ final class ReaderContainersTests: ReaderV2TestCase {
         container.tableView.setContentOffset(CGPoint(x: 0, y: oldRect.minY + 300), animated: false)
         container.tableView.layoutIfNeeded()
         let visible = container.visibleChapterIndexes
-        container.reload(sections: sections, layout: .phone, theme: .standard, preservesVisualPosition: true)
+        container.prependSections([sections[0]])
         let newRect = container.tableView.rectForRow(at: IndexPath(row: 0, section: 1))
         XCTAssertEqual(container.visibleChapterIndexes, visible)
         XCTAssertEqual(container.tableView.contentOffset.y - newRect.minY, 300, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testChangingWidgetMarginKeepsTheSameTextAtReadingEdge() throws {
+        let scroll = ReaderScrollContainer()
+        scroll.loadViewIfNeeded()
+        scroll.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let model = readerV2PageModel(pageIndex: 0, pageCount: 1)
+        let section = readerV2ScrollSection(chapterIndex: 0, model: model, height: 1600)
+        scroll.reload(sections: [section], layout: .phone, theme: .standard)
+        scroll.view.layoutIfNeeded()
+        let table = scroll.tableView
+        table.setContentOffset(CGPoint(x: 0, y: 200), animated: false)
+        let visible = try XCTUnwrap(table.cellForRow(at: IndexPath(row: 0, section: 0)))
+        let originalTop = table.contentOffset.y + table.adjustedContentInset.top
+        var layout = ReaderLayout.phone
+        layout.widgetTitleTop = layout.topMargin + 12
+        scroll.updateWidgetLayout(layout)
+        XCTAssertGreaterThan(table.adjustedContentInset.top, layout.topMargin)
+        XCTAssertEqual(table.contentOffset.y + table.adjustedContentInset.top, originalTop, accuracy: 0.1)
+        XCTAssertTrue(table.cellForRow(at: IndexPath(row: 0, section: 0)) === visible)
     }
 
     @MainActor
@@ -60,9 +77,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
         container.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         let sections = (0..<8).map { index -> ReaderScrollSection in
             let model = readerV2PageModel(pageIndex: 0, pageCount: 1, chapterIndex: index)
-            var section = readerV2ScrollSection(chapterIndex: index, model: model)
-            section.heights = [1200]
-            return section
+            return readerV2ScrollSection(chapterIndex: index, model: model, height: 1200)
         }
         container.reload(sections: sections, layout: .phone, theme: .standard)
         container.view.layoutIfNeeded()
@@ -165,7 +180,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
             return self?.readerV2PageController(pageModel: model)
         }
         container.adjacentPageModel = { _, _ in nextModel }
-        container.display(pageModel: firstModel, pageController: first, direction: .forward, animated: false)
+        container.display(pageModel: firstModel, pageController: first, direction: .forward)
         let cached = try XCTUnwrap(container.pageController(adjacentTo: first, delta: 1))
         XCTAssertFalse(container.pageViewController.children.contains { $0 === cached })
         let createdBeforeUpdate = madePages
@@ -200,7 +215,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
         let firstModel = readerV2PageModel(pageIndex: 0, pageCount: 2)
         let nextModel = readerV2PageModel(pageIndex: 1, pageCount: 2)
         let first = readerV2PageController(pageModel: firstModel)
-        container.display(pageModel: firstModel, pageController: first, direction: .forward, animated: false)
+        container.display(pageModel: firstModel, pageController: first, direction: .forward)
         container.apply(theme: .dark)
         container.updateWidgetVisibility(.hidden)
         // 模拟 UIKit 交付未在 children 中的旧外观邻页，在开始横滑前校正。
@@ -245,8 +260,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
         container.display(
             pageModel: firstModel,
             pageController: firstController,
-            direction: .forward,
-            animated: false
+            direction: .forward
         )
         let next = container.pageViewController(
             container.pageViewController,
@@ -296,8 +310,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
         container.display(
             pageModel: firstModel,
             pageController: firstController,
-            direction: .forward,
-            animated: false
+            direction: .forward
         )
         container.pageViewController.view.layoutIfNeeded()
         firstController.view.frame = container.pageViewController.view.bounds
@@ -348,8 +361,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
         container.display(
             pageModel: secondModel,
             pageController: secondController,
-            direction: .forward,
-            animated: false
+            direction: .forward
         )
         container.pageViewController.view.layoutIfNeeded()
         secondController.view.frame = container.pageViewController.view.bounds
@@ -388,10 +400,10 @@ final class ReaderContainersTests: ReaderV2TestCase {
             guard (0..<2).contains(index) else { return nil }
             return self.readerV2PageModel(pageIndex: index, pageCount: 2)
         }
-        container.display(pageModel: first.pageModel!, pageController: first, direction: .forward, animated: false)
+        container.display(pageModel: first.pageModel!, pageController: first, direction: .forward)
         XCTAssertNil(container.readerViewControllerBefore(first))
         XCTAssertTrue(container.currentPageController() === first)
-        container.display(pageModel: last.pageModel!, pageController: last, direction: .forward, animated: false)
+        container.display(pageModel: last.pageModel!, pageController: last, direction: .forward)
         XCTAssertNil(container.readerViewControllerAfter(last))
         XCTAssertTrue(container.currentPageController() === last)
         let taps = container.pageViewController.gestureRecognizers.compactMap { $0 as? UITapGestureRecognizer }
@@ -409,7 +421,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
             var ready = false
             container.adjacentPageModel = { _, _ in ready ? next.pageModel : nil }
             container.makePageController = { _ in next }
-            container.display(pageModel: first.pageModel!, pageController: first, direction: .forward, animated: false)
+            container.display(pageModel: first.pageModel!, pageController: first, direction: .forward)
             XCTAssertNil(container.readerViewControllerAfter(first))
             container.readerWillTransition(to: [next])
             let probe = ReaderPageDataSourceProbe()
@@ -426,7 +438,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
     }
 
     @MainActor
-    func testOldPageAnimationCompletionCannotEndNewTransition() {
+    func testOldPageCompletionCannotEndNewTransition() {
         let container = ReaderPageContainer()
         let old = container.beginPageTransition()
         let current = container.beginPageTransition()
@@ -448,7 +460,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
         var made = 0
         container.adjacentPageModel = { model, delta in model.pageIndex == 0 && delta == 1 ? nextModel : nil }
         container.makePageController = { model in made += 1; return self.readerV2PageController(pageModel: model) }
-        container.display(pageModel: firstModel, pageController: first, direction: .forward, animated: false)
+        container.display(pageModel: firstModel, pageController: first, direction: .forward)
         first.view.frame = container.pageViewController.view.bounds
         first.view.layoutIfNeeded()
         let back = try XCTUnwrap(container.readerViewControllerAfter(first) as? ReaderPageCurlBackViewController)
@@ -471,53 +483,40 @@ final class ReaderContainersTests: ReaderV2TestCase {
         let following = try XCTUnwrap(container.readerViewControllerAfter(refreshed) as? ReaderPageViewController)
         XCTAssertEqual(following.pageModel, nextModel)
         XCTAssertEqual(made, count + 1, "缓存失效后必须重取邻页")
+        container.readerWillTransition(to: [refreshed])
+        container.readerDidFinishPageTurn(in: container.pageViewController, transitionCompleted: false)
+        container.didReceiveMemoryWarning()
+        XCTAssertNil(refreshed.mirroredImage, "内存压力下必须释放已离屏的纸背快照")
     }
 
     @MainActor
-    func testScrollAnimationDefersTableMutationsAndKeepsTopAnchorAfterFinishing() throws {
-        let container = ReaderScrollContainer()
-        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        window.rootViewController = container
-        window.makeKeyAndVisible()
-        defer { window.isHidden = true; window.rootViewController = nil }
-        func section(_ chapter: Int) -> ReaderScrollSection {
-            let model = ReaderPageModel(chapterCount: 4, chapterIndex: chapter, pageCount: 1,
-                pageIndex: 0, chapterProgress: 0, usesPageIndex: false)
-            return ReaderScrollSection(chapterIndex: chapter, title: "章节\(chapter)",
-                items: [NSAttributedString(string: String(repeating: "测试正文用于精确滚动锚点。\n", count: 80),
-                    attributes: [.font: UIFont.systemFont(ofSize: 18)])], heights: [2400], pageModels: [model], fullProgresses: [0])
+    func testClampedRestoreAlignsAfterAppendUnlessUserStartsDragging() {
+        for cancels in [false, true] {
+            let container = ReaderScrollContainer()
+            let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            window.rootViewController = container
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil }
+            let first = readerV2PageModel(pageIndex: 0, pageCount: 1)
+            var target = readerV2PageModel(pageIndex: 0, pageCount: 1, chapterIndex: 1)
+            target.chapterCount = 3
+            let following = readerV2PageModel(pageIndex: 0, pageCount: 1, chapterIndex: 2)
+            container.reload(sections: [
+                readerV2ScrollSection(chapterIndex: 0, model: first, height: 1100),
+                readerV2ScrollSection(chapterIndex: 1, model: target)
+            ], layout: .phone, theme: .dark)
+            container.view.layoutIfNeeded()
+            container.display(pageModel: target)
+            let table = container.tableView
+            let clamped = table.contentOffset.y
+            XCTAssertEqual(container.pendingRestoration, target)
+            if cancels { container.scrollViewWillBeginDragging(table) }
+            container.appendSections([readerV2ScrollSection(chapterIndex: 2, model: following, height: 1200)])
+            let expected = table.rectForRow(at: IndexPath(row: 0, section: 1)).minY - table.adjustedContentInset.top
+            XCTAssertGreaterThan(expected, clamped)
+            XCTAssertEqual(table.contentOffset.y, cancels ? clamped : expected, accuracy: 0.5)
+            XCTAssertNil(container.pendingRestoration)
         }
-        container.reload(sections: [section(1)], layout: .phone, theme: .dark)
-        container.view.layoutIfNeeded()
-        let table = container.tableView
-        table.setContentOffset(CGPoint(x: 0, y: 800), animated: false)
-        let distance = table.bounds.height - table.adjustedContentInset.top - table.adjustedContentInset.bottom
-            - ReaderLayout.phone.fontSize - ReaderLayout.phone.lineSpacing
-        let target = CGPoint(x: 0, y: 800 - distance)
-        var previousLoads = 0
-        var saves = 0
-        container.onLoadPreviousChapter = { previousLoads += 1 }
-        container.onManualScrollFinished = { saves += 1 }
-        container.scrollByPage(delta: -1, animated: true)
-        XCTAssertEqual(previousLoads, 0, "动画未结束时不应同步插入上一章")
-        container.prependSections([section(0)])
-        container.appendSections([section(2)])
-        container.retainChapters([0, 1, 2])
-        container.updateWidgetVisibility(.hidden)
-        XCTAssertEqual(container.sections.map(\.chapterIndex), [1])
-        table.setContentOffset(target, animated: false)
-        table.layoutIfNeeded()
-        container.scrollViewDidEndScrollingAnimation(table)
-        XCTAssertEqual(container.sections.map(\.chapterIndex), [0, 1, 2])
-        XCTAssertTrue(container.chapterTitleLabel.isHidden)
-        let currentRect = table.rectForRow(at: IndexPath(row: 0, section: 1))
-        XCTAssertEqual(table.contentOffset.y - currentRect.minY, target.y, accuracy: 1)
-        XCTAssertEqual(saves, 1)
-        XCTAssertEqual(previousLoads, 0, "上一章已在动画结束后插入，不应再从新全局偏移误触发加载")
-        let before = table.contentOffset.y
-        container.scrollByPage(delta: 1, animated: false)
-        XCTAssertGreaterThan(table.contentOffset.y, before)
-        XCTAssertEqual(saves, 2, "同步更新结束不能留下幽灵动画状态")
     }
 
     @MainActor
@@ -586,6 +585,55 @@ final class ReaderContainersTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testRelativeTapCannotInterruptInitialPaginationAndSessionEndRejectsLateResults() async throws {
+        for mode in [ReaderSettings.PageMode.paged, .curl, .scroll] {
+            let (reader, window) = try await makeReadyAutoReadReader(mode: mode)
+            defer { window.isHidden = true; window.rootViewController = nil }
+            reader.pagination.invalidateLayout()
+            reader.currentPageModel = nil
+            reader.open(record: ReaderRecord(chapterIndex: 0))
+            let opening = reader.pagination.generation
+            let tap = ReaderAreaTapTestGesture()
+            tap.testPoint = CGPoint(x: reader.view.bounds.width * 0.9, y: reader.view.bounds.height * 0.5)
+            for _ in 0..<3 { reader.perform(NSSelectorFromString("pageTapGestureRecognized:"), with: tap) }
+            XCTAssertEqual(reader.pagination.generation, opening)
+            await reader.pagination.openTask?.value
+            XCTAssertEqual(reader.currentPageModel?.chapterIndex, 0)
+            let spinner = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? UIActivityIndicatorView }.first)
+            XCTAssertFalse(spinner.isAnimating)
+            reader.open(record: ReaderRecord(chapterIndex: 1))
+            reader.perform(NSSelectorFromString("pageTapGestureRecognized:"), with: tap)
+            XCTAssertEqual(reader.pagination.openingRecord?.chapterIndex, 1)
+            let interrupted = reader.pagination.openTask
+            reader.endSession()
+            await interrupted?.value
+            XCTAssertEqual(reader.currentPageModel?.chapterIndex, 0)
+            XCTAssertFalse(spinner.isAnimating)
+            XCTAssertNil(reader.presentedViewController)
+        }
+    }
+
+    @MainActor
+    func testManualBoundaryTapRetriesFailedPreloadOnce() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .scroll)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let scroll = try XCTUnwrap(reader.activeContainer as? ReaderScrollContainer)
+        reader.pagination.retainChapters([0])
+        scroll.retainChapters([0])
+        reader.pagination.failures[1] = ReaderV2Error.pageUnavailable
+        XCTAssertFalse(reader.loadNextScrollChapterIfNeeded(), "普通预读不能无限重试")
+        let table = scroll.tableView
+        table.layoutIfNeeded()
+        let bottom = table.contentSize.height + table.adjustedContentInset.bottom - table.bounds.height
+        table.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
+        scroll.scrollByPage(delta: 1)
+        XCTAssertNil(reader.pagination.failures[1])
+        try await waitForImportUI { scroll.sections.last?.chapterIndex == 1 && scroll.pendingPageStep == nil }
+        XCTAssertGreaterThan(table.contentOffset.y, bottom)
+        XCTAssertNil(reader.presentedViewController)
+    }
+
+    @MainActor
     func testSupersededTapCannotOverrideChapterNavigationOrShowAnError() async throws {
         let (reader, window) = try await makeReadyAutoReadReader(mode: .paged)
         defer { window.isHidden = true; window.rootViewController = nil }
@@ -603,7 +651,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
     }
 
     @MainActor
-    func testManualScrollRefreshesWidgetsAndPreloadsPreviousChapterAfterInterruptingAnimation() throws {
+    func testManualScrollRefreshesWidgetsAndPreloadsPreviousChapter() throws {
         let container = ReaderScrollContainer()
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = container
@@ -611,17 +659,17 @@ final class ReaderContainersTests: ReaderV2TestCase {
         defer { window.isHidden = true; window.rootViewController = nil }
         func section(_ chapter: Int, page: Int) -> ReaderScrollSection {
             let model = ReaderPageModel(chapterCount: 4, chapterIndex: chapter, pageCount: 2,
-                pageIndex: page, chapterProgress: 0, usesPageIndex: true)
+                pageIndex: page, chapterProgress: 0)
+            let text = NSAttributedString(string: "正文", attributes: [.font: UIFont.systemFont(ofSize: 18)])
+            let slice = ReaderDivisionPage(attributedText: text, displayRange: NSRange(location: 0, length: text.length), usedHeight: 1000)
             return ReaderScrollSection(chapterIndex: chapter, title: "章节\(chapter)",
-                items: [NSAttributedString(string: "正文", attributes: [.font: UIFont.systemFont(ofSize: 18)])],
-                heights: [1000], pageModels: [model], fullProgresses: [0])
+                rows: [.init(page: slice, model: model, fullProgress: 0)])
         }
         let sections = [section(1, page: 0), section(2, page: 1)]
         container.reload(sections: sections, layout: .phone, theme: .dark)
         container.view.layoutIfNeeded()
-        let initial = sections[0].pageModels[0]
-        container.display(pageModel: initial, pageController: readerV2PageController(pageModel: initial), direction: .forward, animated: false)
-        container.scrollByPage(delta: 1, animated: true)
+        container.display(pageModel: sections[0].rows[0].model)
+        container.scrollByPage(delta: 1)
         let table = container.tableView
         container.scrollViewWillBeginDragging(table)
         let tracking = AutoReadTrackingTestScrollView(frame: table.bounds)
@@ -630,9 +678,6 @@ final class ReaderContainersTests: ReaderV2TestCase {
         var previousLoads = 0
         container.onManualScrollFinished = { finished += 1 }
         container.onLoadPreviousChapter = { previousLoads += 1 }
-        // 明确交付一次被拖动打断后的旧动画回调，不能提前保存或改变拖动态。
-        container.scrollViewDidEndScrollingAnimation(table)
-        XCTAssertEqual(finished, 0)
         table.setContentOffset(CGPoint(x: 0, y: 1100), animated: false)
         table.layoutIfNeeded()
         tracking.contentOffset = table.contentOffset
@@ -653,12 +698,9 @@ final class ReaderContainersTests: ReaderV2TestCase {
         let start = table.contentOffset.y
         let distance = table.bounds.height - table.adjustedContentInset.top - table.adjustedContentInset.bottom
             - ReaderLayout.phone.fontSize - ReaderLayout.phone.lineSpacing
-        container.scrollByPage(delta: 1, animated: true)
-        table.setContentOffset(CGPoint(x: 0, y: start + distance), animated: false)
-        container.scrollViewDidEndScrollingAnimation(table)
-        XCTAssertEqual(finished, 2, "有效的程序滚动结束仍须保存")
-        container.scrollViewDidEndScrollingAnimation(table)
-        XCTAssertEqual(finished, 2, "重复动画回调不能再次报告完成")
+        container.scrollByPage(delta: 1)
+        XCTAssertEqual(table.contentOffset.y, start + distance, accuracy: 1)
+        XCTAssertEqual(finished, 2)
     }
 
     @MainActor
@@ -671,9 +713,8 @@ final class ReaderContainersTests: ReaderV2TestCase {
             defer { window.isHidden = true; window.rootViewController = nil }
             func section(_ index: Int) -> ReaderScrollSection {
                 let model = ReaderPageModel(chapterCount: 3, chapterIndex: index, pageCount: 1,
-                    pageIndex: 0, chapterProgress: 0, usesPageIndex: false)
-                return ReaderScrollSection(chapterIndex: index, title: "章节",
-                    items: [NSAttributedString(string: "正文")], heights: [1200], pageModels: [model], fullProgresses: [0])
+                    pageIndex: 0, chapterProgress: 0)
+                return readerV2ScrollSection(chapterIndex: index, model: model, height: 1200)
             }
             container.reload(sections: [section(0)], layout: .phone, theme: .dark)
             container.view.layoutIfNeeded()
@@ -682,7 +723,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
             table.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
             var requests = 0
             container.onLoadNextChapter = { requests += 1 }
-            container.scrollByPage(delta: 1, animated: false)
+            container.scrollByPage(delta: 1)
             XCTAssertEqual(requests, 1)
             container.appendSections([section(1)])
             let anchor = table.contentOffset.y
@@ -703,27 +744,28 @@ final class ReaderContainersTests: ReaderV2TestCase {
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
         let text = "第一行\n第二行\n"
-        let map = ReaderTextFilter.identityFilteredText(for: text + text + text)
+        let map = try ReaderTextFilter.identityFilteredText(for: text + text + text)
         let attributed = NSAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: 18)])
         let length = attributed.length
-        let sections = [ReaderScrollSection(chapterIndex: 0, title: "章节",
-            items: [attributed, attributed, attributed], heights: [300, 300, 1000],
-            pageModels: (0..<3).map { ReaderPageModel(chapterCount: 1, chapterIndex: 0, pageCount: 3,
-                pageIndex: $0, chapterProgress: Double($0) / 3, usesPageIndex: false,
-                originalByteOffset: map.originalByteOffset(atDisplayUTF16Index: $0 * length)) },
-            fullProgresses: [0, 0.33, 0.66],
-            sourceRanges: (0..<3).map { NSRange(location: $0 * length, length: length) },
-            sourceLengths: [length * 3, length * 3, length * 3], positionMap: map,
+        let rows = (0..<3).map { index -> ReaderScrollSection.Row in
+            let range = NSRange(location: index * length, length: length)
+            let page = ReaderDivisionPage(attributedText: attributed, displayRange: range, usedHeight: index == 2 ? 1000 : 300)
+            let model = ReaderPageModel(chapterCount: 1, chapterIndex: 0, pageCount: 3,
+                pageIndex: index, chapterProgress: Double(index) / 3,
+                originalByteOffset: map.originalByteOffset(atDisplayUTF16Index: range.location))
+            return .init(page: page, model: model, fullProgress: model.chapterProgress)
+        }
+        let sections = [ReaderScrollSection(chapterIndex: 0, title: "章节", rows: rows, positionMap: map,
             chapterByteLength: (text + text + text).utf8.count)]
         container.reload(sections: sections, layout: .notchedPhone, theme: .dark)
         container.view.layoutIfNeeded()
-        let model = sections[0].pageModels[1]
-        container.display(pageModel: model, pageController: readerV2PageController(pageModel: model), direction: .forward, animated: false)
+        let model = sections[0].rows[1].model
+        container.display(pageModel: model)
         let expected = container.tableView.rectForRow(at: IndexPath(row: 1, section: 0)).minY - container.tableView.adjustedContentInset.top
         XCTAssertEqual(container.tableView.contentOffset.y, expected, accuracy: 0.001)
         var sameFirstLine = model
         sameFirstLine.originalByteOffset = map.originalByteOffset(atDisplayUTF16Index: length + 1)
-        container.display(pageModel: sameFirstLine, pageController: readerV2PageController(pageModel: sameFirstLine), direction: .forward, animated: false)
+        container.display(pageModel: sameFirstLine)
         XCTAssertGreaterThanOrEqual(container.tableView.contentOffset.y, expected)
     }
 
@@ -736,14 +778,12 @@ final class ReaderContainersTests: ReaderV2TestCase {
         let section = ReaderScrollSection(
             chapterIndex: 0,
             title: "滚动章节",
-            items: [
-                NSAttributedString(string: "第一页"),
-                NSAttributedString(string: "第二页")
-            ],
-            heights: [120, 180],
-            pageModels: [firstModel, secondModel],
-            fullProgresses: [0.1, 0.2],
-            bookTitle: "Book Title"
+            rows: [
+                .init(page: .init(attributedText: NSAttributedString(string: "第一页"),
+                    displayRange: NSRange(location: 0, length: 3), usedHeight: 120), model: firstModel, fullProgress: 0.1),
+                .init(page: .init(attributedText: NSAttributedString(string: "第二页"),
+                    displayRange: NSRange(location: 3, length: 3), usedHeight: 180), model: secondModel, fullProgress: 0.2)
+            ]
         )
 
         container.reload(
@@ -772,12 +812,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
         )
         XCTAssertEqual(container.indexPath(for: secondModel), Optional(IndexPath(row: 1, section: 0)))
 
-        container.display(
-            pageModel: firstModel,
-            pageController: readerV2PageController(pageModel: firstModel),
-            direction: .forward,
-            animated: false
-        )
+        container.display(pageModel: firstModel)
 
         XCTAssertEqual(container.currentPageModel, Optional(firstModel))
         XCTAssertEqual(container.chapterTitleLabel.text, Optional("滚动章节"))
@@ -807,33 +842,6 @@ final class ReaderContainersTests: ReaderV2TestCase {
     }
 
     @MainActor
-    func testReaderScrollContainerDoesNotNotifyNonNormalVisiblePage() {
-        let container = ReaderScrollContainer()
-        container.loadViewIfNeeded()
-        container.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        let loadingModel = ReaderPageModel(
-            chapterCount: 1,
-            chapterIndex: 0,
-            pageCount: 1,
-            pageIndex: 0,
-            chapterProgress: 0,
-            usesPageIndex: true,
-            pageStatus: .loading
-        )
-        let section = readerV2ScrollSection(chapterIndex: 0, model: loadingModel)
-        var completedModel: ReaderPageModel?
-        container.onPageTurnCompleted = { pageModel in
-            completedModel = pageModel
-        }
-
-        container.reload(sections: [section], layout: .phone, theme: .standard)
-        container.view.layoutIfNeeded()
-        container.notifyVisiblePageFromAutoRead()
-
-        XCTAssertNil(completedModel)
-    }
-
-    @MainActor
     func testReaderScrollContainerDoesNotNotifyEveryAutoReadProgressTick() {
         let container = ReaderScrollContainer()
         container.loadViewIfNeeded()
@@ -843,18 +851,12 @@ final class ReaderContainersTests: ReaderV2TestCase {
         let section = ReaderScrollSection(
             chapterIndex: 0,
             title: "Chapter",
-            items: [
-                NSAttributedString(string: "first page text"),
-                NSAttributedString(string: "second page text")
-            ],
-            heights: [300, 300],
-            pageModels: [firstModel, secondModel],
-            fullProgresses: [0, 0.5],
-            sourceRanges: [
-                NSRange(location: 0, length: 100),
-                NSRange(location: 100, length: 100)
-            ],
-            sourceLengths: [200, 200]
+            rows: [
+                .init(page: .init(attributedText: NSAttributedString(string: "first page text"),
+                    displayRange: NSRange(location: 0, length: 15), usedHeight: 300), model: firstModel, fullProgress: 0),
+                .init(page: .init(attributedText: NSAttributedString(string: "second page text"),
+                    displayRange: NSRange(location: 15, length: 16), usedHeight: 700), model: secondModel, fullProgress: 0.5)
+            ]
         )
         var completedModels: [ReaderPageModel] = []
         container.onPageTurnCompleted = { pageModel in
@@ -863,12 +865,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
 
         container.reload(sections: [section], layout: .phone, theme: .standard)
         container.view.layoutIfNeeded()
-        container.display(
-            pageModel: firstModel,
-            pageController: readerV2PageController(pageModel: firstModel),
-            direction: .forward,
-            animated: false
-        )
+        container.display(pageModel: firstModel)
 
         container.tableView.contentOffset.y = -container.tableView.adjustedContentInset.top + 80
         container.notifyVisiblePageFromAutoRead()
@@ -877,8 +874,40 @@ final class ReaderContainersTests: ReaderV2TestCase {
         container.tableView.contentOffset.y = -container.tableView.adjustedContentInset.top + 340
         container.notifyVisiblePageFromAutoRead()
         XCTAssertEqual(completedModels.map(\.pageIndex), [1])
-        XCTAssertTrue(completedModels.last?.usesPageIndex == true)
-        XCTAssertFalse(container.topVisiblePageModel()?.usesPageIndex ?? true)
+        XCTAssertEqual(container.topVisiblePageModel()?.pageIndex, 1)
+    }
+
+    @MainActor
+    func testWidgetMonitoringIsSharedAndRestoresPreviousBatteryState() {
+        let device = UIDevice.current
+        let original = device.isBatteryMonitoringEnabled
+        defer { device.isBatteryMonitoringEnabled = original }
+        for prior in [false, true] {
+            device.isBatteryMonitoringEnabled = prior
+            let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            let host = UIViewController()
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil }
+            let widgets = [ReaderBottomWidgetView(), ReaderBottomWidgetView()]
+            for widget in widgets {
+                widget.updateSettings(showTime: true, showBatteryView: true, showBatteryLabel: true,
+                    showPageProgress: true, showFullProgress: true)
+                host.view.addSubview(widget)
+            }
+            XCTAssertTrue(device.isBatteryMonitoringEnabled)
+            widgets[0].removeFromSuperview()
+            XCTAssertTrue(device.isBatteryMonitoringEnabled)
+            widgets[1].timeLabel.text = nil
+            NotificationCenter.default.post(name: UIApplication.significantTimeChangeNotification, object: nil)
+            XCTAssertFalse(widgets[1].timeLabel.text?.isEmpty ?? true)
+            widgets[1].updateSettings(showTime: false, showBatteryView: false, showBatteryLabel: false,
+                showPageProgress: true, showFullProgress: false)
+            XCTAssertEqual(device.isBatteryMonitoringEnabled, prior)
+            widgets[1].timeLabel.text = nil
+            NotificationCenter.default.post(name: UIApplication.significantTimeChangeNotification, object: nil)
+            XCTAssertNil(widgets[1].timeLabel.text)
+        }
     }
 
     @MainActor

@@ -87,11 +87,9 @@ extension ReaderV2ViewController {
             }
             self.filterRules = rules
             let record = self.recordForCurrentPage()
-            self.paginationCache.removeAll()
-            self.loadedScrollChapterIndexes.removeAll()
-            self.chapterPreloader.cancelAll()
+            self.pagination.invalidateLayout()
             if let record {
-                self.open(record: record, animated: false)
+                self.open(record: record)
             }
         }
         pushReaderPage(filterViewController)
@@ -120,7 +118,6 @@ extension ReaderV2ViewController {
         }
         open(
             record: record,
-            animated: false,
             showsLoading: false,
             closesMenuOnSuccess: true
         ) { [weak self] in

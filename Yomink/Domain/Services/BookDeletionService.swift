@@ -4,13 +4,15 @@ enum BookDeletionService {
     static func deleteBooks(
         ids: Set<UUID>,
         fileStore: AppFileStore,
-        repository: any LibraryRepository
+        repository: any ShelfRepository
     ) async throws {
         guard !ids.isEmpty else { return }
+        defer { fileStore.finishDeletionBatch() }
         var stagedFiles: [(id: UUID, url: URL)] = []
         do {
             try Task.checkCancellation()
             for id in ids.sorted(by: { $0.uuidString < $1.uuidString }) {
+                try Task.checkCancellation()
                 if let url = try fileStore.stageBookFilesForDeletion(id: id) {
                     stagedFiles.append((id, url))
                 }

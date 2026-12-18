@@ -9,18 +9,20 @@ struct StorageManagementPage: View {
     @StateObject private var model: StorageManagementModel
 
     init(repository: any LibraryRepository, fileStore: AppFileStore,
-         onOpenBook: @escaping (Book) -> Void, onLibraryChanged: @escaping () -> Void) {
+         onOpenBook: @escaping (Book) -> Void, onLibraryChanged: @escaping () -> Void,
+         loader: StorageUsageLoader? = nil) {
         self.repository = repository
         self.fileStore = fileStore
         self.onOpenBook = onOpenBook
         self.onLibraryChanged = onLibraryChanged
-        _model = StateObject(wrappedValue: StorageManagementModel(repository: repository, fileStore: fileStore))
+        _model = StateObject(wrappedValue: StorageManagementModel(repository: repository, fileStore: fileStore, loader: loader))
     }
 
     var body: some View {
         ZStack {
             LibraryPageStyle.background.ignoresSafeArea()
             StorageBookManagementCard(repository: repository, fileStore: fileStore, snapshot: model.snapshot,
+                visibleBooks: model.visibleBooks,
                 isLoading: model.isLoading, errorMessage: model.loadError, onRetry: model.refresh,
                 sort: $model.sort, filter: $model.filter, onOpenBook: onOpenBook,
                 onDeleteBook: { book in
@@ -47,9 +49,10 @@ struct StorageManagementPage: View {
 
 @MainActor
 final class StorageManagementModel: ObservableObject {
-    @Published private(set) var snapshot: StorageUsageSnapshot?
-    @Published var sort: StorageBookSort = .size
-    @Published var filter: StorageBookFilter = .all
+    @Published private(set) var snapshot: StorageUsageSnapshot? { didSet { updateVisibleBooks() } }
+    @Published var sort: StorageBookSort = .size { didSet { updateVisibleBooks() } }
+    @Published var filter: StorageBookFilter = .all { didSet { updateVisibleBooks() } }
+    private(set) var visibleBooks: [StorageBookUsage] = []
     @Published private(set) var isLoading = true
     @Published private(set) var loadError: String?
     @Published var refreshError: String?
@@ -58,48 +61,43 @@ final class StorageManagementModel: ObservableObject {
     private let fileStore: AppFileStore
     private var generation = 0
     private var reloadTask: Task<Void, Never>?
-    private var scanTask: Task<StorageUsageSnapshot, Error>?
+    private let loader: StorageUsageLoader
 
-    init(repository: any LibraryRepository, fileStore: AppFileStore) {
+    init(repository: any LibraryRepository, fileStore: AppFileStore, loader: StorageUsageLoader? = nil) {
         self.repository = repository
         self.fileStore = fileStore
+        self.loader = loader ?? StorageUsageLoader(repository: repository, fileStore: fileStore)
+    }
+
+    private func updateVisibleBooks() {
+        guard let snapshot else { visibleBooks = []; return }
+        let now = Date()
+        visibleBooks = snapshot.books.filter { filter.includes($0, groups: snapshot.groups, now: now) }
+            .sorted { sort.areInIncreasingOrder($0, $1) }
     }
 
     func refresh() {
         reloadTask?.cancel()
-        reloadTask = Task { await reloadStorage() }
+        reloadTask = Task { await reloadStorage(force: snapshot != nil) }
     }
 
     func cancelReload() {
         generation += 1
         reloadTask?.cancel()
         reloadTask = nil
-        scanTask?.cancel()
-        scanTask = nil
         isLoading = false
     }
 
-    func reloadStorage() async {
-        guard !isDeleting else { return }
+    func reloadStorage(force: Bool = true) async {
+        guard !isDeleting, !Task.isCancelled else { return }
+        if force { loader.invalidate() }
         generation += 1
         let current = generation
         isLoading = true
         loadError = nil
-        scanTask?.cancel()
-        let repository = repository
-        let fileStore = fileStore
-        let worker = Task {
-            async let books = repository.fetchBooks(scope: .all, sortOrder: .lastReadAt)
-            async let groups = repository.fetchGroups()
-            let loadedBooks = try await books
-            let loadedGroups = try await groups
-            try Task.checkCancellation()
-            return try await StorageUsageScanner.snapshot(fileStore: fileStore, books: loadedBooks, groups: loadedGroups)
-        }
-        scanTask = worker
-        defer { if generation == current { isLoading = false; scanTask = nil } }
+        defer { if generation == current { isLoading = false } }
         do {
-            let loaded = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
+            let loaded = try await loader.load()
             guard !Task.isCancelled, generation == current else { return }
             snapshot = loaded
             if case let .group(id) = filter, !loaded.groups.contains(where: { $0.id == id }) { filter = .all }
@@ -117,6 +115,7 @@ final class StorageManagementModel: ObservableObject {
         defer { isDeleting = false }
         cancelReload()
         try await BookDeletionService.deleteBooks(ids: [book.id], fileStore: fileStore, repository: repository)
+        loader.invalidate()
         // 数据库已提交时立即移除列表行，完整统计随后在父页重新出现时刷新。
         if let snapshot {
             let removedBytes = snapshot.books.first(where: { $0.id == book.id })?.bytes ?? 0

@@ -18,7 +18,9 @@ final class AppEnvironment: ObservableObject {
     @Published private(set) var bootstrapState: BootstrapState
     @Published private(set) var appearance: LibrarySettings.Appearance = .system
     @Published var localTextImport: LocalTextImportRoute?
+    let localTextBookSelections = PassthroughSubject<LocalTextBookSelection, Never>()
     private(set) var receivedExternalDocument = false
+    private(set) var initialLibrarySettings = LibrarySettings.default
     private var consideredStartupReading = false
 
     func setAppearance(_ value: LibrarySettings.Appearance) { appearance = value }
@@ -31,11 +33,11 @@ final class AppEnvironment: ObservableObject {
     }
 
     /// 启动自动阅读只考虑一次，书籍与文件有效性由调用方按当前数据库快照判断。
-    func consumeStartupReading(settings: LibrarySettings, books: [Book]) -> Book? {
+    func consumeStartupReading(settings: LibrarySettings, latestBook: Book?) -> Book? {
         guard !consideredStartupReading else { return nil }
         consideredStartupReading = true
         guard settings.resumesLastBookOnLaunch, !receivedExternalDocument else { return nil }
-        return books.filter { $0.lastReadAt != nil }.max { ($0.lastReadAt ?? .distantPast) < ($1.lastReadAt ?? .distantPast) }
+        return latestBook
     }
 
     private let makeServices: () throws -> AppServices
@@ -120,6 +122,7 @@ final class AppEnvironment: ObservableObject {
                         do {
                             let preferences = try await services.libraryRepository.fetchLibrarySettings()
                             guard self.bootstrapGeneration == generation else { return }
+                            self.initialLibrarySettings = preferences
                             self.appearance = preferences.appearance
                             self.bootstrapState = .ready(services)
                             BookExportService.scheduleStartupCleanup()

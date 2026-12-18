@@ -29,6 +29,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.scan_ref || github.sha }}
+          persist-credentials: false
 
       - name: Prepare scan metadata
         run: |
@@ -37,16 +38,23 @@ jobs:
           xcodebuild -version > reports/toolchain.txt
           echo "SCAN_COMMIT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
 
-      - name: Cache SwiftPM dependencies
-        uses: actions/cache@v4
+      # 默认只检出一次。扫描其他提交时，从工作流提交单独检出构建工具。
+      - name: Checkout workflow tools
+        if: inputs.scan_ref != '' && inputs.scan_ref != github.sha
+        uses: actions/checkout@v4
         with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            ~/Library/org.swift.swiftpm
-            ~/Library/Developer/Xcode/DerivedData/**/SourcePackages
-          key: ${{ runner.os }}-spm-${{ hashFiles('Yomink.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
-          restore-keys: |
-            ${{ runner.os }}-spm-
+          ref: ${{ github.sha }}
+          path: .workflow-tools
+          sparse-checkout: .github/actions/prepare-swiftpm
+          persist-credentials: false
+
+      - name: Prepare SwiftPM
+        if: inputs.scan_ref == '' || inputs.scan_ref == github.sha
+        uses: ./.github/actions/prepare-swiftpm
+
+      - name: Prepare SwiftPM for selected revision
+        if: inputs.scan_ref != '' && inputs.scan_ref != github.sha
+        uses: ./.workflow-tools/.github/actions/prepare-swiftpm
 
       - name: Install pinned Periphery
         run: |
@@ -67,6 +75,7 @@ jobs:
           xcodebuild build-for-testing \
             -project Yomink.xcodeproj \
             -scheme Yomink \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
             -configuration Debug \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath build/PeripheryDerivedData \

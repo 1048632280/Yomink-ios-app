@@ -70,12 +70,12 @@ extension ReaderV2ViewController {
         switch action {
         case .previousPage:
             menuView.setMoreMenuVisible(false, animated: true)
-            goToAdjacentPage(delta: -1, animated: false)
+            goToAdjacentPage(delta: -1)
         case .menu:
             setMenuVisible(!menuView.isMenuVisible, animated: true)
         case .nextPage:
             menuView.setMoreMenuVisible(false, animated: true)
-            goToAdjacentPage(delta: 1, animated: false)
+            goToAdjacentPage(delta: 1)
         case .none:
             break
         }
@@ -87,11 +87,7 @@ extension ReaderV2ViewController {
         let column = min(max(Int(location.x / (width / 3)), 0), 2)
         let row = min(max(Int(location.y / (height / 3)), 0), 2)
         let index = row * 3 + column
-        let map = readerSettings.normalized.touchAreaMap
-        guard map.indices.contains(index) else {
-            return ReaderSettings.default.touchAreaMap[index]
-        }
-        return map[index]
+        return readerSettings.touchAreaMap[index]
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -109,7 +105,7 @@ extension ReaderV2ViewController {
                 return true
             }
 
-            return readerSettings.normalized.edgeSwipeBackEnabled
+            return readerSettings.edgeSwipeBackEnabled
         }
 
         return true
@@ -146,11 +142,7 @@ extension ReaderV2ViewController {
         guard chapters.indices.contains(targetChapterIndex) else {
             return
         }
-        let record = ReaderRecord(
-            chapterIndex: targetChapterIndex,
-            progress: 0,
-            chapterTitle: chapterTitle(at: targetChapterIndex)
-        )
+        let record = ReaderRecord(chapterIndex: targetChapterIndex)
         menuView.setBarsVisible(
             top: false,
             bottom: true,
@@ -160,7 +152,6 @@ extension ReaderV2ViewController {
         updateSystemAppearance()
         open(
             record: record,
-            animated: false,
             showsLoading: false,
             closesMenuOnSuccess: false
         )
@@ -174,13 +165,12 @@ extension ReaderV2ViewController {
         let record = ReaderRecord(
             chapterIndex: currentPageModel.chapterIndex,
             progress: ReaderPageModel.clampedProgress(progress),
-            chapterTitle: chapterTitle(at: currentPageModel.chapterIndex),
             originalByteOffset: chapterOffset(
                 chapterIndex: currentPageModel.chapterIndex,
                 chapterProgress: progress
             )
         )
-        open(record: record, animated: false)
+        open(record: record)
     }
 
     func toggleDarkMode() {
@@ -189,37 +179,33 @@ extension ReaderV2ViewController {
         applyReaderSettings(settings)
     }
 
-    private func goToAdjacentPage(
-        delta: Int,
-        animated: Bool
-    ) {
-        cancelPendingAutoRead()
-        guard isViewVisible, !isReflowingAutoRead, !isRestoringAutoReadMode else { return }
+    private func goToAdjacentPage(delta: Int) {
+        // 相对翻页必须基于已提交的版式，不能抢占首屏、重排或绝对跳转。
+        guard isViewVisible, !sessionEnded, !isReflowingAutoRead, !isRestoringAutoReadMode,
+              pagination.openingRecord == nil, pendingInitialRecord == nil,
+              let currentPageModel, let result = pagination.cache[currentPageModel.chapterIndex],
+              result.pages.indices.contains(currentPageModel.pageIndex) else { return }
         if let scroll = activeContainer as? ReaderScrollContainer {
-            scroll.scrollByPage(delta: delta, animated: animated)
+            scroll.scrollByPage(delta: delta)
             return
         }
-        beginOpenOperation()
-        let generation = openGeneration
+        let generation = beginOpenOperation()
         let direction: ReaderPageTurnDirection = delta > 0 ? .forward : .reverse
-        openTask?.cancel()
-        openTask = Task { [weak self] in
+        pagination.openTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let target = try await self.loadAdjacentPageModel(delta: delta)
                 try Task.checkCancellation()
-                guard self.openGeneration == generation, self.isViewVisible, let target else { return }
+                guard self.pagination.generation == generation, self.isViewVisible, let target else { return }
                 try self.display(
                     pageModel: target,
                     direction: direction,
-                    animated: animated,
-                    savesProgress: true,
                     savesProgressImmediately: false
                 )
                 self.closeReaderMenuOverlays(animated: true)
             } catch is CancellationError {
             } catch {
-                guard !Task.isCancelled, self.openGeneration == generation, self.isViewVisible else { return }
+                guard !Task.isCancelled, self.pagination.generation == generation, self.isViewVisible else { return }
                 self.showError(error)
             }
         }
@@ -228,11 +214,11 @@ extension ReaderV2ViewController {
     func closeReader() {
         clearTextSelection()
         stopAutoReading(animated: false, restoresEntryPageMode: false)
-        saveProgressImmediately()
-        onClose()
+        finishNavigationRemoval()
     }
 
     func pageTurnCompleted(to pageModel: ReaderPageModel) {
+        guard !sessionEnded, pagination.openingRecord == nil, pagination.cache[pageModel.chapterIndex] != nil else { return }
         clearTextSelection()
         if !autoReadController.isReading {
             closeReaderMenuOverlays(animated: true)
@@ -241,11 +227,7 @@ extension ReaderV2ViewController {
         if activeTurnPageType == .verticalContinuous { schedulePaginationPrune() }
         else { prunePaginationCache() }
         if menuView.isMenuVisible { updateMenuState() }
-        guard pageModel.isNormal else {
-            return
-        }
         if activeTurnPageType == .verticalContinuous {
-            ensureScrollChapterLoaded(pageModel.chapterIndex)
             loadNextScrollChapterIfNeeded()
         } else {
             preloadAround(chapterIndex: pageModel.chapterIndex)

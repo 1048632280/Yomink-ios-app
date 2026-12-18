@@ -42,37 +42,24 @@ extension GRDBLibraryRepository {
         }
     }
 
-    func createTag(name: String) async throws -> BookTag {
+    func createTag(name: String) async throws -> (tag: BookTag, created: Bool) {
         let trimmedName = Self.normalizedTagName(name)
         let id = UUID()
         let createdAt = Date()
         let createdAtString = DatabaseDateFormatter.string(from: createdAt)
 
         return try await database.writer.write { db in
-            do {
-                try db.execute(
-                    sql: """
-                    INSERT INTO tags (id, name, createdAt)
-                    VALUES (?, ?, ?)
-                    """,
-                    arguments: [
-                        id.uuidString,
-                        trimmedName,
-                        createdAtString
-                    ]
-                )
-            } catch {
-                if let existingTag = try Self.fetchTag(db, name: trimmedName) {
-                    return existingTag
-                }
-                throw error
+            try db.execute(sql: """
+                INSERT INTO tags (id, name, createdAt) VALUES (?, ?, ?)
+                ON CONFLICT(name COLLATE NOCASE) DO NOTHING
+                """, arguments: [id.uuidString, trimmedName, createdAtString])
+            if db.changesCount == 1 {
+                return (BookTag(id: id, name: trimmedName, createdAt: createdAt), true)
             }
-
-            return BookTag(
-                id: id,
-                name: trimmedName,
-                createdAt: createdAt
-            )
+            guard let existing = try Self.fetchTag(db, name: trimmedName) else {
+                throw LibraryRepositoryError.duplicateTagName
+            }
+            return (existing, false)
         }
     }
 
@@ -101,9 +88,16 @@ extension GRDBLibraryRepository {
     }
 
     static func replaceBookTags(_ db: Database, bookID: UUID, tagIDs: Set<UUID>) throws {
-        try db.execute(sql: "DELETE FROM book_tags WHERE bookId = ?", arguments: [bookID.uuidString])
+        let previous = try Set(String.fetchAll(db, sql: "SELECT tagId FROM book_tags WHERE bookId = ?",
+                                               arguments: [bookID.uuidString]))
+        let next = Set(tagIDs.map(\.uuidString))
+        guard previous != next else { return }
+        for tagID in previous.subtracting(next) {
+            try db.execute(sql: "DELETE FROM book_tags WHERE bookId = ? AND tagId = ?",
+                           arguments: [bookID.uuidString, tagID])
+        }
         let createdAt = DatabaseDateFormatter.string(from: Date())
-        for tagID in tagIDs.map(\.uuidString).sorted() {
+        for tagID in next.subtracting(previous).sorted() {
             try db.execute(
                 sql: "INSERT INTO book_tags (bookId, tagId, createdAt) VALUES (?, ?, ?)",
                 arguments: [bookID.uuidString, tagID, createdAt]
@@ -112,12 +106,12 @@ extension GRDBLibraryRepository {
     }
 
     func fetchGroups() async throws -> [BookGroup] {
-        try await database.writer.read { db in
-            let records = try BookGroupRecord
-                .order(Column("sortOrder"), Column("createdAt"))
-                .fetchAll(db)
-            return records.compactMap(BookGroup.init(record:))
-        }
+        try await database.writer.read { db in try Self.groups(db) }
+    }
+
+    static func groups(_ db: Database) throws -> [BookGroup] {
+        try BookGroupRecord.order(Column("sortOrder"), Column("createdAt"))
+            .fetchAll(db).compactMap(BookGroup.init(record:))
     }
 
     func createGroup(name: String) async throws -> BookGroup {
@@ -170,15 +164,7 @@ extension GRDBLibraryRepository {
     }
 
     func deleteGroup(id: UUID) async throws {
-        try await database.writer.write { db in
-            try db.execute(
-                sql: """
-                UPDATE books
-                SET groupId = NULL
-                WHERE groupId = ?
-                """,
-                arguments: [id.uuidString]
-            )
+        _ = try await database.writer.write { db in
             try BookGroupRecord.deleteOne(db, key: id.uuidString)
         }
     }

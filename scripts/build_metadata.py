@@ -6,10 +6,14 @@ from pathlib import Path
 
 
 def metadata(project: Path, build_number: str) -> dict[str, str]:
-    versions = set(re.findall(
-        r"MARKETING_VERSION\s*=\s*([0-9]+\.[0-9]+\.[0-9]+)\s*;",
-        project.read_text(encoding="utf-8-sig"),
-    ))
+    # 先收集所有赋值，避免把不符合格式的目标过滤掉后误判为版本一致。
+    text = project.read_text(encoding="utf-8-sig")
+    versions = set()
+    for assignment in re.finditer(r"\bMARKETING_VERSION[ \t]*=([^;\r\n]*;?)", text):
+        match = re.fullmatch(r'\s*("?)([0-9]+\.[0-9]+\.[0-9]+)\1\s*;', assignment[1])
+        if not match:
+            raise ValueError(f"无效的版本赋值 {assignment[0]!r}，应采用 x.y.z")
+        versions.add(match[2])
     if len(versions) != 1:
         raise ValueError("App 与测试目标的版本必须一致，且采用 x.y.z")
     if not re.fullmatch(r"[1-9][0-9]*", build_number):

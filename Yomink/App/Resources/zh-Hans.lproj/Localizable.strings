@@ -287,6 +287,7 @@
 "reader.filter.source" = "要过滤的内容";
 "reader.filter.replacement" = "替换为的内容 (可空)";
 "reader.filter.empty" = "暂无过滤规则";
+"reader.filter.error.tooLarge" = "过滤后的章节过大，请调整替换规则后重试";
 "reader.filter.error.emptySource" = "过滤内容不能为空";
 "reader.filter.error.ruleNotFound" = "找不到这条过滤规则";
 "reader.touchAreas.previousPage" = "上一页";
@@ -319,6 +320,7 @@
 "import.duplicate.openExisting" = "打开现有书籍";
 "import.duplicate.cancel" = "取消";
 "import.progress.message" = "正在导入并转换为 UTF-8...";
+"import.batch.scanFailures" = "%lld 个目录未能扫描";
 "import.batch.scanning" = "正在扫描文件夹...";
 "import.batch.progress.prefix" = "正在导入";
 "import.batch.result.title" = "批量导入完成";

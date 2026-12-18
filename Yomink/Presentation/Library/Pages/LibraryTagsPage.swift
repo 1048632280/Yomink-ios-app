@@ -6,17 +6,12 @@ struct LibraryTagsPage: View {
     let sortOrder: LibrarySettings.SortOrder
     let onOpenBook: (Book) -> Void
 
-    @State private var tagUsages: [BookTagUsage] = []
+    @StateObject private var catalog = TagCatalogModel()
     @State private var selectedUsage: BookTagUsage?
     @State private var nameEditor: TagNameEditor?
     @State private var nameDraft = ""
     @State private var nameEditorID = UUID()
     @State private var activeAlert: TagAlert?
-    @State private var hasLoadedData = false
-    @State private var isLoading = false
-    @State private var needsTagReload = false
-    @State private var tagReloadTask: Task<Void, Never>?
-    @State private var loadError: String?
     @State private var isSaving = false
 
     private enum TagNameEditor {
@@ -43,8 +38,8 @@ struct LibraryTagsPage: View {
     var body: some View {
         ZStack {
             LibraryPageStyle.background.ignoresSafeArea()
-            LibraryTagsTable(tagUsages: tagUsages, hasLoadedData: hasLoadedData, isLoading: isLoading,
-                isSaving: isSaving, loadError: loadError, onSelect: { selectedUsage = $0 },
+            LibraryTagsTable(tagUsages: catalog.usages, hasLoadedData: catalog.hasLoadedData, isLoading: catalog.isLoading,
+                isSaving: isSaving, loadError: catalog.loadError, onSelect: { selectedUsage = $0 },
                 onCreate: beginCreatingTag, onRename: beginRenaming,
                 onDelete: { if !isSaving { activeAlert = .delete($0) } },
                 onRetry: { Task { await reloadTags() } })
@@ -89,28 +84,7 @@ struct LibraryTagsPage: View {
     }
 
     @MainActor private func reloadTags() async {
-        needsTagReload = true
-        if let task = tagReloadTask { await task.value; return }
-        isLoading = true
-        let task = Task { @MainActor in
-            defer { isLoading = false; tagReloadTask = nil }
-            repeat {
-                needsTagReload = false
-                do {
-                    let loaded = try await repository.fetchTagsWithUsage()
-                    tagUsages = loaded
-                    hasLoadedData = true
-                    loadError = nil
-                } catch is CancellationError {
-                } catch {
-                    loadError = error.localizedDescription
-                    if hasLoadedData { activeAlert = .error(error.localizedDescription) }
-                }
-            } while needsTagReload
-        }
-        tagReloadTask = task
-        // 写操作也等待合并后的最后一次刷新，不能在旧快照仍显示时解除保存保护。
-        await task.value
+        await catalog.reload(repository: repository) { activeAlert = .error($0) }
     }
 
     private func beginCreatingTag() {
@@ -140,9 +114,11 @@ struct LibraryTagsPage: View {
                 case .rename(let tag):
                     try await repository.renameTag(id: tag.id, name: name)
                 case .new:
-                    let existing = try await repository.fetchTagsWithUsage()
-                    let tag = try await repository.createTag(name: name)
-                    if existing.contains(where: { $0.id == tag.id }) { activeAlert = .exists }
+                    let result = try await repository.createTag(name: name)
+                    if !result.created {
+                        activeAlert = .exists
+                        if catalog.usages.contains(where: { $0.id == result.tag.id }) { return }
+                    }
                 }
                 await reloadTags()
             } catch { activeAlert = .error(error.localizedDescription) }
@@ -160,5 +136,42 @@ struct LibraryTagsPage: View {
                 await reloadTags()
             } catch { activeAlert = .error(error.localizedDescription) }
         }
+    }
+}
+
+/// 写操作等待合并后的最后一次刷新，旧查询返回后不能覆盖更新的标签。
+@MainActor
+final class TagCatalogModel: ObservableObject {
+    @Published private(set) var usages: [BookTagUsage] = []
+    @Published private(set) var hasLoadedData = false
+    @Published private(set) var loadError: String?
+    @Published private(set) var isLoading = false
+    private var needsReload = false
+    private var task: Task<Void, Never>?
+
+    func reload(repository: any BookDetailsRepository, onError: @escaping (String) -> Void) async {
+        needsReload = true
+        if let task { await task.value; return }
+        isLoading = true
+        let reload = Task {
+            defer { isLoading = false; task = nil }
+            repeat {
+                needsReload = false
+                do {
+                    let result = try await repository.fetchTagsWithUsage()
+                    guard !needsReload else { continue }
+                    usages = result
+                    hasLoadedData = true
+                    loadError = nil
+                } catch is CancellationError {
+                } catch {
+                    guard !needsReload else { continue }
+                    loadError = error.localizedDescription
+                    if hasLoadedData { onError(error.localizedDescription) }
+                }
+            } while needsReload
+        }
+        task = reload
+        await reload.value
     }
 }

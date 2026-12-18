@@ -13,7 +13,7 @@ final class LibraryShelfTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let group = try await repository.createGroup(name: "目标分组")
         let gate = ModuleReviewGate()
         addTeardownBlock { await gate.release() }
@@ -41,7 +41,8 @@ final class LibraryShelfTests: ReaderV2TestCase {
         XCTAssertFalse(try XCTUnwrap(saved.first).isFavorite)
     }
 
-    func testExportPayloadCleansUnpresentedSessionAndRepeatedCompletion() throws {
+    @MainActor
+    func testExportPayloadCleansUnpresentedSessionAndRepeatedCompletion() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -49,10 +50,11 @@ final class LibraryShelfTests: ReaderV2TestCase {
         weak var session = payload
         payload = nil
         XCTAssertNil(session)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+        try await waitForImportUI { !FileManager.default.fileExists(atPath: root.path) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let completed = ExportPayload(urls: [], directoryURL: root)
         completed.cleanup()
+        try await waitForImportUI { !FileManager.default.fileExists(atPath: root.path) }
         // 重复回调不能误清理后续同路径目录。
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         completed.cleanup()
@@ -565,12 +567,13 @@ final class LibraryShelfTests: ReaderV2TestCase {
         for mode in [LibrarySettings.ViewMode.grid, .list] {
             let fixture = try makeFileBackedBookFixture()
             let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
-            try await repository.saveLibrarySettings(LibrarySettings(viewMode: mode))
+            let model = LibraryViewModel()
+            model.applyInitialSettings(LibrarySettings(viewMode: mode))
             let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            _ = try await service.importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            _ = try await service.importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
             let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository, importService: service)
             let environment = AppEnvironment(bootstrapState: .ready(services), makeServices: { services })
-            let host = UIHostingController(rootView: LibraryView().environmentObject(environment))
+            let host = UIHostingController(rootView: LibraryView(viewModel: model).environmentObject(environment))
             host.additionalSafeAreaInsets.bottom = 20
             let window = makeTestWindow(frame: UIScreen.main.bounds)
             window.rootViewController = host
@@ -612,18 +615,19 @@ final class LibraryShelfTests: ReaderV2TestCase {
     func testShelfSelectionBarResizesViewportAndLastRowCanScrollAboveIt() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
-        try await repository.saveLibrarySettings(LibrarySettings(viewMode: .list))
+        let model = LibraryViewModel()
+        model.applyInitialSettings(LibrarySettings(viewMode: .list))
         let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
         for index in 0..<16 {
             _ = try await repository.insertImportedBook(ImportedBookDraft(
                 id: UUID(), title: "书架布局测试 \(index)", author: nil, intro: nil,
                 fileName: "\(index).txt", fileSize: 10, encoding: "utf-8", wordCount: 10,
                 contentHash: UUID().uuidString, chapters: [], importedAt: Date(timeIntervalSince1970: Double(index)),
-                importSourceDisplayPath: nil, sourcePath: fixture.book.sourcePath))
+                sourcePath: fixture.book.sourcePath))
         }
         let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository, importService: service)
         let environment = AppEnvironment(bootstrapState: .ready(services), makeServices: { services })
-        let root = UIHostingController(rootView: LibraryView().environmentObject(environment))
+        let root = UIHostingController(rootView: LibraryView(viewModel: model).environmentObject(environment))
         let window = makeTestWindow(frame: UIScreen.main.bounds)
         window.rootViewController = root
         window.makeKeyAndVisible()
@@ -663,21 +667,19 @@ final class LibraryShelfTests: ReaderV2TestCase {
     @MainActor
     func testStartupReadingIsOnceOnlyAndExternalShareTakesPriority() {
         let environment = AppEnvironment(bootstrapState: .bootstrapping)
-        var earlier = makeBookFixture().book
-        earlier.lastReadAt = Date(timeIntervalSince1970: 10)
         var latest = makeBookFixture().book
         latest.lastReadAt = Date(timeIntervalSince1970: 20)
         let settings = LibrarySettings(resumesLastBookOnLaunch: true)
-        XCTAssertEqual(environment.consumeStartupReading(settings: settings, books: [latest, earlier])?.id, latest.id)
-        XCTAssertNil(environment.consumeStartupReading(settings: settings, books: [latest]))
+        XCTAssertEqual(environment.consumeStartupReading(settings: settings, latestBook: latest)?.id, latest.id)
+        XCTAssertNil(environment.consumeStartupReading(settings: settings, latestBook: latest))
         let shareLaunch = AppEnvironment(bootstrapState: .bootstrapping)
         shareLaunch.receivedDocument()
-        XCTAssertNil(shareLaunch.consumeStartupReading(settings: settings, books: [latest]))
+        XCTAssertNil(shareLaunch.consumeStartupReading(settings: settings, latestBook: latest))
         let disabled = AppEnvironment(bootstrapState: .bootstrapping)
-        XCTAssertNil(disabled.consumeStartupReading(settings: .default, books: [latest]))
-        XCTAssertNil(disabled.consumeStartupReading(settings: settings, books: [latest]), "稍后打开开关不应冒充新的冷启动")
+        XCTAssertNil(disabled.consumeStartupReading(settings: .default, latestBook: latest))
+        XCTAssertNil(disabled.consumeStartupReading(settings: settings, latestBook: latest), "稍后打开开关不应冒充新的冷启动")
         let empty = AppEnvironment(bootstrapState: .bootstrapping)
-        XCTAssertNil(empty.consumeStartupReading(settings: settings, books: []))
+        XCTAssertNil(empty.consumeStartupReading(settings: settings, latestBook: nil))
     }
 
     @MainActor
@@ -688,8 +690,8 @@ final class LibraryShelfTests: ReaderV2TestCase {
         let settings = LibrarySettings(resumesLastBookOnLaunch: true)
         environment.cancelStartupReading()
         environment.cancelStartupReading()
-        XCTAssertNil(environment.consumeStartupReading(settings: settings, books: [book]))
-        XCTAssertNil(environment.consumeStartupReading(settings: settings, books: [book]))
+        XCTAssertNil(environment.consumeStartupReading(settings: settings, latestBook: book))
+        XCTAssertNil(environment.consumeStartupReading(settings: settings, latestBook: book))
     }
 
     @MainActor
@@ -741,12 +743,10 @@ final class LibraryShelfTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-        let book = try await service.importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let book = try await service.importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository, importService: service)
         let environment = AppEnvironment(bootstrapState: .ready(services), makeServices: { services })
-        // 冻结保护窗口的时钟，验证真正出栈能绕过保护；不能用模拟器加载耗时判断是否覆盖窗口。
-        let now = Date(timeIntervalSince1970: 1_000)
-        let root = UIHostingController(rootView: LibraryView(viewModel: LibraryViewModel(), navigationDate: { now })
+        let root = UIHostingController(rootView: LibraryView(viewModel: LibraryViewModel())
             .environmentObject(environment))
         let window = makeTestWindow(frame: UIScreen.main.bounds)
         let animationsEnabled = UIView.areAnimationsEnabled
@@ -764,20 +764,82 @@ final class LibraryShelfTests: ReaderV2TestCase {
         }
         try await waitForImportUI { self.importNavigation(in: root) != nil }
         let navigation = try XCTUnwrap(importNavigation(in: root))
-        var delivered = false
-        NotificationCenter.default.post(name: .localTextBookSelected, object: LocalTextBookSelection(book: book,
-            onOpened: { delivered = true }))
+        var delivered: [UUID] = []
+        let previous = makeBookFixture().book
+        for selected in [previous, book] {
+            environment.localTextBookSelections.send(LocalTextBookSelection(book: selected) { delivered.append(selected.id) })
+        }
         try await waitForImportUI {
             root.view.layoutIfNeeded()
             return navigation.viewControllers.count == 2 && navigation.transitionCoordinator == nil && hasVisiblePage(root)
         }
-        XCTAssertTrue(delivered)
+        XCTAssertEqual(delivered, [previous.id, book.id], "被替代与真正打开的请求都应各释放一次")
+        XCTAssertEqual(readers(root).first?.book.id, book.id)
         navigation.popViewController(animated: false)
         try await waitForImportUI { navigation.viewControllers.count == 1 && readers(root).isEmpty }
-        NotificationCenter.default.post(name: .localTextBookSelected,
-            object: LocalTextBookSelection(book: book, onOpened: {}))
+        environment.localTextBookSelections.send(LocalTextBookSelection(book: book, onOpened: {}))
         try await waitForImportUI { navigation.viewControllers.count == 2 && !readers(root).isEmpty }
         XCTAssertNil(navigation.presentedViewController)
+        XCTAssertEqual(delivered, [previous.id, book.id], "旧会话离栈不能重复释放交付")
+    }
+
+    @MainActor
+    func testFailedAndSupersededScopeLoadsKeepDeleteBoundToTheCommittedSnapshot() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let group = try await base.createGroup(name: "收藏切换")
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: base)
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        _ = try await base.setBookFavorite(id: book.id, isFavorite: true)
+        let model = LibraryViewModel()
+        await model.loadBooks(repository: base, scope: .all)
+        let original = PendingBookDeletion(ids: [book.id], revision: model.scopeRevision)
+        await model.loadBooks(repository: base, scope: .favorites)
+        let failing = ModuleReviewRepository(base: base, groupReadAttempts: StartupSettingsReads(failsFirst: true))
+        await model.loadBooks(repository: failing, scope: .group(group.id))
+        XCTAssertNotNil(model.importErrorMessage)
+        XCTAssertFalse(model.isBusy)
+        XCTAssertEqual(model.currentScope, .favorites)
+        XCTAssertEqual(model.books.map(\.id), [book.id])
+        model.deleteBooks(PendingBookDeletion(ids: [book.id], revision: model.scopeRevision),
+                          repository: base, fileStore: fixture.fileStore)
+        XCTAssertFalse(model.isMutating, "收藏上下文不能触发文件删除")
+
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: base, storageReadGate: gate)
+        let stale = Task { await model.loadBooks(repository: delayed, scope: .group(group.id)) }
+        try await waitForReviewGate(gate)
+        XCTAssertTrue(model.isBusy)
+        XCTAssertEqual(model.currentScope, .favorites)
+        model.beginSelection(with: book.id)
+        XCTAssertFalse(model.isSelecting)
+        await model.loadBooks(repository: base, scope: .all)
+        await gate.release()
+        await stale.value
+        XCTAssertEqual(model.currentScope, .all)
+        XCTAssertFalse(model.isBusy)
+        XCTAssertEqual(model.books.map(\.id), [book.id])
+        model.deleteBooks(original, repository: base, fileStore: fixture.fileStore)
+        XCTAssertFalse(model.isMutating, "回到相同范围也不能复用切换前的确认")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.fileStore.contentURL(for: book.id).path))
+    }
+
+    func testShelfUpdateOnlyRecomputesRowsWithChangedTitlesOrMembers() {
+        let books = (0..<6).map { _ in makeBookFixture().book }
+        let lookup = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0) })
+        var updated = books
+        updated[0].progressPercentage = 0.7
+        XCTAssertTrue(ShelfBookUpdate(previous: books, lookup: lookup, next: updated).changedRows.isEmpty)
+        updated[3].title += "改名"
+        XCTAssertEqual(ShelfBookUpdate(previous: books, lookup: lookup, next: updated).changedRows, IndexSet(integer: 1))
+        let shorter = Array(books.dropLast())
+        let removed = ShelfBookUpdate(previous: books, lookup: lookup, next: shorter)
+        XCTAssertEqual(removed.changedRows, IndexSet(integer: 1))
+        XCTAssertFalse(removed.isInsertion)
+        let insertion = ShelfBookUpdate(previous: shorter, lookup: removed.lookup, next: books)
+        XCTAssertTrue(insertion.isInsertion)
+        XCTAssertEqual(insertion.changedRows, IndexSet(integer: 1))
     }
 
     @MainActor
@@ -787,7 +849,7 @@ final class LibraryShelfTests: ReaderV2TestCase {
         let groupA = try await repository.createGroup(name: "A")
         let groupB = try await repository.createGroup(name: "B")
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id), targetGroupID: groupA.id)
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id), targetGroupID: groupA.id)
         let gate = ModuleReviewGate()
         addTeardownBlock { await gate.release() }
         let delayed = ModuleReviewRepository(base: repository, moveGate: gate)
@@ -818,7 +880,7 @@ final class LibraryShelfTests: ReaderV2TestCase {
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let group = try await repository.createGroup(name: "切换目标分组")
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         _ = try await repository.setBookFavorite(id: book.id, isFavorite: true)
         let gate = ModuleReviewGate()
         addTeardownBlock { await gate.release() }
@@ -836,13 +898,10 @@ final class LibraryShelfTests: ReaderV2TestCase {
         XCTAssertTrue(didEnter)
         await model.loadBooks(repository: delayed, scope: .group(group.id))
         await gate.release()
-        for _ in 0..<200 {
-            if model.allBooks.first(where: { $0.id == book.id })?.isFavorite == false { break }
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
+        try await waitForImportUI { !model.isMutating && model.counts.favorites == 0 }
         XCTAssertEqual(model.currentScope, .group(group.id))
         XCTAssertTrue(model.books.isEmpty)
-        XCTAssertEqual(model.allBooks.first(where: { $0.id == book.id })?.isFavorite, false)
+        XCTAssertEqual(model.counts.favorites, 0)
     }
 }
 

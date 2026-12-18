@@ -13,7 +13,7 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let chapters = try await repository.fetchChapters(bookID: book.id)
         let chapter = try XCTUnwrap(chapters.first)
         let gate = ModuleReviewGate()
@@ -37,13 +37,48 @@ final class ReaderPaginationTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testNewReadingSessionWaitsForPreviousWriteThenRejectsStaleUpdates() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let database = try AppDatabase.inMemory()
+        let repository = GRDBLibraryRepository(database: database)
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: repository, progressSaveGate: gate)
+        let old = ReaderProgressWriter(repository: delayed, openedAt: Date(timeIntervalSince1970: 10))
+        let first = ReadingProgress(bookID: book.id, chapterID: nil, chapterOffset: 4, globalProgress: 0.2)
+        let moved = ReadingProgress(bookID: book.id, chapterID: nil, chapterOffset: 9, globalProgress: 0.5)
+        let pending = old.save(first)
+        try await waitForReviewGate(gate)
+        let nextRepository = GRDBLibraryRepository(database: database)
+        let reopened = Task {
+            await ReaderProgressWriter.waitForPendingSave(repository: nextRepository, bookID: book.id)
+            return try await nextRepository.fetchReadingProgress(bookID: book.id)
+        }
+        await gate.release()
+        try await pending.value
+        let restored = try await reopened.value
+        XCTAssertEqual(restored?.chapterOffset, first.chapterOffset)
+        let next = ReaderProgressWriter(repository: nextRepository, openedAt: Date(timeIntervalSince1970: 20))
+        try await next.save(moved).value
+        let stale = ReadingProgress(bookID: book.id, chapterID: nil, chapterOffset: 7, globalProgress: 0.3)
+        try await old.save(stale).value
+        let saved = try await repository.fetchReadingProgress(bookID: book.id)
+        let history = try await repository.fetchReadingHistory(limit: 30)
+        XCTAssertEqual(saved?.chapterOffset, moved.chapterOffset)
+        XCTAssertEqual(history.first?.readAt, Date(timeIntervalSince1970: 20))
+    }
+
+    @MainActor
     func testProgressWriterRetriesFailedOpenRegistrationWithoutDuplicateHistory() async throws {
         let fixture = try makeFileBackedBookFixture()
         let database = try AppDatabase.inMemory()
         let repository = GRDBLibraryRepository(database: database)
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
-        let progress = ReadingProgress(bookID: book.id, chapterID: nil, chapterOffset: 0, globalProgress: 0)
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let initial = try await repository.fetchReadingProgress(bookID: book.id)
+        let progress = ReadingProgress(bookID: book.id, chapterID: nil, chapterOffset: 5, globalProgress: 0.25)
         let writer = ReaderProgressWriter(repository: repository, openedAt: Date())
         try await database.writer.write { db in
             try db.execute(sql: "CREATE TRIGGER reject_open BEFORE INSERT ON reading_history BEGIN SELECT RAISE(ABORT, '测试登记失败'); END")
@@ -52,6 +87,8 @@ final class ReaderPaginationTests: ReaderV2TestCase {
             try await writer.save(progress).value
             XCTFail("首次登记必须失败")
         } catch {}
+        let rolledBack = try await repository.fetchReadingProgress(bookID: book.id)
+        XCTAssertEqual(rolledBack, initial, "登记失败时首次进度写入也应回滚")
         try await database.writer.write { db in try db.execute(sql: "DROP TRIGGER reject_open") }
         try await writer.save(progress).value
         try await database.writer.write { db in
@@ -68,7 +105,7 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         let database = try AppDatabase.inMemory()
         let repository = GRDBLibraryRepository(database: database)
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let writer = ReaderProgressWriter(repository: repository, openedAt: Date())
         let initial = ReadingProgress(bookID: book.id, chapterID: nil, chapterOffset: 0, globalProgress: 0)
         try await writer.save(initial).value
@@ -93,7 +130,7 @@ final class ReaderPaginationTests: ReaderV2TestCase {
             let database = try AppDatabase.inMemory()
             let repository = GRDBLibraryRepository(database: database)
             let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-                .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+                .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
             let gate = ModuleReviewGate()
             addTeardownBlock { await gate.release() }
             let delayed = ModuleReviewRepository(base: repository, progressSaveGate: gate)
@@ -136,7 +173,7 @@ final class ReaderPaginationTests: ReaderV2TestCase {
 
     @MainActor
     func testPreloaderCancelledTaskCannotClearReplacement() async throws {
-        let preloader = ReaderChapterPreloader()
+        let preloader = ReaderPaginationSession()
         let oldGate = ModuleReviewGate()
         let newGate = ModuleReviewGate()
         addTeardownBlock { await oldGate.release(); await newGate.release() }
@@ -146,7 +183,7 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         preloader.load(1) {
             await oldGate.wait()
             oldReturned.fulfill()
-            return ReaderDivisionResult(pages: [])
+            return ReaderDivisionResult(pages: [], positionMap: try ReaderTextFilter.identityFilteredText(for: ""))
         } onLoaded: { _ in
             XCTFail("取消的预加载不能回写")
         } onError: { _ in XCTFail("取消不应报告错误") }
@@ -158,7 +195,7 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         preloader.cancelAll()
         preloader.load(1) {
             await newGate.wait()
-            return ReaderDivisionResult(pages: [])
+            return ReaderDivisionResult(pages: [], positionMap: try ReaderTextFilter.identityFilteredText(for: ""))
         } onLoaded: { _ in
             loadedCount += 1
             newLoaded.fulfill()
@@ -174,7 +211,7 @@ final class ReaderPaginationTests: ReaderV2TestCase {
 
     @MainActor
     func testPreloaderForegroundWaitersShareResultWithoutCancellingEachOther() async throws {
-        let preloader = ReaderChapterPreloader()
+        let preloader = ReaderPaginationSession()
         let gate = ModuleReviewGate()
         addTeardownBlock { await gate.release() }
         let started = expectation(description: "共享分页开始")
@@ -186,7 +223,7 @@ final class ReaderPaginationTests: ReaderV2TestCase {
             operationCount += 1
             started.fulfill()
             await gate.wait()
-            return ReaderDivisionResult(pages: [], pageSize: CGSize(width: 240, height: 300))
+            return ReaderDivisionResult(pages: [], pageSize: CGSize(width: 240, height: 300), positionMap: try ReaderTextFilter.identityFilteredText(for: ""))
         } onLoaded: { _ in
             deliveryCount += 1
             loaded.fulfill()
@@ -194,19 +231,25 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         await fulfillment(of: [started], timeout: 2)
         let cancelledWaiter = Task { @MainActor in
             joining.fulfill()
-            return try await preloader.resultIfLoading(2)
+            return try await preloader.result(for: 2) {
+                XCTFail("同一章节不得重复排版")
+                throw ReaderV2Error.pageUnavailable
+            }
         }
         await fulfillment(of: [joining], timeout: 2)
         cancelledWaiter.cancel()
         let foregroundJoining = expectation(description: "第二个等待者加入")
         let foreground = Task { @MainActor in
             foregroundJoining.fulfill()
-            return try await preloader.resultIfLoading(2)
+            return try await preloader.result(for: 2) {
+                XCTFail("同一章节不得重复排版")
+                throw ReaderV2Error.pageUnavailable
+            }
         }
         await fulfillment(of: [foregroundJoining], timeout: 2)
         await gate.release()
         let result = try await foreground.value
-        XCTAssertEqual(try XCTUnwrap(result).pageSize, CGSize(width: 240, height: 300))
+        XCTAssertEqual(result.pageSize, CGSize(width: 240, height: 300))
         do {
             _ = try await cancelledWaiter.value
             XCTFail("取消的等待者不能交付页面")
@@ -220,7 +263,7 @@ final class ReaderPaginationTests: ReaderV2TestCase {
     @MainActor
     func testPreloaderJoinPropagatesFailureAndEviction() async throws {
         for evicted in [false, true] {
-            let preloader = ReaderChapterPreloader()
+            let preloader = ReaderPaginationSession()
             let gate = ModuleReviewGate()
             addTeardownBlock { await gate.release() }
             let started = expectation(description: "分页开始")
@@ -230,12 +273,15 @@ final class ReaderPaginationTests: ReaderV2TestCase {
                 started.fulfill()
                 await gate.wait()
                 if !evicted { throw NSError(domain: "章节预加载测试", code: 1) }
-                return ReaderDivisionResult(pages: [])
+                return ReaderDivisionResult(pages: [], positionMap: try ReaderTextFilter.identityFilteredText(for: ""))
             } onLoaded: { _ in XCTFail("失败或淘汰的结果不能回写") } onError: { _ in errors += 1 }
             await fulfillment(of: [started], timeout: 2)
             let waiter = Task { @MainActor in
                 joining.fulfill()
-                return try await preloader.resultIfLoading(3)
+                return try await preloader.result(for: 3) {
+                    XCTFail("同一章节不得重复排版")
+                    throw ReaderV2Error.pageUnavailable
+                }
             }
             await fulfillment(of: [joining], timeout: 2)
             if evicted { preloader.cancel(3) }
@@ -256,19 +302,50 @@ final class ReaderPaginationTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testOpenReusesTargetWhileLayoutInvalidationDropsAllCachedAndInFlightPages() async throws {
+        let session = ReaderPaginationSession()
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let map = try ReaderTextFilter.identityFilteredText(for: "章节")
+        let result = ReaderDivisionResult(pages: [], positionMap: map)
+        var delivered = 0
+        session.load(1) {
+            await gate.wait()
+            return result
+        } onLoaded: { _ in delivered += 1 } onError: { _ in XCTFail("有效预读不应失败") }
+        try await waitForReviewGate(gate)
+        let first = session.beginOpen(record: ReaderRecord(chapterIndex: 1))
+        XCTAssertTrue(session.isLoading(1))
+        await gate.release()
+        _ = try await session.result(for: 1) {
+            XCTFail("跳往正在预读的章节不应重复排版")
+            return result
+        }
+        XCTAssertEqual(delivered, 1)
+        XCTAssertNotNil(session.cache[1])
+        let deferred = session.load(2, operation: { result })
+        session.invalidateLayout()
+        _ = await deferred.result
+        XCTAssertGreaterThan(session.generation, first)
+        XCTAssertTrue(session.cache.isEmpty)
+        XCTAssertNil(session.openingRecord)
+        XCTAssertFalse(session.isLoading(2))
+    }
+
+    @MainActor
     func testPreloaderDeduplicatesAndCancelsEvictedChapter() async throws {
-        let preloader = ReaderChapterPreloader()
+        let preloader = ReaderPaginationSession()
         let gate = ModuleReviewGate()
         addTeardownBlock { await gate.release() }
         let returned = expectation(description: "被淘汰的任务返回")
         preloader.load(8) {
             await gate.wait()
             returned.fulfill()
-            return ReaderDivisionResult(pages: [])
+            return ReaderDivisionResult(pages: [], positionMap: try ReaderTextFilter.identityFilteredText(for: ""))
         } onLoaded: { _ in XCTFail("淘汰的章节不能回写") } onError: { _ in XCTFail("淘汰不应报告错误") }
         preloader.load(8) {
             XCTFail("相同章节不能重复加载")
-            return ReaderDivisionResult(pages: [])
+            return ReaderDivisionResult(pages: [], positionMap: try ReaderTextFilter.identityFilteredText(for: ""))
         } onLoaded: { _ in XCTFail("重复任务不能回写") } onError: { _ in XCTFail("重复任务不能启动") }
         for _ in 0..<200 {
             let entered = await gate.entered
@@ -284,8 +361,8 @@ final class ReaderPaginationTests: ReaderV2TestCase {
     func testPaginationMapPreservesOriginalOffsetsThroughFilteringAndTitleFormatting() throws {
         let rawText = "广告广告\r\n\r\n  第一章  \r\n  中文🙂é 正文  \r\n\r\n  目标段落  \r\n"
         let rule = TextFilterRule(id: UUID(), bookID: UUID(), source: "广告广告", replacement: nil, createdAt: Date())
-        let filtered = ReaderTextFilter.readingFilteredText(rules: [rule], to: rawText)
-        let map = ReaderTextFilter.paginationText(from: filtered, chapterTitle: "第一章")
+        let filtered = try ReaderTextFilter.readingFilteredText(rules: [rule], to: rawText)
+        let map = try ReaderTextFilter.paginationText(from: filtered, chapterTitle: "第一章")
         XCTAssertEqual(map.displayText, "第一章\n中文🙂é 正文\n目标段落")
         XCTAssertEqual(map.originalByteOffsetsByUTF16Index.count, map.displayText.utf16.count + 1)
         XCTAssertEqual(map.originalByteOffsetsByUTF16Index, map.originalByteOffsetsByUTF16Index.sorted())
@@ -302,18 +379,18 @@ final class ReaderPaginationTests: ReaderV2TestCase {
     func testRepaginationRestoresLastPageByOriginalAnchorInsteadOfOneHundredPercent() throws {
         let fixture = makeBookFixture()
         let rawText = String(repeating: "正文中的中文和 English 混排。\n", count: 240)
-        let oldResult = PaibanManager().divideText(
-            rawText, chapterTitle: "第一章", chapterIndex: 0, pageSize: CGSize(width: 280, height: 500)
+        let oldResult = try PaibanManager().divideText(
+            ReaderTextFilter.readingFilteredText(rules: [], to: rawText), chapterTitle: "第一章", pageSize: CGSize(width: 280, height: 500)
         )
         let lastPage = try XCTUnwrap(oldResult.pages.last)
-        let oldMap = try XCTUnwrap(oldResult.positionMap)
+        let oldMap = oldResult.positionMap
         let anchor = oldMap.originalByteOffset(atDisplayUTF16Index: lastPage.displayRange.location)
         var chapter = fixture.chapters[0]
         chapter.endOffset = rawText.utf8.count
         let bridge = ReaderProgressBridge(book: fixture.book, chapters: [chapter])
         let saved = try XCTUnwrap(bridge.readingProgress(from: ReaderPageModel(
             chapterCount: 1, chapterIndex: 0, pageCount: oldResult.pageCount,
-            pageIndex: oldResult.pageCount - 1, chapterProgress: 1, usesPageIndex: true,
+            pageIndex: oldResult.pageCount - 1, chapterProgress: 1,
             originalByteOffset: anchor
         )))
         XCTAssertEqual(saved.chapterOffset, Int64(anchor))
@@ -321,10 +398,10 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         XCTAssertEqual(record.originalByteOffset, anchor)
         var largerLayout = ReaderLayout.notchedPhone
         largerLayout.fontSize = 28
-        let newResult = PaibanManager(layout: largerLayout).divideText(
-            rawText, chapterTitle: "第一章", chapterIndex: 0, pageSize: CGSize(width: 200, height: 160)
+        let newResult = try PaibanManager(layout: largerLayout).divideText(
+            ReaderTextFilter.readingFilteredText(rules: [], to: rawText), chapterTitle: "第一章", pageSize: CGSize(width: 200, height: 160)
         )
-        let newMap = try XCTUnwrap(newResult.positionMap)
+        let newMap = newResult.positionMap
         let location = newMap.displayUTF16Index(containingOriginalByteOffset: anchor)
         let restoredIndex = newResult.pageIndex(for: record)
         XCTAssertTrue(NSLocationInRange(location, newResult.pages[restoredIndex].displayRange))
@@ -333,18 +410,18 @@ final class ReaderPaginationTests: ReaderV2TestCase {
 
     func testPaginationMapMatchesRenderedTextIncludingEmptyAndSyntheticTitles() throws {
         for (text, title) in [("", "第一章"), ("\n\t", ""), ("正文🙂", "伪章节"), ("第一 章\r\n正文", "第一章")] {
-            let result = PaibanManager().divideText(
-                text, chapterTitle: title, chapterIndex: 0, pageSize: CGSize(width: 200, height: 300)
+            let result = try PaibanManager().divideText(
+                ReaderTextFilter.readingFilteredText(rules: [], to: text), chapterTitle: title, pageSize: CGSize(width: 200, height: 300)
             )
-            let map = try XCTUnwrap(result.positionMap)
+            let map = result.positionMap
             XCTAssertEqual(map.displayText, result.pages.map { $0.attributedText.string }.joined())
             XCTAssertEqual(map.originalByteOffsetsByUTF16Index.count, map.displayText.utf16.count + 1)
         }
     }
 
-    func testIdentityMappingPreservesWholeGraphemeAnchorsWithoutTemporaryStrings() {
+    func testIdentityMappingPreservesWholeGraphemeAnchorsWithoutTemporaryStrings() throws {
         let text = "Ae\u{301}👩🏽‍💻🇨🇳\r\nZ"
-        let map = ReaderTextFilter.identityFilteredText(for: text)
+        let map = try ReaderTextFilter.identityFilteredText(for: text)
         let expected = [0, 1, 1] + Array(repeating: 4, count: 7)
             + Array(repeating: 19, count: 4) + [27, 27, 29, 30]
         XCTAssertEqual(map.displayText, text)
@@ -356,21 +433,20 @@ final class ReaderPaginationTests: ReaderV2TestCase {
             XCTAssertEqual(map.originalByteOffset(atDisplayUTF16Index: index), 4)
         }
         XCTAssertEqual(map.originalByteOffset(atDisplayUTF16Index: text.utf16.count), text.utf8.count)
-        XCTAssertEqual(ReaderTextFilter.identityFilteredText(for: "").originalByteOffsetsByUTF16Index, [0])
+        XCTAssertEqual(try ReaderTextFilter.identityFilteredText(for: "").originalByteOffsetsByUTF16Index, [0])
     }
 
     func testPaginationRangesRemainContinuousAtTinyViewportAndUnicodeBoundaries() throws {
         let text = String(repeating: "组合e\u{301}👩🏽‍💻🇨🇳\n短句。\n", count: 8)
         for size in [CGSize(width: 1, height: 1), CGSize(width: 42, height: 26), CGSize(width: 240, height: 300)] {
             for returnsHeights in [false, true] {
-                let result = PaibanManager().divideText(text, chapterTitle: "标题", chapterIndex: 0,
+                let result = try PaibanManager().divideText(ReaderTextFilter.readingFilteredText(rules: [], to: text), chapterTitle: "标题",
                     pageSize: size, returnsHeights: returnsHeights)
-                let map = try XCTUnwrap(result.positionMap)
+                let map = result.positionMap
                 let nsText = map.displayText as NSString
                 var end = 0
                 XCTAssertFalse(result.pages.isEmpty)
                 for page in result.pages {
-                    XCTAssertEqual(page.sourceTextLength, nsText.length)
                     XCTAssertEqual(page.displayRange.location, end)
                     XCTAssertGreaterThan(page.displayRange.length, 0)
                     end = NSMaxRange(page.displayRange)
@@ -380,7 +456,7 @@ final class ReaderPaginationTests: ReaderV2TestCase {
                 }
                 XCTAssertEqual(end, nsText.length)
                 XCTAssertEqual(result.pages.map { $0.attributedText.string }.joined(), map.displayText)
-                XCTAssertEqual(result.pageIndex(for: ReaderRecord(chapterIndex: 0, progress: 1, chapterTitle: "标题")), result.pages.count - 1)
+                XCTAssertEqual(result.pageIndex(for: ReaderRecord(chapterIndex: 0, progress: 1)), result.pages.count - 1)
             }
         }
     }
@@ -389,9 +465,9 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         for separator in ["\n", "\r\n", "\r", "\u{0085}", "\u{2028}", "\u{2029}", "\u{000B}", "\u{000C}"] {
             let raw = "第一章" + separator + "第一章" + separator + "  正文🙂e\u{301}  " + separator + "  目标段落  "
             for returnsHeights in [false, true] {
-                let result = PaibanManager().divideText(raw, chapterTitle: "第一章", chapterIndex: 0,
+                let result = try PaibanManager().divideText(ReaderTextFilter.readingFilteredText(rules: [], to: raw), chapterTitle: "第一章",
                     pageSize: CGSize(width: 160, height: 100), returnsHeights: returnsHeights)
-                let map = try XCTUnwrap(result.positionMap)
+                let map = result.positionMap
                 XCTAssertEqual(map.displayText, "第一章\n第一章\n正文🙂e\u{301}\n目标段落")
                 XCTAssertEqual(result.pages.map { $0.attributedText.string }.joined(), map.displayText)
                 XCTAssertEqual(map.originalByteOffsetsByUTF16Index.count, map.displayText.utf16.count + 1)
@@ -412,7 +488,7 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         }
     }
 
-    func testPageSnapshotCannotOverrideAnchorEvenWhenPageCountMatches() {
+    func testOriginalByteAnchorTakesPrecedenceOverEstimatedProgress() throws {
         let text = String(repeating: "a", count: 1000)
         let source = NSAttributedString(string: text)
         let result = ReaderDivisionResult(
@@ -420,17 +496,14 @@ final class ReaderPaginationTests: ReaderV2TestCase {
                 let range = NSRange(location: index * 100, length: 100)
                 return ReaderDivisionPage(
                     attributedText: source.attributedSubstring(from: range),
-                    displayRange: range, usedHeight: 100, sourceTextLength: source.length
+                    displayRange: range, usedHeight: 100
                 )
             },
-            positionMap: ReaderTextFilter.identityFilteredText(for: text)
+            positionMap: try ReaderTextFilter.identityFilteredText(for: text)
         )
-        let record = ReaderRecord(
-            chapterIndex: 0, progress: 0.95, chapterTitle: "章节",
-            pageIndex: 9, pageCount: 10, usesPageIndex: true, originalByteOffset: 500
-        )
+        let record = ReaderRecord(chapterIndex: 0, progress: 0.95, originalByteOffset: 500)
         XCTAssertEqual(result.pageIndex(for: record), 5)
-        XCTAssertEqual(result.pageIndex(for: ReaderRecord(chapterIndex: 0, progress: 1, chapterTitle: "")), 9)
+        XCTAssertEqual(result.pageIndex(for: ReaderRecord(chapterIndex: 0, progress: 1)), 9)
     }
 
     func testChapterCacheWindowStaysBoundedDuringLongReading() {
@@ -456,7 +529,7 @@ final class ReaderPaginationTests: ReaderV2TestCase {
             .write(to: source, atomically: true, encoding: .utf8)
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-        let book = try await service.importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let book = try await service.importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let chapters = try await repository.fetchChapters(bookID: book.id)
         try await repository.saveReaderSettings(ReaderSettings(pageMode: .scroll))
         let controller = ReaderV2ViewController(
@@ -494,74 +567,14 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         XCTAssertEqual(restoredOffset, expected.chapterOffset)
     }
 
-    func testPageIndexUsesProgressTimesPageCountAndClamps() {
-        XCTAssertEqual(
-            ReaderPageCalculator.pageIndex(
-                pageCount: 10,
-                pageIndex: 0,
-                progress: 0.5,
-                usesPageIndex: false
-            ),
-            5
-        )
-        XCTAssertEqual(
-            ReaderPageCalculator.pageIndex(
-                pageCount: 10,
-                pageIndex: 99,
-                progress: 0,
-                usesPageIndex: true
-            ),
-            9
-        )
-        XCTAssertEqual(
-            ReaderPageCalculator.pageIndex(
-                pageCount: 0,
-                pageIndex: 3,
-                progress: 0.5,
-                usesPageIndex: true
-            ),
-            0
-        )
-    }
-
-    func testPageProgressMatchesOriginalReaderFormula() {
-        XCTAssertEqual(
-            ReaderPageCalculator.pageProgress(
-                pageCount: 10,
-                pageIndex: 0,
-                progress: 0.4,
-                usesPageIndex: true
-            ),
-            0
-        )
-        XCTAssertEqual(
-            ReaderPageCalculator.pageProgress(
-                pageCount: 10,
-                pageIndex: 9,
-                progress: 0.4,
-                usesPageIndex: true
-            ),
-            1
-        )
-        XCTAssertEqual(
-            ReaderPageCalculator.pageProgress(
-                pageCount: 10,
-                pageIndex: 3,
-                progress: 0.4,
-                usesPageIndex: true
-            ),
-            Double(3) / Double(9),
-            accuracy: 0.0001
-        )
-        XCTAssertEqual(
-            ReaderPageCalculator.pageProgress(
-                pageCount: 10,
-                pageIndex: 3,
-                progress: 0.4,
-                usesPageIndex: false
-            ),
-            0.4
-        )
+    func testFilteredTrailingBookmarkResolvesToLastVisibleCharacter() throws {
+        let rule = TextFilterRule(id: UUID(), bookID: UUID(), source: "广告", replacement: nil, createdAt: Date())
+        let source = try ReaderTextFilter.apply(rules: [rule], to: "正文广告")
+        let result = try PaibanManager().divideText(source, chapterTitle: "", pageSize: CGSize(width: 240, height: 300))
+        let offset = "正文广".utf8.count
+        let page = result.pageIndex(containingOriginalByteOffset: offset)
+        XCTAssertTrue(result.containsBookmark(offset: offset, onPage: page))
+        XCTAssertEqual(result.bookmarkPreview(pageIndex: page, originalByteOffset: offset), "文")
     }
 
     func testProgressBridgeMapsStoredProgressToReaderRecord() {
@@ -579,7 +592,6 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         )
 
         XCTAssertEqual(record.chapterIndex, 1)
-        XCTAssertEqual(record.chapterTitle, "第二章")
         XCTAssertEqual(record.progress, 0.25, accuracy: 0.0001)
     }
 
@@ -596,7 +608,6 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         )
 
         XCTAssertEqual(record.chapterIndex, 1)
-        XCTAssertEqual(record.chapterTitle, "第二章")
         XCTAssertEqual(record.progress, 0.25, accuracy: 0.0001)
     }
 
@@ -613,7 +624,6 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         )
 
         XCTAssertEqual(record.chapterIndex, 0)
-        XCTAssertEqual(record.chapterTitle, "第一章")
         XCTAssertEqual(record.progress, 0)
     }
 
@@ -626,8 +636,8 @@ final class ReaderPaginationTests: ReaderV2TestCase {
                 chapterIndex: 1,
                 pageCount: 10,
                 pageIndex: 3,
-                chapterProgress: 0,
-                usesPageIndex: true
+                chapterProgress: 0.33,
+                originalByteOffset: 66
             )
         )
 
@@ -635,30 +645,9 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         XCTAssertEqual(progress?.chapterID, fixture.chapters[1].id)
         XCTAssertEqual(progress?.chapterOffset, 66)
         XCTAssertEqual(progress?.globalProgress ?? 0, Double(166) / Double(300), accuracy: 0.0001)
-        XCTAssertEqual(progress?.pageIndex, 3)
-        XCTAssertEqual(progress?.pageCount, 10)
-        XCTAssertEqual(progress?.usesPageIndex, true)
     }
 
-    func testProgressBridgeDoesNotPersistNonNormalPageStatus() {
-        let fixture = makeBookFixture()
-        let bridge = ReaderProgressBridge(book: fixture.book, chapters: fixture.chapters)
-        let progress = bridge.readingProgress(
-            from: ReaderPageModel(
-                chapterCount: fixture.chapters.count,
-                chapterIndex: 1,
-                pageCount: 10,
-                pageIndex: 3,
-                chapterProgress: 0,
-                usesPageIndex: true,
-                pageStatus: .loading
-            )
-        )
-
-        XCTAssertNil(progress)
-    }
-
-    func testPaibanManagerBuildsTitleAndBodyAttributes() {
+    func testPaibanManagerBuildsTitleAndBodyAttributes() throws {
         var layout = ReaderLayout.phone
         layout.fontSize = 22
         layout.fontWeight = 0
@@ -666,8 +655,7 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         layout.wordSpacing = 1.5
         layout.titleWordSpacing = 2.5
         let manager = PaibanManager(layout: layout, theme: .standard)
-        let attributed = manager.attributedText(
-            text: "正文第一行\n正文第二行",
+        let attributed = try styledText(manager, text: "正文第一行\n正文第二行",
             chapterTitle: "标题"
         )
         let titleAttributes = attributed.attributes(at: 0, effectiveRange: nil)
@@ -687,10 +675,9 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         XCTAssertEqual(bodyParagraph?.firstLineHeadIndent ?? 0, 44, accuracy: 0.0001)
     }
 
-    func testPaibanManagerRemovesDuplicateBodyTitleAndLeadingWhitespace() {
+    func testPaibanManagerRemovesDuplicateBodyTitleAndLeadingWhitespace() throws {
         let manager = PaibanManager(layout: .phone, theme: .standard)
-        let attributed = manager.attributedText(
-            text: "  Chapter 1  \n\u{3000}\tFirst paragraph\n  Second paragraph",
+        let attributed = try styledText(manager, text: "  Chapter 1  \n\u{3000}\tFirst paragraph\n  Second paragraph",
             chapterTitle: "Chapter 1"
         )
 
@@ -700,12 +687,12 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         )
         XCTAssertFalse(attributed.string.contains("Chapter 1\nChapter 1"))
         XCTAssertEqual(
-            manager.attributedText(text: " Chapter 1 ", chapterTitle: "Chapter 1").string,
+            try styledText(manager, text: " Chapter 1 ", chapterTitle: "Chapter 1").string,
             "Chapter 1"
         )
     }
 
-    func testPaibanManagerRemovesContinuationPageFirstLineIndent() {
+    func testPaibanManagerRemovesContinuationPageFirstLineIndent() throws {
         var layout = ReaderLayout.phone
         layout.fontSize = 20
         layout.headIndent = 2
@@ -713,10 +700,9 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         layout.paragraphSpacing = 0
         let manager = PaibanManager(layout: layout, theme: .standard)
         let text = Array(repeating: "word", count: 160).joined(separator: " ")
-        let result = manager.divideText(
-            text,
+        let result = try manager.divideText(
+            ReaderTextFilter.readingFilteredText(rules: [], to: text),
             chapterTitle: "",
-            chapterIndex: 0,
             pageSize: CGSize(width: 180, height: 42)
         )
 
@@ -741,7 +727,7 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         ) as? NSParagraphStyle
         XCTAssertEqual(continuationParagraph?.firstLineHeadIndent ?? -1, 0, accuracy: 0.0001)
 
-        let originalParagraph = manager.attributedText(text: text, chapterTitle: "").attribute(
+        let originalParagraph = try styledText(manager, text: text, chapterTitle: "").attribute(
             .paragraphStyle,
             at: continuationPage.displayRange.location,
             effectiveRange: nil
@@ -749,7 +735,7 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         XCTAssertEqual(originalParagraph?.firstLineHeadIndent ?? 0, 40, accuracy: 0.0001)
     }
 
-    func testPaibanManagerNormalizesScrollPageTailSpacingForContinuation() {
+    func testPaibanManagerNormalizesScrollPageTailSpacingForContinuation() throws {
         var layout = ReaderLayout.phone
         layout.fontSize = 20
         layout.headIndent = 2
@@ -757,10 +743,9 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         layout.paragraphSpacing = 30
         let manager = PaibanManager(layout: layout, theme: .standard)
         let text = Array(repeating: "word", count: 180).joined(separator: " ")
-        let result = manager.divideText(
-            text,
+        let result = try manager.divideText(
+            ReaderTextFilter.readingFilteredText(rules: [], to: text),
             chapterTitle: "",
-            chapterIndex: 0,
             pageSize: CGSize(width: 180, height: 48),
             returnsHeights: true
         )
@@ -800,7 +785,7 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         XCTAssertEqual(continuationParagraph?.firstLineHeadIndent ?? -1, 0, accuracy: 0.0001)
     }
 
-    func testPaibanManagerUsesParagraphSpacingForScrollParagraphBoundary() {
+    func testPaibanManagerUsesParagraphSpacingForScrollParagraphBoundary() throws {
         var layout = ReaderLayout.phone
         layout.fontSize = 20
         layout.headIndent = 2
@@ -813,10 +798,9 @@ final class ReaderPaginationTests: ReaderV2TestCase {
             "第三段短句。",
             "第四段短句。"
         ].joined(separator: "\n")
-        let result = manager.divideText(
-            text,
+        let result = try manager.divideText(
+            ReaderTextFilter.readingFilteredText(rules: [], to: text),
             chapterTitle: "",
-            chapterIndex: 0,
             pageSize: CGSize(width: 260, height: 32),
             returnsHeights: true
         )
@@ -868,12 +852,11 @@ final class ReaderPaginationTests: ReaderV2TestCase {
             layout.paragraphSpacing = paragraphSpacing
             layout.titleLineSpacing = 3
             layout.titleParagraphSpacing = 27
-            let result = PaibanManager(layout: layout).divideText(
-                Array(repeating: "短句正文。", count: 8).joined(separator: "\n"),
-                chapterTitle: "标题", chapterIndex: 0,
+            let result = try PaibanManager(layout: layout).divideText(
+                ReaderTextFilter.readingFilteredText(rules: [], to: Array(repeating: "短句正文。", count: 8).joined(separator: "\n")),
+                chapterTitle: "标题",
                 pageSize: CGSize(width: 260, height: 40), returnsHeights: true)
-            let source = PaibanManager(layout: layout).attributedText(
-                text: Array(repeating: "短句正文。", count: 8).joined(separator: "\n"), chapterTitle: "标题")
+            let source = try styledText(PaibanManager(layout: layout), text: Array(repeating: "短句正文。", count: 8).joined(separator: "\n"), chapterTitle: "标题")
             let nsText = source.string as NSString
             var checkedBody = false
             var checkedTitle = false
@@ -899,13 +882,12 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         }
     }
 
-    func testPaibanManagerPaginatesSingleChapterIntoContinuousRanges() {
+    func testPaibanManagerPaginatesSingleChapterIntoContinuousRanges() throws {
         let manager = PaibanManager(layout: .phone, theme: .standard)
         let text = readerV2LongText(repeating: 90)
-        let result = manager.divideText(
-            text,
+        let result = try manager.divideText(
+            ReaderTextFilter.readingFilteredText(rules: [], to: text),
             chapterTitle: "第一章",
-            chapterIndex: 0,
             pageSize: CGSize(width: 240, height: 320)
         )
 
@@ -918,16 +900,15 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         }
         XCTAssertEqual(
             result.pages.map(\.attributedText.string).joined(),
-            manager.attributedText(text: text, chapterTitle: "第一章").string
+            try styledText(manager, text: text, chapterTitle: "第一章").string
         )
     }
 
-    func testPaibanManagerReturnsPlaceholderPageForEmptyChapter() {
+    func testPaibanManagerReturnsPlaceholderPageForEmptyChapter() throws {
         let manager = PaibanManager(layout: .phone, theme: .standard)
-        let result = manager.divideText(
-            "",
+        let result = try manager.divideText(
+            ReaderTextFilter.readingFilteredText(rules: [], to: ""),
             chapterTitle: "Empty",
-            chapterIndex: 0,
             pageSize: CGSize(width: 260, height: 360)
         )
 
@@ -936,24 +917,22 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         XCTAssertGreaterThan(result.pages[0].displayRange.length, 0)
     }
 
-    func testPaibanManagerReflowsWhenFontMarginsOrLineSpacingChange() {
+    func testPaibanManagerReflowsWhenFontMarginsOrLineSpacingChange() throws {
         let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
         let text = readerV2LongText(repeating: 160)
         let baseLayout = ReaderLayout.phone
-        let baseResult = PaibanManager(layout: baseLayout, theme: .standard).divideText(
-            text,
+        let baseResult = try PaibanManager(layout: baseLayout, theme: .standard).divideText(
+            ReaderTextFilter.readingFilteredText(rules: [], to: text),
             chapterTitle: "重排测试",
-            chapterIndex: 0,
             pageSize: baseLayout.contentRect(in: bounds).size
         )
 
         var largeLayout = baseLayout
         largeLayout.fontSize = 28
         largeLayout.lineSpacing = 18
-        let largeResult = PaibanManager(layout: largeLayout, theme: .standard).divideText(
-            text,
+        let largeResult = try PaibanManager(layout: largeLayout, theme: .standard).divideText(
+            ReaderTextFilter.readingFilteredText(rules: [], to: text),
             chapterTitle: "重排测试",
-            chapterIndex: 0,
             pageSize: largeLayout.contentRect(in: bounds).size
         )
 
@@ -961,10 +940,9 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         narrowLayout.leftMargin = 64
         narrowLayout.rightMargin = 64
         let narrowSize = narrowLayout.contentRect(in: bounds).size
-        let narrowResult = PaibanManager(layout: narrowLayout, theme: .standard).divideText(
-            text,
+        let narrowResult = try PaibanManager(layout: narrowLayout, theme: .standard).divideText(
+            ReaderTextFilter.readingFilteredText(rules: [], to: text),
             chapterTitle: "重排测试",
-            chapterIndex: 0,
             pageSize: narrowSize
         )
 
@@ -973,37 +951,33 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         XCTAssertGreaterThanOrEqual(narrowResult.pageCount, baseResult.pageCount)
     }
 
-    func testPaibanManagerReturnsMeasuredHeightsForVerticalMode() {
+    func testPaibanManagerReturnsMeasuredHeightsForVerticalMode() throws {
         let manager = PaibanManager(layout: .phone, theme: .standard)
-        let fixed = manager.divideText(
-            "短正文。",
+        let fixed = try manager.divideText(
+            ReaderTextFilter.readingFilteredText(rules: [], to: "短正文。"),
             chapterTitle: "高度",
-            chapterIndex: 0,
             pageSize: CGSize(width: 260, height: 360),
             returnsHeights: false
         )
-        let measured = manager.divideText(
-            "短正文。",
+        let measured = try manager.divideText(
+            ReaderTextFilter.readingFilteredText(rules: [], to: "短正文。"),
             chapterTitle: "高度",
-            chapterIndex: 0,
             pageSize: CGSize(width: 260, height: 360),
             returnsHeights: true
         )
 
-        XCTAssertEqual(fixed.pageHeights.first ?? 0, 360, accuracy: 0.0001)
-        XCTAssertEqual(measured.pageHeights.count, measured.pageCount)
-        XCTAssertTrue(measured.pageHeights.allSatisfy { $0 > 0 })
-        XCTAssertGreaterThan(measured.pageHeights.first ?? 0, 90)
-        XCTAssertLessThan(measured.pageHeights.first ?? 360, 360)
+        XCTAssertEqual(fixed.pages.first?.usedHeight ?? 0, 360, accuracy: 0.0001)
+        XCTAssertTrue(measured.pages.allSatisfy { $0.usedHeight > 0 })
+        XCTAssertGreaterThan(measured.pages.first?.usedHeight ?? 0, 90)
+        XCTAssertLessThan(measured.pages.first?.usedHeight ?? 360, 360)
     }
 
     @MainActor
-    func testPaibanManagerMeasuredVerticalHeightsFitRenderedText() {
+    func testPaibanManagerMeasuredVerticalHeightsFitRenderedText() throws {
         let manager = PaibanManager(layout: .phone, theme: .standard)
-        let result = manager.divideText(
-            readerV2LongText(repeating: 30),
+        let result = try manager.divideText(
+            ReaderTextFilter.readingFilteredText(rules: [], to: readerV2LongText(repeating: 30)),
             chapterTitle: "高度验证",
-            chapterIndex: 0,
             pageSize: CGSize(width: 180, height: 260),
             returnsHeights: true
         )
@@ -1031,38 +1005,12 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         }
     }
 
-    func testPaibanManagerKeepsDoubleColumnAPIAsSingleColumnFallback() {
-        let manager = PaibanManager(layout: .phone, theme: .standard)
-        let text = readerV2LongText(repeating: 60)
-        let single = manager.divideText(
-            text,
-            chapterTitle: "双栏接口",
-            chapterIndex: 0,
-            pageSize: CGSize(width: 260, height: 360),
-            doubleColumn: false
-        )
-        let requestedDouble = manager.divideText(
-            text,
-            chapterTitle: "双栏接口",
-            chapterIndex: 0,
-            pageSize: CGSize(width: 260, height: 360),
-            doubleColumn: true
-        )
-
-        XCTAssertFalse(single.requestedDoubleColumn)
-        XCTAssertTrue(requestedDouble.requestedDoubleColumn)
-        XCTAssertFalse(requestedDouble.usesDoubleColumn)
-        XCTAssertEqual(requestedDouble.pageSize, CGSize(width: 260, height: 360))
-        XCTAssertEqual(requestedDouble.pageCount, single.pageCount)
-    }
-
-    func testPaibanManagerTinyPageStillConsumesText() {
+    func testPaibanManagerTinyPageStillConsumesText() throws {
         let manager = PaibanManager(layout: .phone, theme: .standard)
         let text = "一二三四五六"
-        let result = manager.divideText(
-            text,
+        let result = try manager.divideText(
+            ReaderTextFilter.readingFilteredText(rules: [], to: text),
             chapterTitle: "",
-            chapterIndex: 0,
             pageSize: CGSize(width: 0, height: 0)
         )
 
@@ -1070,31 +1018,7 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         XCTAssertTrue(result.pages.allSatisfy { $0.displayRange.length > 0 })
         XCTAssertEqual(
             result.pages.map(\.attributedText.string).joined(),
-            manager.attributedText(text: text, chapterTitle: "").string
-        )
-    }
-
-    func testPaibanManagerExposesPageProgressConversion() {
-        let manager = PaibanManager(layout: .phone, theme: .standard)
-
-        XCTAssertEqual(
-            manager.pageIndex(
-                pageCount: 10,
-                pageIndex: 0,
-                progress: 0.5,
-                usesPageIndex: false
-            ),
-            5
-        )
-        XCTAssertEqual(
-            manager.pageProgress(
-                pageCount: 10,
-                pageIndex: 5,
-                progress: 0,
-                usesPageIndex: true
-            ),
-            Double(5) / Double(9),
-            accuracy: 0.0001
+            try styledText(manager, text: text, chapterTitle: "").string
         )
     }
 
@@ -1147,10 +1071,9 @@ final class ReaderPaginationTests: ReaderV2TestCase {
     }
 
     @MainActor
-    func testTextReadViewBuildsDecorationRectsAndReflowsOnBoundsChange() {
+    func testTextReadViewBuildsDecorationRectsAndReflowsOnBoundsChange() throws {
         let manager = PaibanManager(layout: .phone, theme: .standard)
-        let attributed = manager.attributedText(
-            text: readerV2LongText(repeating: 20),
+        let attributed = try styledText(manager, text: readerV2LongText(repeating: 20),
             chapterTitle: "绘制测试"
         )
         let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 340, height: 520))
@@ -1176,12 +1099,11 @@ final class ReaderPaginationTests: ReaderV2TestCase {
     }
 
     @MainActor
-    func testTextReadViewSupportsOriginalDisplayRangeForSelectablePageViews() {
+    func testTextReadViewSupportsOriginalDisplayRangeForSelectablePageViews() throws {
         let manager = PaibanManager(layout: .phone, theme: .standard)
-        let result = manager.divideText(
-            readerV2LongText(repeating: 80),
+        let result = try manager.divideText(
+            ReaderTextFilter.readingFilteredText(rules: [], to: readerV2LongText(repeating: 80)),
             chapterTitle: "Display Range",
-            chapterIndex: 0,
             pageSize: CGSize(width: 220, height: 260)
         )
         guard result.pages.count > 1 else {
@@ -1191,7 +1113,7 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         let page = result.pages[1]
         let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 220, height: 260))
         view.contentRectOverride = view.bounds
-        view.setAttributedText(manager.attributedText(text: readerV2LongText(repeating: 80),
+        view.setAttributedText(try styledText(manager, text: readerV2LongText(repeating: 80),
             chapterTitle: "Display Range"), displayRange: page.displayRange)
         view.layoutIfNeeded()
 
@@ -1398,7 +1320,8 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         for height in [CGFloat(18), 48, 72] {
             let first = CGRect(x: 80, y: 100, width: 120, height: height)
             let last = CGRect(x: 80, y: 260, width: 80, height: height)
-            overlay.update(rects: [first, last])
+            overlay.update(rects: [last, first])
+            XCTAssertEqual(overlay.menuTargetRect, first.union(last))
             let start = try XCTUnwrap(overlay.subviews.first)
             let end = try XCTUnwrap(overlay.subviews.last)
             XCTAssertEqual(start.frame.midX, first.minX - 1)
@@ -1419,6 +1342,7 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         scroll.addSubview(overlay)
         XCTAssertTrue(overlay.gestureRecognizer(pan, shouldBeRequiredToFailBy: scroll.panGestureRecognizer))
         overlay.update(rects: [])
+        XCTAssertNil(overlay.menuTargetRect)
         XCTAssertNil(overlay.handle(at: CGPoint(x: 80, y: 110)))
     }
 
@@ -1520,12 +1444,11 @@ final class ReaderPaginationTests: ReaderV2TestCase {
     }
 
     @MainActor
-    func testReaderPageViewControllerAppliesThemeAndDecorationRanges() {
+    func testReaderPageViewControllerAppliesThemeAndDecorationRanges() throws {
         let manager = PaibanManager(layout: .phone, theme: .standard)
-        let result = manager.divideText(
-            readerV2LongText(repeating: 10),
+        let result = try manager.divideText(
+            ReaderTextFilter.readingFilteredText(rules: [], to: readerV2LongText(repeating: 10)),
             chapterTitle: "页面",
-            chapterIndex: 0,
             pageSize: CGSize(width: 260, height: 360)
         )
         guard let page = result.pages.first else {
@@ -1537,8 +1460,7 @@ final class ReaderPaginationTests: ReaderV2TestCase {
             chapterIndex: 0,
             pageCount: result.pageCount,
             pageIndex: 0,
-            chapterProgress: 0,
-            usesPageIndex: true
+            chapterProgress: 0
         )
         let controller = ReaderPageViewController()
 
@@ -1579,8 +1501,9 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         )
 
         XCTAssertEqual(adapter.chapterProvider.chapterCount, 2)
-        XCTAssertEqual(adapter.progressBridge.record(from: nil).chapterTitle, "Chapter One")
-        XCTAssertEqual(adapter.recordBridge.record(chapterIndex: 1)?.chapterTitle, "Chapter Two")
+        XCTAssertEqual(adapter.progressBridge.record(from: nil).chapterIndex, 0)
+        let target = ReaderContentTarget(chapterID: fixture.chapters[1].id, offset: 0)
+        XCTAssertEqual(adapter.recordBridge.record(from: target)?.chapterIndex, 1)
     }
 
     func testChapterProviderReadsUTF8ChapterText() throws {
@@ -1608,34 +1531,17 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         }
     }
 
-    func testRecordBridgeMapsChaptersTargetsAndBookmarksToReaderRecords() {
+    func testRecordBridgeMapsContentTargetsToReaderRecords() {
         let fixture = makeBookFixture()
         let bridge = ReaderRecordBridge(chapters: fixture.chapters)
         let target = ReaderContentTarget(
             chapterID: fixture.chapters[1].id,
             offset: 50
         )
-        let bookmark = Bookmark(
-            id: UUID(),
-            bookID: fixture.book.id,
-            chapterID: fixture.chapters[1].id,
-            offset: 50,
-            preview: "Preview",
-            createdAt: Date(timeIntervalSince1970: 0)
-        )
-        let legacyBookmark = Bookmark(
-            id: UUID(),
-            bookID: fixture.book.id,
-            chapterID: nil,
-            offset: 50,
-            preview: "Legacy",
-            createdAt: Date(timeIntervalSince1970: 0)
-        )
 
-        XCTAssertEqual(bridge.record(chapterIndex: 0)?.chapterTitle, "第一章")
         XCTAssertEqual(bridge.record(from: target)?.chapterIndex, 1)
         XCTAssertEqual(bridge.record(from: target)?.progress ?? 0, 0.25, accuracy: 0.0001)
-        XCTAssertEqual(bridge.record(from: bookmark)?.chapterTitle, "第二章")
-        XCTAssertNil(bridge.record(from: legacyBookmark))
+        XCTAssertEqual(bridge.record(from: target)?.originalByteOffset, 50)
+        XCTAssertNil(bridge.record(chapterID: UUID(), offset: 0))
     }
 }

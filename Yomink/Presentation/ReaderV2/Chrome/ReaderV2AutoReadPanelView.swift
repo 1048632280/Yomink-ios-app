@@ -127,7 +127,8 @@ final class ReaderV2AutoReadPanelView: UIView {
         speedSlider.minimumValue = 0
         speedSlider.maximumValue = 1
         speedSlider.accessibilityLabel = NSLocalizedString("reader.autoRead.speed", comment: "")
-        speedSlider.addTarget(self, action: #selector(speedChanged), for: [.touchDown, .valueChanged])
+        speedSlider.addTarget(self, action: #selector(speedChangeBegan), for: .touchDown)
+        speedSlider.addTarget(self, action: #selector(speedChanged), for: .valueChanged)
         speedSlider.addTarget(
             self,
             action: #selector(speedChangeFinished),
@@ -233,10 +234,18 @@ final class ReaderV2AutoReadPanelView: UIView {
         )
     }
 
+    private var adjustingSpeed = false
+
+    @objc private func speedChangeBegan() {
+        adjustingSpeed = true
+        speedChanged()
+    }
+
     @objc private func speedChanged() {
         let speed = Self.speed(forSliderValue: speedSlider.value)
         updateSpeedAccessibilityValue(speed)
         onSpeedChange?(speed)
+        if !adjustingSpeed && !speedSlider.isTracking { speedChangeFinished() }
     }
 
     @objc private func exitTapped() {
@@ -244,6 +253,7 @@ final class ReaderV2AutoReadPanelView: UIView {
     }
 
     @objc private func speedChangeFinished() {
+        adjustingSpeed = false
         let speed = Self.speed(forSliderValue: speedSlider.value)
         setSpeed(speed)
         onSpeedChangeFinished?(speed)

@@ -1,0 +1,42 @@
+name: Prepare SwiftPM
+description: Restore the shared Swift package cache and resolve the pinned dependencies
+runs:
+  using: composite
+  steps:
+    - id: toolchain
+      shell: bash
+      run: |
+        version=$(xcodebuild -version)
+        echo "$version"
+        echo "xcode=$(awk '/Build version/ {print $3}' <<< "$version")" >> "$GITHUB_OUTPUT"
+        echo "timestamp=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+    - id: cache
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/Library/Caches/org.swift.swiftpm
+          ~/Library/org.swift.swiftpm
+          ${{ runner.temp }}/SourcePackages
+        key: ${{ runner.os }}-${{ runner.arch }}-spm-${{ steps.toolchain.outputs.xcode }}-${{ hashFiles('Yomink.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+        restore-keys: |
+          ${{ runner.os }}-${{ runner.arch }}-spm-${{ steps.toolchain.outputs.xcode }}-
+
+    - shell: bash
+      env:
+        START: ${{ steps.toolchain.outputs.timestamp }}
+        CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        restored=$(date +%s)
+        xcodebuild -resolvePackageDependencies \
+          -project Yomink.xcodeproj -scheme Yomink \
+          -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
+          -onlyUsePackageVersionsFromResolvedFile
+        {
+          echo "### SwiftPM"
+          echo "- Run $GITHUB_RUN_ID, attempt $GITHUB_RUN_ATTEMPT"
+          echo "- Exact cache hit ${CACHE_HIT:-false}"
+          echo "- Restore $((restored - START)) s"
+          echo "- Resolve $(($(date +%s) - restored)) s"
+        } >> "$GITHUB_STEP_SUMMARY"

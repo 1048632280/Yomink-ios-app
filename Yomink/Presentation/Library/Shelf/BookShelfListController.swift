@@ -2,6 +2,46 @@ import Foundation
 import SwiftUI
 import UIKit
 
+/// 列表和网格共用一次遍历，保留各自的滚动、动画和选区策略。
+struct ShelfBookUpdate {
+    let lookup: [UUID: Book]
+    let snapshot: NSDiffableDataSourceSnapshot<Int, UUID>
+    let isInsertion: Bool
+    let changedRows: IndexSet
+
+    init(previous: [Book], lookup: [UUID: Book], next: [Book]) {
+        var updated = [UUID: Book](minimumCapacity: next.count)
+        var identifiers: [UUID] = []
+        identifiers.reserveCapacity(next.count)
+        var changed: [UUID] = []
+        var rows = IndexSet()
+        var retained = 0
+        var inOrder = true
+        for (index, book) in next.enumerated() {
+            identifiers.append(book.id)
+            updated[book.id] = book
+            if let previousBook = lookup[book.id] {
+                if previousBook != book { changed.append(book.id) }
+                if previous[retained].id != book.id { inOrder = false }
+                retained += 1
+            }
+            if index >= previous.count || previous[index].id != book.id || previous[index].title != book.title {
+                rows.insert(index / 3)
+            }
+        }
+        // 截短尾行时，消失的最后一本可能曾经决定整行高度。
+        if next.count < previous.count, next.count % 3 != 0 { rows.insert(next.count / 3) }
+        changedRows = rows
+        isInsertion = !previous.isEmpty && next.count > previous.count && retained == previous.count && inOrder
+        self.lookup = updated
+        var snapshot = NSDiffableDataSourceSnapshot<Int, UUID>()
+        snapshot.appendSections([0])
+        snapshot.appendItems(identifiers)
+        snapshot.reconfigureItems(changed)
+        self.snapshot = snapshot
+    }
+}
+
 /// 书架列表由系统表格处理安全区内的滚动、多选圆圈与原生推入动画。
 struct BookShelfList: UIViewControllerRepresentable {
     let books: [Book]
@@ -98,23 +138,13 @@ class BookShelfListController: UITableViewController {
               renderedBooks != next.books || renderedContext != next.positionContext else { return }
         let isSameContext = renderedContext == next.positionContext
         guard !isSameContext || !isInteracting else { return }
-        let previousBooks = Dictionary(uniqueKeysWithValues: renderedBooks.map { ($0.id, $0) })
-        let previousIDs = renderedBooks.map(\.id)
-        let nextIDs = next.books.map(\.id)
-        let retained = Set(source.snapshot().itemIdentifiers)
-        let isInsertion = !previousIDs.isEmpty && nextIDs.count > previousIDs.count
-            && nextIDs.filter { retained.contains($0) } == previousIDs
-        var snapshot = NSDiffableDataSourceSnapshot<Int, UUID>()
-        snapshot.appendSections([0])
-        snapshot.appendItems(nextIDs)
-        snapshot.reconfigureItems(next.books.filter { retained.contains($0.id) && previousBooks[$0.id] != $0 }.map(\.id))
-        let context = next.positionContext
-        let animates = renderedContext != nil && !isInsertion && !UIAccessibility.isReduceMotionEnabled
-        booksByID = Dictionary(uniqueKeysWithValues: next.books.map { ($0.id, $0) })
+        let update = ShelfBookUpdate(previous: renderedBooks, lookup: booksByID, next: next.books)
+        let animates = renderedContext != nil && !update.isInsertion && !UIAccessibility.isReduceMotionEnabled
+        booksByID = update.lookup
         renderedBooks = next.books
-        renderedContext = context
+        renderedContext = next.positionContext
         isApplyingBooks = true
-        source.apply(snapshot, animatingDifferences: animates) { [weak self] in
+        source.apply(update.snapshot, animatingDifferences: animates) { [weak self] in
             guard let self else { return }
             self.isApplyingBooks = false
             self.synchronizeSelection()
@@ -188,7 +218,7 @@ class BookShelfListController: UITableViewController {
     }
     override func tableView(_ tableView: UITableView, shouldIndentWhileEditingRowAt indexPath: IndexPath) -> Bool { true }
     override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        guard let model, !model.isBusy, !model.isSelecting,
+        guard let model, !model.isBusy, !model.isSelecting, renderedContext == model.positionContext,
               let id = source.itemIdentifier(for: indexPath), let book = model.books.first(where: { $0.id == id }) else { return nil }
         let delete = UIContextualAction(style: .normal, title: NSLocalizedString(model.isFavorites ? "library.favorite.cancel" : "library.delete", comment: "")) { [weak self] _, _, completion in
             guard let self else { completion(false); return }

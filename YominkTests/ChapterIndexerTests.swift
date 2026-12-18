@@ -3,6 +3,17 @@ import XCTest
 @testable import Yomink
 
 final class ChapterIndexerTests: XCTestCase {
+    func testConsecutiveLineBreaksProduceOneBoundaryAndPreserveAllBytes() throws {
+        for separator in ["\n", "\r\n", "\u{2028}"] {
+            let gap = String(repeating: separator, count: 8_900 / separator.utf8.count)
+            let prefix = "甲" + gap
+            let text = prefix + String(repeating: "乙", count: 3_000)
+            let chapters = ChapterIndexer().indexChapters(for: text)
+            XCTAssertEqual(chapters.map(\.startOffset), [0, prefix.utf8.count])
+            XCTAssertEqual(chapters.map(\.endOffset), [prefix.utf8.count, text.utf8.count])
+        }
+    }
+
     func testShortSingleChapterKeepsItsOriginalTitle() {
         let text = "第一章 序幕\n" + String(repeating: "正文。", count: 100)
         let chapters = ChapterIndexer().indexChapters(for: text)
@@ -158,5 +169,125 @@ final class ChapterIndexerTests: XCTestCase {
 
     private var prefaceTitle: String {
         NSLocalizedString("chapter.preface", comment: "")
+    }
+}
+
+final class ImportFileIntegrityTests: XCTestCase {
+    private func temporaryStore() throws -> AppFileStore {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = try AppFileStore.preview(rootURL: root)
+        addTeardownBlock { try FileManager.default.removeItem(at: root) }
+        return store
+    }
+
+    func testChapterReadRejectsEarlyEOFAndReadsAcrossChunks() throws {
+        let store = try temporaryStore()
+        let url = store.applicationSupportURL.appendingPathComponent("短读.txt")
+        let text = "甲" + String(repeating: "乙", count: 350_000)
+        let data = Data(text.utf8)
+        try data.write(to: url)
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        func read(_ start: Int, _ end: Int) throws -> String {
+            let chapter = Chapter(id: UUID(), bookID: UUID(), title: "正文", startOffset: start,
+                endOffset: end, sortOrder: 0, source: .regex)
+            return try ChapterTextReader.readText(chapter: chapter, using: handle)
+        }
+        XCTAssertEqual(try read(0, data.count), text)
+        XCTAssertEqual(try read(data.count, data.count), "")
+        for start in [data.count - 3, data.count] {
+            XCTAssertThrowsError(try read(start, data.count + 3)) { error in
+                XCTAssertEqual((error as? CocoaError)?.code, .fileReadCorruptFile)
+            }
+        }
+    }
+
+    func testDecodedBytesAndWordCountMatchCanonicalContent() throws {
+        let decoder = TXTTextDecoder()
+        let text = " 甲\n乙 👨‍👩‍👧‍👦"
+        let bytes = Data(text.utf8)
+        for source in [bytes, Data([0xEF, 0xBB, 0xBF]) + bytes, bytes + Data([0, 1]),
+                       Data([0xFF, 0xFE]) + (try XCTUnwrap(text.data(using: .utf16LittleEndian)))] {
+            let result = try decoder.decode(source)
+            XCTAssertEqual(result.text, text)
+            XCTAssertEqual(result.utf8Data, bytes)
+            XCTAssertEqual(result.wordCount, text.unicodeScalars.filter { !$0.properties.isWhitespace }.count)
+        }
+    }
+
+    func testRestartReconcilesOnlyMarkedFilesWithKnownOwnership() async throws {
+        let store = try temporaryStore()
+        let repository = GRDBLibraryRepository(database: try AppDatabase(fileStore: store))
+        let pending = UUID(), committed = UUID(), missing = UUID(), unrelated = UUID(), mismatch = UUID()
+        let data = Data("私有正文".utf8)
+        for id in [pending, committed, missing, mismatch] {
+            try store.writePendingImport(id: id, data: data)
+        }
+        try FileManager.default.createDirectory(at: store.bookDirectoryURL(for: unrelated), withIntermediateDirectories: true)
+        try data.write(to: store.contentURL(for: unrelated))
+        for id in [committed, missing, mismatch] {
+            let path = try store.relativePath(for: store.contentURL(for: id == mismatch ? unrelated : id))
+            _ = try await repository.insertImportedBook(ImportedBookDraft(id: id, title: "恢复", author: nil,
+                intro: nil, fileName: "恢复.txt", fileSize: Int64(data.count), encoding: "utf-8", wordCount: 4,
+                contentHash: id.uuidString, chapters: [], importedAt: Date(), sourcePath: path))
+        }
+        try FileManager.default.removeItem(at: store.contentURL(for: missing))
+        _ = try AppDatabase(fileStore: store)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.bookDirectoryURL(for: pending).path))
+        for id in [committed, unrelated, mismatch] {
+            XCTAssertEqual(try Data(contentsOf: store.contentURL(for: id)), data)
+        }
+        XCTAssertEqual(Set(try store.pendingImports().keys), [missing, mismatch])
+    }
+
+    func testScanErrorsSurviveCheckpointWithoutCountingUnknownFiles() async {
+        let checkpoint = ImportBatchCheckpoint()
+        let error = ImportBatchFailure(fileName: "无权限子目录", errorDescription: "无法枚举")
+        await checkpoint.initialize([URL(fileURLWithPath: "/单本.txt")], scanFailures: [error])
+        await checkpoint.initialize([])
+        let saved = await checkpoint.snapshot()
+        XCTAssertEqual(saved.summary.totalCount, 1)
+        XCTAssertEqual(saved.summary.failedCount, 0)
+        XCTAssertEqual(saved.summary.scanFailures, [error])
+    }
+
+    func testPrefetchRefillsWhileSingleImporterIsBusy() async throws {
+        let probe = DownloadRefillProbe()
+        let batch = Task {
+            try await ImportBatchPipeline.run(pendingIndexes: Array(0...4), isAvailable: { $0 == 4 },
+                download: { index in try await probe.download(index) },
+                importFile: { index, _ in try await probe.consume(index) },
+                waitingForDownload: { _ in })
+        }
+        defer { batch.cancel() }
+        let limit = ProcessInfo.processInfo.systemUptime + 3
+        while await !probe.didRefill, ProcessInfo.processInfo.systemUptime < limit {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let refilled = await probe.didRefill
+        XCTAssertTrue(refilled, "本地导入被阻塞时应补入第四个云文件")
+        await probe.release()
+        try await batch.value
+        let imported = await probe.imported
+        XCTAssertEqual(imported.first, 4)
+        XCTAssertEqual(imported.sorted(), Array(0...4))
+    }
+}
+
+private actor DownloadRefillProbe {
+    private var released = false
+    private(set) var imported: [Int] = []
+    private(set) var didRefill = false
+
+    func release() { released = true }
+
+    func download(_ index: Int) async throws {
+        if index == 3 { didRefill = !released }
+        while !released, index != 0 || imported.isEmpty { try await Task.sleep(nanoseconds: 5_000_000) }
+    }
+
+    func consume(_ index: Int) async throws {
+        imported.append(index)
+        while !released { try await Task.sleep(nanoseconds: 5_000_000) }
     }
 }

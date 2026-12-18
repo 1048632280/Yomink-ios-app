@@ -31,14 +31,14 @@ final class ImportService {
     }
 
     private let fileStore: AppFileStore
-    private let libraryRepository: any LibraryRepository
+    private let libraryRepository: any BookImportRepository
     private let decoder: TXTTextDecoder
     private let chapterIndexer: ChapterIndexer
     private let contentHashIndex: ImportContentHashIndex
 
     init(
         fileStore: AppFileStore,
-        libraryRepository: any LibraryRepository,
+        libraryRepository: any BookImportRepository,
         decoder: TXTTextDecoder = TXTTextDecoder(),
         chapterIndexer: ChapterIndexer = ChapterIndexer()
     ) {
@@ -56,49 +56,56 @@ final class ImportService {
         targetGroupID: UUID? = nil,
         tagIDs: Set<UUID> = []
     ) async throws -> ImportResult {
-        let candidate = try await prepareImportCandidate(
-            from: sourceURL,
-            metadata: metadata,
-            targetGroupID: targetGroupID
-        )
-        return try await importCandidateCheckingDuplicate(candidate, tagIDs: tagIDs)
+        try await contentHashIndex.retryUnreadableFilesIfNeeded()
+        return try await importSource(sourceURL, metadata: metadata, targetGroupID: targetGroupID,
+            tagIDs: tagIDs, alreadyAvailable: false)
     }
 
-    private func importCandidateCheckingDuplicate(_ candidate: ImportPreparationCandidate, tagIDs: Set<UUID>) async throws -> ImportResult {
+    // 单本确认和批量共用提交路径，批量已经在同一轮准备中确认了可读状态。
+    private func importSource(
+        _ sourceURL: URL, metadata: ImportBookMetadata?, targetGroupID: UUID?,
+        tagIDs: Set<UUID>, alreadyAvailable: Bool
+    ) async throws -> ImportResult {
+        let decoded = try await readSource(sourceURL, alreadyAvailable: alreadyAvailable)
         try Task.checkCancellation()
-
-        if let existingBook = try await findExistingBook(
-            contentHash: candidate.contentHash
-        ) {
-            return .duplicate(existingBook)
+        if let existing = try await contentHashIndex.existingBook(for: decoded.hash) {
+            return .duplicate(existing)
         }
-
-        let preparedImport = try await finalizeImport(from: candidate, tagIDs: tagIDs)
+        let fileStore = fileStore
+        let indexer = chapterIndexer
+        let draft = try await Self.runInBackground {
+            let id = UUID()
+            let text = decoded.content.text
+            let chapters = indexer.indexChapters(for: text)
+            try Task.checkCancellation()
+            let intro = Self.normalizedOptionalText(metadata?.intro)
+                ?? chapters.first.flatMap { Self.generatedIntro(from: text, chapter: $0) }
+            let draft = ImportedBookDraft(
+                id: id, title: Self.normalizedTitle(metadata?.title, fallback: Self.title(from: sourceURL)),
+                author: Self.normalizedOptionalText(metadata?.author), intro: intro,
+                fileName: Self.sourceFileName(from: sourceURL), fileSize: Int64(decoded.content.utf8Data.count),
+                encoding: decoded.content.encodingName, wordCount: decoded.content.wordCount,
+                contentHash: decoded.hash, chapters: chapters, importedAt: Date(),
+                sourcePath: try fileStore.relativePath(for: fileStore.contentURL(for: id)),
+                groupID: targetGroupID, tagIDs: tagIDs
+            )
+            try Task.checkCancellation()
+            do { try fileStore.writePendingImport(id: id, data: decoded.content.utf8Data) }
+            catch is CancellationError { throw CancellationError() }
+            catch { throw ImportError.cannotWriteUTF8Content }
+            return draft
+        }
+        // 写事务成功后不再响应本书的取消；失败由事务回滚，文件清理失败则保留启动标记。
+        var committed = false
+        defer { fileStore.finishPendingImport(id: draft.id, committed: committed) }
+        try Task.checkCancellation()
         do {
-            return .imported(try await persistPreparedImport(preparedImport))
-        } catch let error as LibraryRepositoryError {
-            if case .duplicateBookContent(let existingBook) = error {
-                return .duplicate(existingBook)
-            }
-            throw error
+            let book = try await libraryRepository.insertImportedBook(draft)
+            committed = true
+            return .imported(book)
+        } catch LibraryRepositoryError.duplicateBookContent(let existing) {
+            return .duplicate(existing)
         }
-    }
-
-    @discardableResult
-    func importBook(
-        from sourceURL: URL,
-        metadata: ImportBookMetadata? = nil,
-        targetGroupID: UUID? = nil,
-        tagIDs: Set<UUID> = []
-    ) async throws -> Book {
-        let candidate = try await prepareImportCandidate(
-            from: sourceURL,
-            metadata: metadata,
-            targetGroupID: targetGroupID
-        )
-        try Task.checkCancellation()
-        let preparedImport = try await finalizeImport(from: candidate, tagIDs: tagIDs)
-        return try await persistPreparedImport(preparedImport)
     }
 
     // 内外导入共用轻量预览：只验证文件访问，不能在显示表单前解码或分章。
@@ -134,23 +141,20 @@ final class ImportService {
         var saved = await checkpoint.snapshot()
         if saved.urls == nil {
             await progress?(ImportBatchProgress(phase: .scanning, processedCount: 0, totalCount: 0, currentFileName: nil))
-            let urls = try await supportedTextFiles(in: directoryURL)
+            let scan = try await supportedTextFiles(in: directoryURL)
             try Task.checkCancellation()
-            await checkpoint.initialize(urls)
+            await checkpoint.initialize(scan.urls, scanFailures: scan.failures)
             saved = await checkpoint.snapshot()
         }
         let urls = saved.urls ?? []
         let pending = urls.indices.filter { !saved.completedIndexes.contains($0) }
         guard !pending.isEmpty else { return saved.summary }
-        var processedCount = saved.processedCount
-        var importedCount = saved.summary.importedCount
+        try await contentHashIndex.retryUnreadableFilesIfNeeded()
+        let downloads = BatchDownloads()
         try await ImportBatchPipeline.run(pendingIndexes: pending, isAvailable: { index in
-            let source = Self.readableSourceURL(urls[index])
-            return try await self.ubiquitousDownloadState(source, waitsForCloudFile: source != urls[index]).isAvailable
+            try await downloads.isAvailable(urls[index])
         }, download: { index in
-            let selected = urls[index]
-            let source = Self.readableSourceURL(selected)
-            try await self.waitForUbiquitousDownload(source, wasPlaceholder: source != selected)
+            try await downloads.download(urls[index])
         }, importFile: { index, preparationFailure in
             let sourceURL = Self.readableSourceURL(urls[index])
             var result: ImportResult?
@@ -160,9 +164,11 @@ final class ImportService {
             if failure == nil {
                 do {
                     try Task.checkCancellation()
-                    await progress?(ImportBatchProgress(phase: .importing, processedCount: processedCount,
-                        totalCount: urls.count, currentFileName: Self.sourceFileName(from: sourceURL), importedCount: importedCount))
-                    result = try await self.importBookCheckingDuplicate(from: sourceURL, targetGroupID: targetGroupID)
+                    let before = await checkpoint.counts
+                    await progress?(ImportBatchProgress(phase: .importing, processedCount: before.processedCount,
+                        totalCount: urls.count, currentFileName: Self.sourceFileName(from: sourceURL), importedCount: before.importedCount))
+                    result = try await self.importSource(sourceURL, metadata: nil, targetGroupID: targetGroupID,
+                        tagIDs: [], alreadyAvailable: true)
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
@@ -172,25 +178,19 @@ final class ImportService {
             }
             // 单本事务成功后先按文件标识记账，后续取消不能抹掉已提交的结果。
             let counts = await checkpoint.record(result, failure: failure, at: index)
-            processedCount = counts.processedCount
-            importedCount = counts.importedCount
-            await progress?(ImportBatchProgress(phase: .importing, processedCount: processedCount,
-                totalCount: urls.count, currentFileName: nil, importedCount: importedCount))
+            await progress?(ImportBatchProgress(phase: .importing, processedCount: counts.processedCount,
+                totalCount: urls.count, currentFileName: nil, importedCount: counts.importedCount))
         }, waitingForDownload: { index in
-            await progress?(ImportBatchProgress(phase: .downloading, processedCount: processedCount,
+            let current = await checkpoint.counts
+            await progress?(ImportBatchProgress(phase: .downloading, processedCount: current.processedCount,
                 totalCount: urls.count, currentFileName: Self.sourceFileName(from: Self.readableSourceURL(urls[index])),
-                importedCount: importedCount))
+                importedCount: current.importedCount))
         })
         // 队列已全部记账即视为完成，最后一刻的取消不能把完整结果改成暂停或取消。
         return await checkpoint.snapshot().summary
     }
 
-    func findExistingBook(for sourceURL: URL) async throws -> Book? {
-        let contentHash = try await contentHash(for: sourceURL)
-        return try await findExistingBook(contentHash: contentHash)
-    }
-
-    private func supportedTextFiles(in directoryURL: URL) async throws -> [URL] {
+    private func supportedTextFiles(in directoryURL: URL) async throws -> (urls: [URL], failures: [ImportBatchFailure]) {
         try await Self.runInBackground {
             let fileManager = FileManager.default
             let directoryValues: URLResourceValues
@@ -208,17 +208,27 @@ final class ImportService {
                 .isDirectoryKey,
                 .isPackageKey
             ]
+            var failures: [ImportBatchFailure] = []
+            let root = directoryURL.path + "/"
+            func recordFailure(_ url: URL, _ error: Error) {
+                let name = url.path.hasPrefix(root) ? String(url.path.dropFirst(root.count)) : url.lastPathComponent
+                failures.append(ImportBatchFailure(fileName: name, errorDescription: error.localizedDescription))
+            }
             guard let enumerator = fileManager.enumerator(
                 at: directoryURL,
                 includingPropertiesForKeys: resourceKeys,
                 options: [
                     .skipsPackageDescendants
                 ],
-                errorHandler: { _, _ in true }
+                errorHandler: { url, error in
+                    recordFailure(url, error)
+                    return !Task.isCancelled
+                }
             ) else {
                 throw ImportError.cannotReadFile
             }
 
+            let keys = Set(resourceKeys)
             var sourceURLs: [URL: URL] = [:]
             for case let fileURL as URL in enumerator {
                 try Task.checkCancellation()
@@ -227,10 +237,11 @@ final class ImportService {
                     continue
                 }
 
-                let values = try? fileURL.resourceValues(forKeys: Set(resourceKeys))
-                guard values?.isDirectory != true,
-                      values?.isPackage != true
-                else {
+                do {
+                    let values = try fileURL.resourceValues(forKeys: keys)
+                    guard values.isDirectory != true, values.isPackage != true else { continue }
+                } catch {
+                    recordFailure(fileURL, error)
                     continue
                 }
 
@@ -241,53 +252,25 @@ final class ImportService {
                 }
             }
 
-            return sourceURLs.values.sorted { lhs, rhs in
+            let urls = sourceURLs.values.sorted { lhs, rhs in
                 lhs.path.localizedStandardCompare(rhs.path) == .orderedAscending
             }
+            return (urls, failures)
         }
     }
 
-    private func findExistingBook(contentHash: String) async throws -> Book? {
-        try await contentHashIndex.prepare()
-        try Task.checkCancellation()
-        return try await libraryRepository.findBook(contentHash: contentHash)
-    }
-
-    private func persistPreparedImport(_ preparedImport: PreparedImport) async throws -> Book {
-        do {
-            try Task.checkCancellation()
-            // 数据库事务成功返回即已完成一本书，之后的取消只阻止继续导入下一本。
-            return try await libraryRepository.insertImportedBook(preparedImport.draft)
-        } catch {
-            await cleanUpFailedImport(preparedImport, deletingDatabaseRecord: error is CancellationError)
-            throw error
-        }
-    }
-
-    private func prepareImportCandidate(
-        from sourceURL: URL,
-        metadata: ImportBookMetadata?,
-        targetGroupID: UUID?
-    ) async throws -> ImportPreparationCandidate {
-        let fileStore = fileStore
+    private func readSource(_ sourceURL: URL, alreadyAvailable: Bool) async throws -> (content: TXTTextDecoder.DecodedText, hash: String) {
         let decoder = decoder
-        let sourceDisplayPath = sourceURL.path
-        let sourceFileName = Self.sourceFileName(from: sourceURL)
-        let sourceTitle = Self.normalizedTitle(
-            metadata?.title,
-            fallback: Self.title(from: sourceURL)
-        )
-        let sourceAuthor = Self.normalizedOptionalText(metadata?.author)
-        let sourceIntro = Self.normalizedOptionalText(metadata?.intro)
-
         let coordinator = NSFileCoordinator(filePresenter: nil)
         return try await Self.runInBackground(onCancel: { coordinator.cancel() }) {
             let accessGranted = sourceURL.startAccessingSecurityScopedResource()
             defer {
                 if accessGranted { sourceURL.stopAccessingSecurityScopedResource() }
             }
-            guard Self.isSupportedTextFile(sourceURL) else { throw ImportError.unsupportedFileType }
-            try Self.requestUbiquitousDownloadIfNeeded(sourceURL)
+            if !alreadyAvailable {
+                guard Self.isSupportedTextFile(sourceURL) else { throw ImportError.unsupportedFileType }
+                try Self.requestUbiquitousDownloadIfNeeded(sourceURL)
+            }
             let data: Data
             do {
                 data = try Self.readDataCoordinated(from: sourceURL, coordinator: coordinator)
@@ -296,92 +279,8 @@ final class ImportService {
             }
             let decodedText = try decoder.decode(data)
             try Task.checkCancellation()
-            let bookID = UUID()
-            let contentURL = fileStore.contentURL(for: bookID)
-            let contentPath = try fileStore.relativePath(for: contentURL)
-            guard Self.containsVisibleContent(decodedText.text) else {
-                throw ImportError.emptyContent
-            }
-            let utf8Data = Data(decodedText.text.utf8)
-            let contentHash = Self.sha256Hex(for: utf8Data)
-
-            return ImportPreparationCandidate(
-                bookID: bookID,
-                bookDirectoryURL: fileStore.bookDirectoryURL(for: bookID),
-                contentURL: contentURL,
-                contentPath: contentPath,
-                sourceDisplayPath: sourceDisplayPath,
-                sourceFileName: sourceFileName,
-                sourceTitle: sourceTitle,
-                sourceAuthor: sourceAuthor,
-                sourceIntro: sourceIntro,
-                targetGroupID: targetGroupID,
-                decodedText: decodedText,
-                utf8Data: utf8Data,
-                contentHash: contentHash
-            )
-        }
-    }
-
-    private func finalizeImport(
-        from candidate: ImportPreparationCandidate,
-        tagIDs: Set<UUID>
-    ) async throws -> PreparedImport {
-        let chapterIndexer = chapterIndexer
-        return try await Self.runInBackground {
-            let fileManager = FileManager.default
-
-            do {
-                try fileManager.createDirectory(
-                    at: candidate.bookDirectoryURL,
-                    withIntermediateDirectories: true
-                )
-            } catch {
-                throw ImportError.cannotWriteUTF8Content
-            }
-
-            do {
-                try Task.checkCancellation()
-                do {
-                    try candidate.utf8Data.write(to: candidate.contentURL, options: .atomic)
-                } catch {
-                    throw ImportError.cannotWriteUTF8Content
-                }
-                try Task.checkCancellation()
-
-                let chapters = chapterIndexer.indexChapters(for: candidate.decodedText.text)
-                try Task.checkCancellation()
-                var intro = candidate.sourceIntro
-                if intro == nil, let first = chapters.first {
-                    intro = Self.generatedIntro(from: candidate.decodedText.text, chapter: first)
-                }
-                let importedAt = Date()
-                let draft = ImportedBookDraft(
-                    id: candidate.bookID,
-                    title: candidate.sourceTitle,
-                    author: candidate.sourceAuthor,
-                    intro: intro,
-                    fileName: candidate.sourceFileName,
-                    fileSize: Int64(candidate.utf8Data.count),
-                    encoding: candidate.decodedText.encodingName,
-                    wordCount: Self.visibleCharacterCount(in: candidate.decodedText.text),
-                    contentHash: candidate.contentHash,
-                    chapters: chapters,
-                    importedAt: importedAt,
-                    importSourceDisplayPath: candidate.sourceDisplayPath,
-                    sourcePath: candidate.contentPath,
-                    groupID: candidate.targetGroupID,
-                    tagIDs: tagIDs
-                )
-                try Task.checkCancellation()
-                return PreparedImport(
-                    draft: draft,
-                    bookDirectoryURL: candidate.bookDirectoryURL
-                )
-            } catch {
-                try? AppFileStore.removeBookFiles(at: candidate.bookDirectoryURL)
-                throw error
-            }
+            guard decodedText.wordCount > 0 else { throw ImportError.emptyContent }
+            return (decodedText, Self.sha256Hex(for: decodedText.utf8Data))
         }
     }
 
@@ -409,34 +308,6 @@ final class ImportService {
         }
     }
 
-    private func contentHash(for sourceURL: URL) async throws -> String {
-        let decoder = decoder
-        let coordinator = NSFileCoordinator(filePresenter: nil)
-        return try await Self.runInBackground(onCancel: { coordinator.cancel() }) {
-            let accessGranted = sourceURL.startAccessingSecurityScopedResource()
-            defer {
-                if accessGranted {
-                    sourceURL.stopAccessingSecurityScopedResource()
-                }
-            }
-
-            guard Self.isSupportedTextFile(sourceURL) else {
-                throw ImportError.unsupportedFileType
-            }
-
-            try Self.requestUbiquitousDownloadIfNeeded(sourceURL)
-
-            let data: Data
-            do {
-                data = try Self.readDataCoordinated(from: sourceURL, coordinator: coordinator)
-            } catch {
-                throw ImportError.cannotReadFile
-            }
-            let decodedText = try decoder.decode(data)
-            return Self.sha256Hex(for: Data(decodedText.text.utf8))
-        }
-    }
-
     static func runInBackground<Value: Sendable>(
         priority: TaskPriority? = nil,
         onCancel: @escaping @Sendable () -> Void = {},
@@ -453,7 +324,8 @@ final class ImportService {
     }
 
     private static func readDataCoordinated(from sourceURL: URL, coordinator: NSFileCoordinator) throws -> Data {
-        try withCoordinatedRead(from: sourceURL, coordinator: coordinator) { try Data(contentsOf: $0, options: .mappedIfSafe) }
+        // 正文将跨越协调读取区间用于哈希和写盘，不跨区间持有外部来源的文件映射。
+        try withCoordinatedRead(from: sourceURL, coordinator: coordinator) { try Data(contentsOf: $0) }
     }
 
     private static func withCoordinatedRead<Value>(from sourceURL: URL, coordinator: NSFileCoordinator, _ read: (URL) throws -> Value) throws -> Value {
@@ -577,91 +449,71 @@ final class ImportService {
             .map { String(format: "%02x", $0) }
             .joined()
     }
-
-    private func cleanUpFailedImport(
-        _ preparedImport: PreparedImport,
-        deletingDatabaseRecord: Bool
-    ) async {
-        let bookID = preparedImport.draft.id
-        let bookDirectoryURL = preparedImport.bookDirectoryURL
-        try? AppFileStore.removeBookFiles(at: bookDirectoryURL)
-
-        guard deletingDatabaseRecord else {
-            return
-        }
-
-        let libraryRepository = libraryRepository
-        await Task.detached {
-            try? await libraryRepository.deleteBook(id: bookID)
-        }.value
-    }
-
-    private static func visibleCharacterCount(in text: String) -> Int {
-        text.unicodeScalars.lazy.filter { !$0.properties.isWhitespace }.count
-    }
-
-    private static func containsVisibleContent(_ text: String) -> Bool {
-        text.unicodeScalars.contains { !$0.properties.isWhitespace }
-    }
-}
-
-private struct PreparedImport: Sendable {
-    let draft: ImportedBookDraft
-    let bookDirectoryURL: URL
-}
-
-private struct ImportPreparationCandidate: Sendable {
-    let bookID: UUID
-    let bookDirectoryURL: URL
-    let contentURL: URL
-    let contentPath: String
-    let sourceDisplayPath: String
-    let sourceFileName: String
-    let sourceTitle: String
-    let sourceAuthor: String?
-    let sourceIntro: String?
-    let targetGroupID: UUID?
-    let decodedText: TXTTextDecoder.DecodedText
-    let utf8Data: Data
-    let contentHash: String
 }
 
 /// 缺失哈希只集中整理一次，并发导入共用同一任务，不再每本书遍历整个书架。
 private actor ImportContentHashIndex {
     let fileStore: AppFileStore
-    let repository: any LibraryRepository
+    let repository: any BookImportRepository
     private var prepared = false
     private var task: Task<Void, Error>?
 
-    init(fileStore: AppFileStore, repository: any LibraryRepository) {
+    init(fileStore: AppFileStore, repository: any BookImportRepository) {
         self.fileStore = fileStore
         self.repository = repository
     }
 
-    func prepare() async throws {
+    private var conflicts: [String: Set<UUID>] = [:]
+    private var unreadable: [UUID: URL] = [:]
+
+    // 同一本旧书可能没有可写入的唯一哈希。持有者被删除后只提升该哈希的候选书。
+    func existingBook(for hash: String) async throws -> Book? {
+        try await prepare()
+        if let book = try await repository.findBook(contentHash: hash) { return book }
+        for id in conflicts[hash] ?? [] {
+            try Task.checkCancellation()
+            let saved = try await repository.saveBookContentHash(id: id, contentHash: hash)
+            let book = try await repository.findBook(contentHash: hash)
+            if saved || book == nil {
+                conflicts[hash]?.remove(id)
+                if conflicts[hash]?.isEmpty == true { conflicts[hash] = nil }
+            }
+            if let book { return book }
+        }
+        return nil
+    }
+
+    // 暂不可读文件只在重新提交单本或下一批开始时重试，同一批不反复探测失效路径。
+    func retryUnreadableFilesIfNeeded() async throws {
+        guard prepared, !unreadable.isEmpty else { return }
+        try await prepare(retry: true)
+    }
+
+    private func prepare(retry: Bool = false) async throws {
         try Task.checkCancellation()
-        if prepared { return }
         let worker: Task<Void, Error>
         if let task { worker = task }
+        else if prepared && !retry { return }
         else {
-            let fileStore = fileStore
-            let repository = repository
             worker = Task(priority: .utility) {
-                do {
-                    let books = try await repository.fetchBooksMissingContentHash()
-                    for book in books {
-                        guard let url = try? fileStore.url(forRelativePath: book.sourcePath) else { continue }
-                        let hash: String
-                        do { hash = try await ImportService.contentHashForReadableFile(at: url) }
-                        catch { continue }
-                        try await repository.saveBookContentHash(id: book.id, contentHash: hash)
+                defer { self.task = nil }
+                if !prepared {
+                    for book in try await repository.fetchBooksMissingContentHash() {
+                        if let url = try? fileStore.url(forRelativePath: book.sourcePath) {
+                            unreadable[book.id] = url
+                        }
                     }
-                    self.prepared = true
-                    self.task = nil
-                } catch {
-                    self.task = nil
-                    throw error
                 }
+                for (id, url) in unreadable {
+                    let hash: String
+                    do { hash = try await ImportService.contentHashForReadableFile(at: url) }
+                    catch { continue }
+                    if try await repository.saveBookContentHash(id: id, contentHash: hash) == false {
+                        conflicts[hash, default: []].insert(id)
+                    }
+                    unreadable[id] = nil
+                }
+                prepared = true
             }
             task = worker
         }
@@ -670,11 +522,6 @@ private actor ImportContentHashIndex {
         try Task.checkCancellation()
     }
 }
-
-// 元数据查询在主运行循环工作，单个等待结束或取消后立即停止，不遗留后台下载任务。
-
-
-
 
 /// 取消只结束当前等待者，锁内只交换结果，恢复 continuation 放到锁外执行。
 private final class ImportHashPreparationWaiter: @unchecked Sendable {
@@ -705,5 +552,3 @@ private final class ImportHashPreparationWaiter: @unchecked Sendable {
         continuation?.resume(with: result)
     }
 }
-
-/// 本地文件先消费，最多三本云端文件并发准备；每次只调用一个导入操作，不缓存正文数据。

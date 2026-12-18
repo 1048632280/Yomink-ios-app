@@ -2,7 +2,12 @@ import Foundation
 import GRDB
 
 enum BookQuery {
-    static let selectedColumns = "books.*, COALESCE(reading_progress.globalProgress, 0) AS progressPercentage"
+    static let selectedColumns = """
+        books.id, books.title, books.author, books.intro, books.fileName, books.fileSize,
+        books.encoding, books.wordCount, books.importedAt, books.lastReadAt, books.favoriteAt,
+        books.pinnedAt, books.groupId, books.contentHash, books.sourcePath,
+        COALESCE(reading_progress.globalProgress, 0) AS progressPercentage
+        """
     static let progressJoin = """
     LEFT JOIN reading_progress
         ON reading_progress.bookId = books.id
@@ -33,7 +38,7 @@ enum BookQuery {
         return sql
     }
 
-    private static func orderClause(
+    static func orderClause(
         for sortOrder: LibrarySettings.SortOrder,
         usesFavoriteDateForImportedAt: Bool
     ) -> String {

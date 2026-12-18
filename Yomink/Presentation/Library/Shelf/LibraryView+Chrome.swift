@@ -70,7 +70,7 @@ extension LibraryView {
             HStack(spacing: 16) {
                 Button {
                     environment.cancelStartupReading()
-                    activeRoute = .search
+                    requestNavigation(.route(.search))
                 } label: { Image(systemName: "magnifyingglass") }
                     .accessibilityLabel(Text("library.search.open"))
                 Button { openDrawer(.right) } label: { Image(systemName: "plus") }
@@ -98,33 +98,24 @@ extension LibraryView {
             if case let .ready(services) = environment.bootstrapState {
                 LibrarySidebarView(
                     groups: viewModel.groups,
-                    books: viewModel.allBooks,
+                    counts: viewModel.counts,
                     selectedScope: selectedScope,
                     settings: viewModel.settings
                 ) { scope in
                     environment.cancelStartupReading()
-                    selectedScope = scope
-                    viewModel.exitSelection()
+                    if selectedScope != scope { viewModel.selectScope(scope, repository: services.libraryRepository) }
                     closeDrawer()
                 } onSettingsChanged: { settings in
                     viewModel.updateLibrarySettings(
                         settings,
                         repository: services.libraryRepository
                     )
-                } onDisplayOptionChanged: {
                     closeDrawer()
                 } onOpenGroupsPage: {
                     openRouteFromDrawer(.groups)
                 } onOpenSettingsPage: {
                     openRouteFromDrawer(.settings)
                 }
-            } else {
-                LibrarySidebarView(
-                    groups: viewModel.groups,
-                    books: viewModel.allBooks,
-                    selectedScope: selectedScope,
-                    settings: viewModel.settings
-                )
             }
         case .right:
             AddBookSidebarView(
@@ -272,7 +263,9 @@ extension LibraryView {
     }
 
     private func openDrawer(_ drawer: LibraryDrawerSide) {
+        guard isDrawerInputEnabled else { return }
         environment.cancelStartupReading()
+        cancelPendingNavigation()
         drawerGeneration += 1
         activeDrawer = drawer
         withAnimation(Self.drawerAnimation) {

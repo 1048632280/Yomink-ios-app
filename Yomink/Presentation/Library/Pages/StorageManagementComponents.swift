@@ -192,10 +192,10 @@ struct StorageBookManagementCard: View {
     let repository: any LibraryRepository
     let fileStore: AppFileStore
     let snapshot: StorageUsageSnapshot?
+    let visibleBooks: [StorageBookUsage]
     var isLoading = false
     var errorMessage: String? = nil
     var onRetry: () -> Void = {}
-    private var books: [StorageBookUsage] { snapshot?.books ?? [] }
     private var groups: [BookGroup] { snapshot?.groups ?? [] }
     @Binding var sort: StorageBookSort
     @Binding var filter: StorageBookFilter
@@ -210,15 +210,7 @@ struct StorageBookManagementCard: View {
         ], books: [], groups: [])
     }
 
-    private var visibleBooks: [StorageBookUsage] {
-        let now = Date()
-        return books
-            .filter { filter.includes($0, groups: groups, now: now) }
-            .sorted { sort.areInIncreasingOrder($0, $1) }
-    }
-
     var body: some View {
-        let visibleBooks = self.visibleBooks
         LibraryGroupedList {
             // 管理页三块区域从首帧就存在，扫描只填充各区数据，不再替换整页。
             Section("storage.usage.title") {

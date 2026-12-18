@@ -3,13 +3,13 @@ import SwiftUI
 import UIKit
 
 struct RandomPickerStatsPage: View {
-    let books: [Book]
-    let pickerState: RandomPickerState
+    private let rankedBooks: [RandomPickerRankedBook]
     let onOpenBook: (Book) -> Void
 
-    private var rankedBooks: [RandomPickerRankedBook] {
+    init(books: [Book], pickerState: RandomPickerState, onOpenBook: @escaping (Book) -> Void) {
+        self.onOpenBook = onOpenBook
         let bookLookup = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0) })
-        return pickerState.drawCounts.compactMap { entry -> RandomPickerCountedBook? in
+        rankedBooks = pickerState.drawCounts.compactMap { entry -> RandomPickerCountedBook? in
             guard entry.value > 0,
                   let book = bookLookup[entry.key]
             else {

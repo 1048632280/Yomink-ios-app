@@ -3,7 +3,11 @@ import SwiftUI
 
 @MainActor
 final class RandomBookPickerModel: ObservableObject {
-    @Published private(set) var groups: [BookGroup] = []
+    private(set) var scopeOptions: [RandomPickerScope] = [.ungrouped]
+    private var groupNames: [UUID: String] = [:]
+    private var scopeCounts: [RandomPickerScope: Int] = [:]
+    private var bookIndexes: [UUID: Int] = [:]
+    private(set) var candidateBooks: [Book] = []
     @Published private(set) var books: [Book] = []
     @Published private(set) var selectedScopes: Set<RandomPickerScope> = []
     @Published private(set) var pickerState = RandomPickerState.default
@@ -46,36 +50,16 @@ final class RandomBookPickerModel: ObservableObject {
         drawTask?.cancel()
     }
 
-    var scopeOptions: [RandomPickerScope] {
-        [.ungrouped] + groups.map { .group($0.id) }
-    }
-
     private var selectedScopeList: [RandomPickerScope] {
         scopeOptions.filter { selectedScopes.contains($0) }
     }
 
-    var candidateBooks: [Book] {
-        let scopes = selectedScopes
-        guard !scopes.isEmpty else {
-            return []
-        }
-
-        return books.filter { book in
-            if book.groupID == nil,
-               scopes.contains(.ungrouped) {
-                return true
-            }
-            if let groupID = book.groupID,
-               scopes.contains(.group(groupID)) {
-                return true
-            }
-            return false
-        }
+    private static func scope(of book: Book) -> RandomPickerScope {
+        book.groupID.map(RandomPickerScope.group) ?? .ungrouped
     }
 
     var recentBooks: [Book] {
-        let lookup = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0) })
-        return pickerState.recentBookIDs.compactMap { lookup[$0] }
+        pickerState.recentBookIDs.compactMap { bookIndexes[$0] }.map { books[$0] }
     }
 
     func loadPickerData() async {
@@ -94,12 +78,15 @@ final class RandomBookPickerModel: ObservableObject {
             let state = try await fetchedState
             try Task.checkCancellation()
             guard generation == loadGeneration else { return }
-            self.groups = groups
+            scopeOptions = [.ungrouped] + groups.map { .group($0.id) }
+            groupNames = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0.name) })
+            bookIndexes = Dictionary(uniqueKeysWithValues: books.enumerated().map { ($0.element.id, $0.offset) })
+            scopeCounts = books.reduce(into: [:]) { $0[Self.scope(of: $1), default: 0] += 1 }
             self.books = books
             pickerState = state
             applyPersistedScopes()
             pruneMissingPickerStateEntries()
-            if let resultBook { self.resultBook = books.first { $0.id == resultBook.id } }
+            if let resultBook { self.resultBook = bookIndexes[resultBook.id].map { books[$0] } }
             refreshCarouselSeed()
             hasLoadedData = true
             loadError = nil
@@ -111,24 +98,19 @@ final class RandomBookPickerModel: ObservableObject {
     }
 
     private func applyPersistedScopes() {
-        let options = scopeOptions
-        guard !options.isEmpty else {
-            selectedScopes = []
-            return
-        }
-
+        let options = Set(scopeOptions)
         if let persistedScopes = pickerState.selectedScopes {
-            let filtered = persistedScopes.filter { options.contains($0) }
+            let filtered = options.intersection(persistedScopes)
             selectedScopes = filtered.isEmpty && !persistedScopes.isEmpty
-                ? Set(options)
-                : Set(filtered)
+                ? options
+                : filtered
         } else {
-            selectedScopes = Set(options)
+            selectedScopes = options
         }
     }
 
     private func pruneMissingPickerStateEntries() {
-        let bookIDs = Set(books.map(\.id))
+        let bookIDs = bookIndexes.keys
         var nextState = pickerState
         nextState.recentBookIDs = nextState.recentBookIDs.filter { bookIDs.contains($0) }
         nextState.cooldownBookIDs = nextState.cooldownBookIDs.filter { bookIDs.contains($0) }
@@ -145,9 +127,11 @@ final class RandomBookPickerModel: ObservableObject {
     }
 
     private func refreshCarouselSeed() {
+        if selectedScopes.isEmpty { candidateBooks = [] }
+        else if selectedScopes.isSuperset(of: scopeCounts.keys) { candidateBooks = books }
+        else { candidateBooks = books.filter { selectedScopes.contains(Self.scope(of: $0)) } }
         let candidates = candidateBooks
-        let previous = resultBook.flatMap { result in candidates.first { $0.id == result.id } }
-            ?? pickerState.recentBookIDs.compactMap { id in candidates.first { $0.id == id } }.first
+        let previous = ([resultBook].compactMap { $0 } + recentBooks).first { selectedScopes.contains(Self.scope(of: $0)) }
         let anchor = previous ?? candidates.first
         let sourceBooks = anchor.map { [$0] + Self.previewSequence(candidates: candidates, after: $0) } ?? []
         var transaction = Transaction()
@@ -174,7 +158,7 @@ final class RandomBookPickerModel: ObservableObject {
         persistPickerState()
     }
 
-    var allScopesSelected: Bool { !scopeOptions.isEmpty && selectedScopes == Set(scopeOptions) }
+    var allScopesSelected: Bool { selectedScopes.count == scopeOptions.count }
     func toggleAllScopes() {
         guard hasLoadedData, !isLoading, !isDrawing else { return }
         selectedScopes = allScopesSelected ? [] : Set(scopeOptions)
@@ -189,20 +173,13 @@ final class RandomBookPickerModel: ObservableObject {
         case .ungrouped:
             return NSLocalizedString("randomPicker.scope.ungrouped", comment: "")
         case let .group(id):
-            return groups.first { $0.id == id }?.name
+            return groupNames[id]
                 ?? NSLocalizedString("sidebar.untitledGroup", comment: "")
         }
     }
 
     func bookCount(for scope: RandomPickerScope) -> Int {
-        books.filter { book in
-            switch scope {
-            case .ungrouped:
-                return book.groupID == nil
-            case let .group(id):
-                return book.groupID == id
-            }
-        }.count
+        scopeCounts[scope, default: 0]
     }
 
     func startDraw(reduceMotion: Bool = false) {
@@ -213,10 +190,12 @@ final class RandomBookPickerModel: ObservableObject {
         }
 
         var state = pickerState.normalized
-        let candidateIDs = Set(candidates.map(\.id))
         var availableBooks = candidates.filter { !state.cooldownBookIDs.contains($0.id) }
         if availableBooks.isEmpty {
-            state.cooldownBookIDs.removeAll { candidateIDs.contains($0) }
+            state.cooldownBookIDs.removeAll { id in
+                guard let index = bookIndexes[id] else { return false }
+                return selectedScopes.contains(Self.scope(of: books[index]))
+            }
             availableBooks = candidates
         }
 
@@ -345,28 +324,20 @@ final class RandomBookPickerModel: ObservableObject {
         persistPickerState()
     }
 
-    private static func previewSequence(candidates: [Book], after anchor: Book) -> [Book] {
-        guard candidates.count > 1 else { return [] }
-        var sequence: [Book] = []
-        var previous = anchor.id
-        for _ in 0..<8 {
-            guard let next = candidates.filter({ $0.id != previous }).randomElement() else { break }
-            sequence.append(next)
-            previous = next.id
+    private static func previewSequence(candidates: [Book], after anchor: Book, count: Int = 8) -> [Book] {
+        guard candidates.count > 1, var previous = candidates.firstIndex(where: { $0.id == anchor.id }) else { return [] }
+        // 等概率抽取其余 n-1 个位置，再跳过上一张。每一帧无需分配过滤后的书单。
+        return (0..<count).map { _ in
+            let index = Int.random(in: 0..<(candidates.count - 1))
+            previous = index >= previous ? index + 1 : index
+            return candidates[previous]
         }
-        return sequence
     }
 
     static func animationSequence(candidates: [Book], winner: Book) -> [Book] {
-        guard candidates.count > 1 else { return [winner] }
-        // 从中奖卡往前生成，连最终两张也不会重复，且不会改变已选定的中奖书。
-        var reversed = [winner]
         let spinCount = max(6, min(12, candidates.count * 3))
-        for _ in 0..<spinCount {
-            let alternatives = candidates.filter { $0.id != reversed.last?.id }
-            if let next = alternatives.randomElement() { reversed.append(next) }
-        }
-        return Array(reversed.reversed())
+        let sequence = previewSequence(candidates: candidates, after: winner, count: spinCount)
+        return Array(sequence.reversed()) + [winner]
     }
 
     private func persistPickerState() {

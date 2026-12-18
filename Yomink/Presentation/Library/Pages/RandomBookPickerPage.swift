@@ -36,8 +36,11 @@ struct RandomBookPickerPage: View {
             } else {
                 ProgressView("randomPicker.loading")
             }
-            NavigationLink(destination: RandomPickerStatsPage(books: model.books, pickerState: model.pickerState,
-                onOpenBook: onOpenBook), isActive: $showsStatsPage) { EmptyView() }
+            NavigationLink(isActive: $showsStatsPage) {
+                if showsStatsPage {
+                    RandomPickerStatsPage(books: model.books, pickerState: model.pickerState, onOpenBook: onOpenBook)
+                }
+            } label: { EmptyView() }
                 .hidden().frame(width: 0, height: 0)
         }
         .background {

@@ -19,14 +19,14 @@ final class AppDatabaseConstraintsTests: XCTestCase {
         let database = try AppDatabase.inMemory()
         let repository = GRDBLibraryRepository(database: database)
         let deletedGroup = try await repository.createGroup(name: "即将删除")
-        let deletedTag = try await repository.createTag(name: "旧标签")
-        let keptTag = try await repository.createTag(name: "保留标签")
+        let deletedTag = try await repository.createTag(name: "旧标签").tag
+        let keptTag = try await repository.createTag(name: "保留标签").tag
         try await repository.deleteGroup(id: deletedGroup.id)
         try await repository.deleteTag(id: deletedTag.id)
         let id = UUID()
         let draft = ImportedBookDraft(id: id, title: "失效引用导入", author: nil, intro: nil,
             fileName: "source.txt", fileSize: 10, encoding: "utf-8", wordCount: 4,
-            contentHash: UUID().uuidString, chapters: [], importedAt: Date(), importSourceDisplayPath: nil,
+            contentHash: UUID().uuidString, chapters: [], importedAt: Date(),
             sourcePath: "Books/\(id.uuidString.lowercased())/content.txt", groupID: deletedGroup.id,
             tagIDs: [deletedTag.id, keptTag.id])
         let book = try await repository.insertImportedBook(draft)
@@ -45,14 +45,12 @@ final class AppDatabaseConstraintsTests: XCTestCase {
         XCTAssertEqual(unchanged.map(\.id), [id])
         let timeout = try await database.writer.write { db in try Int.fetchOne(db, sql: "PRAGMA busy_timeout") }
         XCTAssertEqual(timeout, 5_000)
-        try await repository.deleteBook(id: id)
+        try await repository.deleteBooks(ids: [id])
         do {
             try await repository.markBookOpened(id: id, at: Date())
             XCTFail("不存在的书籍不能写足迹")
         } catch {
-            let error = error as NSError
-            XCTAssertEqual(error.domain, "Yomink.LibraryRepository")
-            XCTAssertEqual(error.code, 404)
+            XCTAssertTrue(error is DatabaseError)
         }
         let count = try await database.writer.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM reading_history") }
         XCTAssertEqual(count, 0)
@@ -62,25 +60,28 @@ final class AppDatabaseConstraintsTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let store = try AppFileStore.preview(rootURL: root)
         defer { try? FileManager.default.removeItem(at: root) }
-        let database = try AppDatabase(fileStore: store)
-        let repository = GRDBLibraryRepository(database: database)
-        let first = try await insertBook(title: "第一本", contentHash: UUID().uuidString, repository: repository)
-        let second = try await insertBook(title: "第二本", contentHash: UUID().uuidString, repository: repository)
-        try await database.writer.write { db in
+        let writer = try DatabaseQueue(path: store.databaseURL.path)
+        try AppDatabase.makeMigrator().migrate(writer, upTo: "v9_add_book_pins")
+        let first = UUID()
+        let second = UUID()
+        try await writer.write { db in
+            for id in [first, second] {
+                try db.execute(sql: """
+                    INSERT INTO books (id, title, fileName, fileSize, importedAt, sourcePath)
+                    VALUES (?, '迁移', 'test.txt', 0, '2026-01-01T00:00:00.000Z', 'test.txt')
+                    """, arguments: [id.uuidString])
+            }
             for (id, bookID, date, offset) in [
-                ("old", first.id, "2026-01-01T00:00:00.000Z", 1),
-                ("a", first.id, "2026-02-01T00:00:00.000Z", 2),
-                ("z", first.id, "2026-02-01T00:00:00.000Z", 3),
-                ("single", second.id, "2026-01-01T00:00:00.000Z", 4)
+                ("old", first, "2026-01-01T00:00:00.000Z", 1),
+                ("a", first, "2026-02-01T00:00:00.000Z", 2),
+                ("z", first, "2026-02-01T00:00:00.000Z", 3),
+                ("single", second, "2026-01-01T00:00:00.000Z", 4)
             ] {
                 try db.execute(sql: "INSERT INTO reading_history (id, bookId, offset, readAt) VALUES (?, ?, ?, ?)",
                     arguments: [id, bookID.uuidString, offset, date])
             }
-            // 构造 v9 升级现场，仅让本次新增迁移在重新打开时执行。
-            try db.execute(sql: "DROP INDEX books_groupId_index")
-            try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = 'v10_library_indexes_and_history_cleanup'")
         }
-        try database.writer.close()
+        try writer.close()
         let upgraded = try AppDatabase(fileStore: store)
         let ids = try await upgraded.writer.read { db in try String.fetchAll(db, sql: "SELECT id FROM reading_history ORDER BY id") }
         XCTAssertEqual(ids, ["single", "z"])
@@ -94,6 +95,102 @@ final class AppDatabaseConstraintsTests: XCTestCase {
         XCTAssertEqual(retained, ids)
     }
 
+
+    func testHistoryUniqueIndexHandlesRowsWrittenAfterV10Cleanup() async throws {
+        let writer = try DatabaseQueue()
+        let migrator = AppDatabase.makeMigrator()
+        try migrator.migrate(writer, upTo: "v10_library_indexes_and_history_cleanup")
+        try await writer.write { db in
+            try db.execute(sql: """
+                INSERT INTO books (id, title, fileName, fileSize, importedAt, sourcePath)
+                VALUES ('bk', '迁移', 'book.txt', 8, '2026-01-01T00:00:00.000Z', 'book.txt');
+                INSERT INTO reading_history (id, bookId, offset, readAt) VALUES
+                    ('z', 'bk', 1, '2026-01-01T00:00:00.000Z'),
+                    ('a', 'bk', 2, '2026-02-01T00:00:00.000Z'),
+                    ('b', 'bk', 3, '2026-02-01T00:00:00.000Z');
+                """)
+        }
+        try migrator.migrate(writer)
+        try await writer.read { db in
+            XCTAssertEqual(try String.fetchAll(db, sql: "SELECT id FROM reading_history"), ["b"])
+            XCTAssertTrue(try Row.fetchAll(db, sql: "PRAGMA foreign_key_check").isEmpty)
+            XCTAssertEqual(try String.fetchOne(db, sql: "PRAGMA integrity_check"), "ok")
+        }
+    }
+
+    @MainActor
+    func testReopeningWaitsForFinalProgressAndRejectsOldSessionWrites() async throws {
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await insertBook(title: "快速重开", contentHash: "open", repository: repository)
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let old = ReaderProgressWriter(repository: ModuleReviewRepository(base: repository, progressSaveGate: gate),
+                                       openedAt: Date(timeIntervalSince1970: 100))
+        let earlier = ReadingProgress(bookID: book.id, chapterID: nil, chapterOffset: 1, globalProgress: 0.1)
+        let final = ReadingProgress(bookID: book.id, chapterID: nil, chapterOffset: 7, globalProgress: 0.7)
+        old.save(earlier)
+        for _ in 0..<500 {
+            if await gate.entered { break }
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        let entered = await gate.entered
+        XCTAssertTrue(entered)
+        old.save(final)
+        let reopening = Task {
+            await ReaderProgressWriter.waitForPendingSave(repository: repository, bookID: book.id)
+            return try await repository.fetchReadingProgress(bookID: book.id)
+        }
+        await gate.release()
+        let restored = try await reopening.value
+        XCTAssertEqual(restored, final)
+        let latest = ReaderProgressWriter(repository: repository, openedAt: Date(timeIntervalSince1970: 200))
+        try await latest.save(earlier).value
+        try await old.save(final).value
+        let saved = try await repository.fetchReadingProgress(bookID: book.id)
+        let history = try await repository.fetchReadingHistory(limit: 10)
+        XCTAssertEqual(saved, earlier)
+        XCTAssertEqual(history.map(\.readAt), [Date(timeIntervalSince1970: 200)])
+    }
+
+    func testShelfCountsAndStartupLatestAreIndependentOfCurrentGroup() async throws {
+        let repo = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let group = try await repo.createGroup(name: "书架分组")
+        let a = try await insertBook(title: "组内", contentHash: "a", repository: repo)
+        let b = try await insertBook(title: "组外", contentHash: "b", repository: repo)
+        try await repo.moveBooks(ids: [a.id], to: group.id)
+        _ = try await repo.setBookFavorite(id: a.id, isFavorite: true)
+        try await repo.markBookOpened(id: b.id, at: Date())
+        let snapshot = try await repo.fetchShelf(scope: .group(group.id), sortOrder: .importedAt, includeLatest: true)
+        XCTAssertEqual(snapshot.books.map(\.id), [a.id])
+        XCTAssertEqual(snapshot.latestBook?.id, b.id)
+        XCTAssertEqual(snapshot.counts, LibraryCounts(groups: [group.id: 1], ungrouped: 1, favorites: 1))
+        try await repo.deleteGroup(id: group.id)
+        let after = try await repo.fetchShelf(scope: .ungrouped, sortOrder: .lastReadAt, includeLatest: false)
+        XCTAssertEqual(after.counts.ungrouped, 2)
+        XCTAssertEqual(after.books.count, 2)
+        XCTAssertNil(after.latestBook)
+    }
+
+    func testUnchangedTagsDoNotRewriteAndOnlyNameConflictsAreHandled() async throws {
+        let database = try AppDatabase.inMemory()
+        let repo = GRDBLibraryRepository(database: database)
+        let book = try await insertBook(title: "标签", contentHash: "tag", repository: repo)
+        let first = try await repo.createTag(name: "Name")
+        let second = try await repo.createTag(name: "name")
+        XCTAssertTrue(first.created)
+        XCTAssertFalse(second.created)
+        XCTAssertEqual(first.tag.id, second.tag.id)
+        _ = try await repo.updateBookDetails(id: book.id, title: book.title, author: nil, intro: nil, tagIDs: [first.tag.id])
+        try await database.writer.write { db in
+            try db.execute(sql: "CREATE TRIGGER reject_delete BEFORE DELETE ON book_tags BEGIN SELECT RAISE(ABORT, '不应重写'); END")
+            try db.execute(sql: "CREATE TRIGGER reject_tag BEFORE INSERT ON tags BEGIN SELECT RAISE(ABORT, '其他错误'); END")
+        }
+        _ = try await repo.updateBookDetails(id: book.id, title: "已改名", author: nil, intro: nil, tagIDs: [first.tag.id])
+        do {
+            _ = try await repo.createTag(name: "Name")
+            XCTFail("已有同名标签不能吞掉其他错误")
+        } catch is DatabaseError {}
+    }
 
     func testBookPinsPersistLeadBothSortOrdersAndRespectScope() async throws {
         let database = try AppDatabase.inMemory()
@@ -332,7 +429,6 @@ final class AppDatabaseConstraintsTests: XCTestCase {
                     )
                 ],
                 importedAt: Date(timeIntervalSince1970: 0),
-                importSourceDisplayPath: nil,
                 sourcePath: "Books/\(bookID.uuidString.lowercased())/content.txt"
             )
         )
@@ -373,7 +469,6 @@ final class AppDatabaseConstraintsTests: XCTestCase {
                     )
                 ],
                 importedAt: Date(timeIntervalSince1970: 0),
-                importSourceDisplayPath: nil,
                 sourcePath: "Books/\(bookID.uuidString.lowercased())/content.txt"
             )
         )
@@ -412,7 +507,6 @@ final class AppDatabaseConstraintsTests: XCTestCase {
                 contentHash: contentHash,
                 chapters: [],
                 importedAt: Date(timeIntervalSince1970: 0),
-                importSourceDisplayPath: nil,
                 sourcePath: "Books/\(firstID.uuidString.lowercased())/content.txt"
             )
         )
@@ -431,7 +525,6 @@ final class AppDatabaseConstraintsTests: XCTestCase {
                     contentHash: contentHash,
                     chapters: [],
                     importedAt: Date(timeIntervalSince1970: 1),
-                    importSourceDisplayPath: nil,
                     sourcePath: "Books/\(secondID.uuidString.lowercased())/content.txt"
                 )
             )
@@ -477,7 +570,6 @@ final class AppDatabaseConstraintsTests: XCTestCase {
                     )
                 ],
                 importedAt: Date(timeIntervalSince1970: 0),
-                importSourceDisplayPath: nil,
                 sourcePath: "Books/\(bookID.uuidString.lowercased())/content.txt"
             )
         )
@@ -496,7 +588,7 @@ final class AppDatabaseConstraintsTests: XCTestCase {
         XCTAssertEqual(progress?.globalProgress, 1)
     }
 
-    func testReadingProgressPageSnapshotIsPersistedAsOffsetSupplement() async throws {
+    func testReadingProgressRestoresOriginalByteAnchorWithoutLayoutSnapshot() async throws {
         let database = try AppDatabase.inMemory()
         let repository = GRDBLibraryRepository(database: database)
         let bookID = UUID()
@@ -524,7 +616,6 @@ final class AppDatabaseConstraintsTests: XCTestCase {
                     )
                 ],
                 importedAt: Date(timeIntervalSince1970: 0),
-                importSourceDisplayPath: nil,
                 sourcePath: "Books/\(bookID.uuidString.lowercased())/content.txt"
             )
         )
@@ -534,21 +625,14 @@ final class AppDatabaseConstraintsTests: XCTestCase {
                 bookID: bookID,
                 chapterID: chapterID,
                 chapterOffset: 6,
-                globalProgress: 0.6,
-                pageIndex: 3,
-                pageCount: 9,
-                usesPageIndex: true,
-                paginationSignature: "layout-a"
+                globalProgress: 0.6
             )
         )
 
         let progress = try await repository.fetchReadingProgress(bookID: bookID)
         XCTAssertEqual(progress?.chapterOffset, 6)
         XCTAssertEqual(progress?.globalProgress, 0.6)
-        XCTAssertEqual(progress?.pageIndex, 3)
-        XCTAssertEqual(progress?.pageCount, 9)
-        XCTAssertEqual(progress?.usesPageIndex, true)
-        XCTAssertEqual(progress?.paginationSignature, "layout-a")
+        XCTAssertEqual(progress?.chapterID, chapterID)
     }
 
     func testReadingProgressPageSnapshotTriggerRejectsInvalidValuesAfterMigration() async throws {
@@ -579,7 +663,6 @@ final class AppDatabaseConstraintsTests: XCTestCase {
                     )
                 ],
                 importedAt: Date(timeIntervalSince1970: 0),
-                importSourceDisplayPath: nil,
                 sourcePath: "Books/\(bookID.uuidString.lowercased())/content.txt"
             )
         )
@@ -589,10 +672,7 @@ final class AppDatabaseConstraintsTests: XCTestCase {
                 bookID: bookID,
                 chapterID: chapterID,
                 chapterOffset: 1,
-                globalProgress: 0.1,
-                pageIndex: 0,
-                pageCount: 2,
-                usesPageIndex: true
+                globalProgress: 0.1
             )
         )
 
@@ -610,9 +690,7 @@ final class AppDatabaseConstraintsTests: XCTestCase {
             XCTFail("Invalid reading progress page snapshot should fail")
         } catch {
             let progress = try await repository.fetchReadingProgress(bookID: bookID)
-            XCTAssertEqual(progress?.pageIndex, 0)
-            XCTAssertEqual(progress?.pageCount, 2)
-            XCTAssertEqual(progress?.usesPageIndex, true)
+            XCTAssertEqual(progress?.chapterOffset, 1)
         }
     }
 }
@@ -683,8 +761,7 @@ final class DomainModelBoundsTests: XCTestCase {
         XCTAssertEqual(chapter.sortOrder, 0)
         XCTAssertEqual(bookmark.offset, 0)
 
-        progress.chapterOffset = -5
-        progress.globalProgress = -Double.infinity
+        progress = ReadingProgress(bookID: bookID, chapterID: nil, chapterOffset: -5, globalProgress: -.infinity)
         chapter.startOffset = 50
         chapter.endOffset = 10
         chapter.sortOrder = -3
@@ -696,27 +773,6 @@ final class DomainModelBoundsTests: XCTestCase {
         XCTAssertEqual(chapter.endOffset, 50)
         XCTAssertEqual(chapter.sortOrder, 0)
         XCTAssertEqual(bookmark.offset, 0)
-
-        var pageProgress = ReadingProgress(
-            bookID: bookID,
-            chapterID: nil,
-            chapterOffset: 0,
-            globalProgress: 0,
-            pageIndex: -3,
-            pageCount: 0,
-            usesPageIndex: true
-        )
-
-        XCTAssertEqual(pageProgress.pageIndex, 0)
-        XCTAssertNil(pageProgress.pageCount)
-        XCTAssertFalse(pageProgress.usesPageIndex)
-
-        pageProgress.pageCount = 4
-        pageProgress.usesPageIndex = true
-        XCTAssertTrue(pageProgress.usesPageIndex)
-
-        pageProgress.pageIndex = nil
-        XCTAssertFalse(pageProgress.usesPageIndex)
     }
 
     func testImportedDraftBoundsAreNormalized() {
@@ -729,7 +785,7 @@ final class DomainModelBoundsTests: XCTestCase {
             sortOrder: -1,
             source: .regex
         )
-        var draft = ImportedBookDraft(
+        let draft = ImportedBookDraft(
             id: bookID,
             title: "Draft",
             author: nil,
@@ -741,7 +797,6 @@ final class DomainModelBoundsTests: XCTestCase {
             contentHash: "hash",
             chapters: [chapter],
             importedAt: Date(timeIntervalSince1970: 0),
-            importSourceDisplayPath: nil,
             sourcePath: "Books/\(bookID.uuidString.lowercased())/content.txt"
         )
 
@@ -750,12 +805,6 @@ final class DomainModelBoundsTests: XCTestCase {
         XCTAssertEqual(draft.chapters[0].startOffset, 0)
         XCTAssertEqual(draft.chapters[0].endOffset, 0)
         XCTAssertEqual(draft.chapters[0].sortOrder, 0)
-
-        draft.fileSize = -1
-        draft.wordCount = -1
-
-        XCTAssertEqual(draft.fileSize, 0)
-        XCTAssertEqual(draft.wordCount, 0)
     }
 }
 
@@ -1018,6 +1067,23 @@ final class BookExportServiceTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: urls[1], encoding: .utf8), "second")
     }
 
+    func testLongExportNamesReserveWholeGraphemesAndSuffix() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = try AppFileStore.preview(rootURL: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let title = String(repeating: "中文👨‍👩‍👧‍👦", count: 100)
+        let book = try makeBook(title: title, content: "正文", fileStore: store)
+        let files = try BookExportService.exportURLs(for: Array(repeating: book, count: 12), fileStore: store)
+        defer { BookExportService.cleanupExportDirectory(files.directoryURL) }
+        XCTAssertEqual(Set(files.urls).count, 12)
+        for (index, url) in files.urls.enumerated() {
+            let suffix = index == 0 ? ".txt" : " \(index + 1).txt"
+            XCTAssertTrue(url.lastPathComponent.hasSuffix(suffix))
+            XCTAssertTrue(title.hasPrefix(url.lastPathComponent.dropLast(suffix.count)))
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "正文")
+        }
+    }
+
     func testSeparateExportsUseIndependentDirectories() throws {
         let rootURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("YominkTests-\(UUID().uuidString)", isDirectory: true)
@@ -1083,12 +1149,14 @@ final class ReadingHistoryLimitTests: XCTestCase {
         let first = try await insertBook(title: "第一本", contentHash: UUID().uuidString, repository: repository)
         let second = try await insertBook(title: "第二本", contentHash: UUID().uuidString, repository: repository)
         try await repository.markBookOpened(id: second.id, at: Date(timeIntervalSince1970: 5))
-        // 模拟升级前同一本书已积累的多条记录。
-        try await database.writer.write { db in
-            for _ in 0..<10 {
-                try db.execute(sql: "INSERT INTO reading_history (id, bookId, chapterId, offset, readAt) VALUES (?, ?, NULL, 0, ?)",
-                    arguments: [UUID().uuidString, first.id.uuidString, "2020-01-01T00:00:00Z"])
+        do {
+            try await database.writer.write { db in
+                try db.execute(sql: "INSERT INTO reading_history (id, bookId, offset, readAt) VALUES (?, ?, 0, ?)",
+                    arguments: [UUID().uuidString, second.id.uuidString, "2020-01-01T00:00:00Z"])
             }
+            XCTFail("同一本书不能保存两条足迹")
+        } catch let error as DatabaseError {
+            XCTAssertEqual(error.extendedResultCode, .SQLITE_CONSTRAINT_UNIQUE)
         }
         for index in 10...20 { try await repository.markBookOpened(id: first.id, at: Date(timeIntervalSince1970: TimeInterval(index))) }
         let count = try await database.writer.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM reading_history") }
@@ -1100,10 +1168,17 @@ final class ReadingHistoryLimitTests: XCTestCase {
         try await database.writer.write { db in
             try db.execute(sql: "CREATE TRIGGER reject_history_insert BEFORE INSERT ON reading_history BEGIN SELECT RAISE(ABORT, '测试插入失败'); END")
         }
-        do { try await repository.markBookOpened(id: first.id, at: Date(timeIntervalSince1970: 30)); XCTFail("应拒绝登记") }
+        let oldProgress = try await repository.fetchReadingProgress(bookID: first.id)
+        do {
+            let moved = ReadingProgress(bookID: first.id, chapterID: nil, chapterOffset: 8, globalProgress: 0.8)
+            try await repository.saveReadingProgress(moved, openedAt: Date(timeIntervalSince1970: 30))
+            XCTFail("应拒绝登记")
+        }
         catch { }
         let after = try await repository.fetchReadingHistory(limit: 30)
         XCTAssertEqual(after, before, "插入失败必须恢复被删除的旧足迹")
+        let afterFailure = try await repository.fetchReadingProgress(bookID: first.id)
+        XCTAssertEqual(afterFailure, oldProgress)
         let openedAfter = try await repository.fetchBooks(scope: .all, sortOrder: .lastReadAt)
         XCTAssertEqual(openedAfter, openedBefore, "lastReadAt 与足迹登记共同回滚")
     }
@@ -1126,7 +1201,6 @@ final class ReadingHistoryLimitTests: XCTestCase {
                 contentHash: "hash-\(UUID().uuidString)",
                 chapters: [],
                 importedAt: Date(timeIntervalSince1970: 0),
-                importSourceDisplayPath: nil,
                 sourcePath: "Books/\(bookID.uuidString.lowercased())/content.txt"
             )
         )
@@ -1310,8 +1384,8 @@ final class BookSearchEscapingTests: XCTestCase {
             repository: repository
         )
 
-        let tag = try await repository.createTag(name: "仙侠")
-        let duplicateTag = try await repository.createTag(name: "  仙侠  ")
+        let tag = try await repository.createTag(name: "仙侠").tag
+        let duplicateTag = try await repository.createTag(name: "  仙侠  ").tag
         _ = try await repository.updateBookDetails(id: firstBook.id, title: firstBook.title, author: firstBook.author, intro: firstBook.intro, tagIDs: [tag.id])
 
         let firstBookTags = try await repository.fetchTags(bookID: firstBook.id)
@@ -1419,7 +1493,6 @@ private func insertBook(
             contentHash: contentHash,
             chapters: [],
             importedAt: importedAt,
-            importSourceDisplayPath: nil,
             sourcePath: "Books/\(bookID.uuidString.lowercased())/content.txt"
         )
     )
@@ -1595,6 +1668,44 @@ final class ImportServiceDuplicateTests: XCTestCase {
         XCTAssertTrue(bookDirectories.isEmpty)
     }
 
+    func testConflictPromotesRemainingBookAfterDeletingHashOwner() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try AppFileStore.preview(rootURL: root)
+        let database = try AppDatabase.inMemory()
+        let repository = GRDBLibraryRepository(database: database)
+        let input = root.appendingPathComponent("原书.txt")
+        try Data("第一章 原书\n两个副本都含有这份正文。".utf8).write(to: input)
+        let owner = try await ImportService(fileStore: store, libraryRepository: repository).importFixture(from: input)
+        let other = try await insertBook(title: "保留书", contentHash: "旧副本", repository: repository)
+        try FileManager.default.createDirectory(at: store.bookDirectoryURL(for: other.id), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: store.contentURL(for: owner.id), to: store.contentURL(for: other.id))
+        let tag = try await repository.createTag(name: "自定义").tag
+        _ = try await repository.updateBookDetails(id: other.id, title: other.title, author: nil, intro: nil, tagIDs: [tag.id])
+        let bookmark = try await repository.createBookmark(bookID: other.id, chapterID: nil, offset: 3, preview: "原书")
+        let progress = ReadingProgress(bookID: other.id, chapterID: nil, chapterOffset: 3, globalProgress: 0.15)
+        try await repository.saveReadingProgress(progress)
+        try await database.writer.write { db in
+            try db.execute(sql: "UPDATE books SET contentHash = NULL WHERE id = ?", arguments: [other.id.uuidString])
+        }
+        let service = ImportService(fileStore: store, libraryRepository: repository)
+        guard case let .duplicate(first) = try await service.importBookCheckingDuplicate(from: input) else {
+            return XCTFail("哈希持有者应被识别")
+        }
+        XCTAssertEqual(first.id, owner.id)
+        try await repository.deleteBooks(ids: [owner.id])
+        guard case let .duplicate(second) = try await service.importBookCheckingDuplicate(from: input) else {
+            return XCTFail("不应再次导入旧副本")
+        }
+        XCTAssertEqual(second.id, other.id)
+        let tags = try await repository.fetchTags(bookID: other.id)
+        let bookmarks = try await repository.fetchBookmarks(bookID: other.id)
+        let saved = try await repository.fetchReadingProgress(bookID: other.id)
+        XCTAssertEqual(tags.map(\.id), [tag.id])
+        XCTAssertEqual(bookmarks.map(\.id), [bookmark.id])
+        XCTAssertEqual(saved, progress)
+    }
+
     func testMissingContentHashIsSavedAndDuplicateLookupUsesTheIndex() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1604,11 +1715,12 @@ final class ImportServiceDuplicateTests: XCTestCase {
         let service = ImportService(fileStore: store, libraryRepository: repository)
         let source = root.appendingPathComponent("original.txt")
         try Data("第一章 原书\n保留的正文。".utf8).write(to: source)
-        let book = try await service.importBook(from: source)
+        let book = try await service.importFixture(from: source)
         try await database.writer.write { db in
             try db.execute(sql: "UPDATE books SET contentHash = NULL WHERE id = ?", arguments: [book.id.uuidString])
         }
-        let result = try await service.importBookCheckingDuplicate(from: source)
+        let reopened = ImportService(fileStore: store, libraryRepository: repository)
+        let result = try await reopened.importBookCheckingDuplicate(from: source)
         guard case let .duplicate(existing) = result else { return XCTFail("必须找到缺失哈希的原书") }
         XCTAssertEqual(existing.id, book.id)
         let remaining = try await repository.fetchBooksMissingContentHash()
@@ -1646,7 +1758,8 @@ final class ImportServiceDuplicateTests: XCTestCase {
         XCTAssertEqual(summary.totalCount, 1)
         XCTAssertEqual(summary.importedCount, 1)
         XCTAssertEqual(summary.failedCount, 0)
-        let book = try XCTUnwrap(summary.importedBooks.first)
+        let imported = try await repository.fetchBooks(scope: .all, sortOrder: .importedAt)
+        let book = try XCTUnwrap(imported.first)
         let saved = try String(contentsOf: store.url(forRelativePath: book.sourcePath), encoding: .utf8)
         XCTAssertEqual(saved, text)
     }
@@ -1935,7 +2048,6 @@ final class ImportServiceDuplicateTests: XCTestCase {
                 contentHash: "legacy-\(UUID().uuidString)",
                 chapters: [],
                 importedAt: Date(timeIntervalSince1970: 0),
-                importSourceDisplayPath: nil,
                 sourcePath: "../bad.txt"
             )
         )
@@ -2012,8 +2124,8 @@ final class ImportServiceDuplicateTests: XCTestCase {
         XCTAssertEqual(summary.duplicateCount, 0)
         XCTAssertEqual(summary.failedCount, 1)
         XCTAssertEqual(summary.failures.first?.fileName, "Empty.txt")
-        XCTAssertEqual(Set(summary.importedBooks.map(\.fileName)), Set(["Cloud.txt", "First.txt", "Second.txt"]))
-        XCTAssertEqual(Set(summary.importedBooks.map(\.title)), Set(["Cloud", "First", "Second"]))
+        XCTAssertEqual(Set(books.map(\.fileName)), Set(["Cloud.txt", "First.txt", "Second.txt"]))
+        XCTAssertEqual(Set(books.map(\.title)), Set(["Cloud", "First", "Second"]))
         XCTAssertEqual(books.count, 3)
         XCTAssertEqual(progressEvents.first?.phase, .scanning)
         XCTAssertEqual(progressEvents.last?.processedCount, 4)
@@ -2082,8 +2194,8 @@ final class ModuleReviewPersistenceTests: XCTestCase {
     func testTagRenamePreservesBookRelationsAndRejectsConflictingName() async throws {
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await repository.insertImportedBook(makeDraft())
-        let tag = try await repository.createTag(name: "原标签")
-        let other = try await repository.createTag(name: "Other")
+        let tag = try await repository.createTag(name: "原标签").tag
+        let other = try await repository.createTag(name: "Other").tag
         _ = try await repository.updateBookDetails(id: book.id, title: book.title, author: book.author, intro: book.intro, tagIDs: [tag.id])
         let original = try await repository.fetchTags(bookID: book.id)
         try await repository.renameTag(id: tag.id, name: "  新标签  ")
@@ -2103,14 +2215,14 @@ final class ModuleReviewPersistenceTests: XCTestCase {
         } catch LibraryRepositoryError.emptyTagName { }
         let unchanged = try await repository.fetchTags(bookID: book.id)
         XCTAssertEqual(unchanged.first?.name, "新标签")
-        let duplicate = try await repository.createTag(name: "OTHER")
+        let duplicate = try await repository.createTag(name: "OTHER").tag
         XCTAssertEqual(duplicate.id, other.id, "选择器仍可复用并选中已有标签")
     }
 
     func testMetadataAndTagsRollbackTogetherWhenTagWriteFails() async throws {
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await repository.insertImportedBook(makeDraft())
-        let tag = try await repository.createTag(name: "原标签")
+        let tag = try await repository.createTag(name: "原标签").tag
         _ = try await repository.updateBookDetails(id: book.id, title: book.title, author: book.author, intro: book.intro, tagIDs: [tag.id])
         do {
             _ = try await repository.updateBookDetails(
@@ -2128,7 +2240,7 @@ final class ModuleReviewPersistenceTests: XCTestCase {
     func testAtomicMetadataUpdatePreservesOrExplicitlyReplacesTags() async throws {
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await repository.insertImportedBook(makeDraft())
-        let tag = try await repository.createTag(name: "标签")
+        let tag = try await repository.createTag(name: "标签").tag
         _ = try await repository.updateBookDetails(
             id: book.id, title: "新标题", author: nil, intro: nil, tagIDs: [tag.id]
         )
@@ -2151,7 +2263,7 @@ final class ModuleReviewPersistenceTests: XCTestCase {
         let service = ImportService(fileStore: fileStore, libraryRepository: repository)
         let url = root.appendingPathComponent("source.txt")
         try "原子导入正文".write(to: url, atomically: true, encoding: .utf8)
-        let tag = try await repository.createTag(name: "导入标签")
+        let tag = try await repository.createTag(name: "导入标签").tag
         try await database.writer.write { db in
             try db.execute(sql: "CREATE TRIGGER reject_import_tag BEFORE INSERT ON book_tags BEGIN SELECT RAISE(ABORT, '测试标签写入失败'); END")
         }
@@ -2174,7 +2286,7 @@ final class ModuleReviewPersistenceTests: XCTestCase {
             id: UUID(), title: "原标题", author: "原作者", intro: nil,
             fileName: "source.txt", fileSize: 10, encoding: "utf-8", wordCount: 4,
             contentHash: UUID().uuidString, chapters: [], importedAt: Date(),
-            importSourceDisplayPath: nil, sourcePath: "Books/test/content.txt"
+            sourcePath: "Books/test/content.txt"
         )
     }
 }

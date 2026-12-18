@@ -25,10 +25,18 @@ enum ChapterTextReader {
         return try readText(chapter: chapter, using: handle)
     }
 
-    // 批量扫描由调用方持有句柄，逐章复用读取与 UTF-8 解码，不重复开关文件。
+    // 批量扫描复用同一文件句柄。短读后继续读取，索引范围内提前遇到 EOF 属于正文损坏。
     static func readText(chapter: Chapter, using handle: FileHandle) throws -> String {
+        guard chapter.byteLength > 0 else { return "" }
         try handle.seek(toOffset: UInt64(chapter.startOffset))
-        let data = try handle.read(upToCount: chapter.byteLength) ?? Data()
+        var data = Data()
+        while data.count < chapter.byteLength {
+            try Task.checkCancellation()
+            guard let chunk = try handle.read(upToCount: min(chapter.byteLength - data.count, 1_048_576)),
+                  !chunk.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+            if data.isEmpty { data = chunk }
+            else { data.append(chunk) }
+        }
         guard let text = String(data: data, encoding: .utf8) else {
             throw ChapterTextReaderError.invalidUTF8Content
         }

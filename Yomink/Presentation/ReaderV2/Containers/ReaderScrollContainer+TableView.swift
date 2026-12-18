@@ -6,7 +6,7 @@ extension ReaderScrollContainer: UITableViewDataSource, UITableViewDelegate {
     }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        sections[section].items.count
+        sections[section].rows.count
     }
 
     func tableView(
@@ -16,23 +16,9 @@ extension ReaderScrollContainer: UITableViewDataSource, UITableViewDelegate {
         let cell = tableView.dequeueReusableCell(
             withIdentifier: ReaderScrollPageCell.reuseIdentifier,
             for: indexPath
-        ) as? ReaderScrollPageCell ?? ReaderScrollPageCell(
-            style: .default,
-            reuseIdentifier: ReaderScrollPageCell.reuseIdentifier
-        )
-        let section = sections[indexPath.section]
-        cell.configure(
-            attributedText: section.items[indexPath.row],
-            pageModel: section.pageModels[indexPath.row],
-            layout: layout,
-            theme: theme,
-            chapterTitle: section.title,
-            bookTitle: section.bookTitle,
-            fullProgress: section.fullProgresses.indices.contains(indexPath.row)
-                ? section.fullProgresses[indexPath.row]
-                : 0,
-            widgetVisibility: widgetVisibility
-        )
+        ) as! ReaderScrollPageCell
+        let row = sections[indexPath.section].rows[indexPath.row]
+        cell.configure(attributedText: row.page.attributedText, pageModel: row.model, layout: layout, theme: theme)
         return cell
     }
 
@@ -40,16 +26,12 @@ extension ReaderScrollContainer: UITableViewDataSource, UITableViewDelegate {
         _ tableView: UITableView,
         heightForRowAt indexPath: IndexPath
     ) -> CGFloat {
-        let section = sections[indexPath.section]
-        guard section.heights.indices.contains(indexPath.row) else {
-            return max(tableView.bounds.height, 1)
-        }
-        return max(section.heights[indexPath.row], 1)
+        max(sections[indexPath.section].rows[indexPath.row].page.usedHeight, 1)
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         // 自动阅读由节流后的时钟预取，避免 setContentOffset 每帧重复触发加载检查。
-        guard suppressScrollCallbackDepth == 0, !isAnimatingProgrammaticScroll,
+        guard suppressScrollCallbackDepth == 0,
               scrollView.isDragging || scrollView.isTracking || scrollView.isDecelerating else {
             return
         }
@@ -64,8 +46,7 @@ extension ReaderScrollContainer: UITableViewDataSource, UITableViewDelegate {
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
-        stopProgrammaticScroll()
-        flushDeferredTableUpdates()
+        cancelRestoration()
         cancelPendingPageStep()
         lastManualOffsetY = scrollView.contentOffset.y
         onScrollBegan?()
@@ -94,18 +75,5 @@ extension ReaderScrollContainer: UITableViewDataSource, UITableViewDelegate {
         if tableView.contentOffset.y <= -tableView.adjustedContentInset.top + readableViewportHeight() {
             onLoadPreviousChapter?()
         }
-    }
-
-    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
-        guard suppressScrollCallbackDepth == 0, isAnimatingProgrammaticScroll,
-              !scrollView.isTracking, !scrollView.isDragging, !scrollView.isDecelerating,
-              let target = programmaticScrollTarget,
-              abs(tableView.contentOffset.y - target.y) <= 1 / max(view.window?.screen.scale ?? UIScreen.main.scale, 1) else { return }
-        isAnimatingProgrammaticScroll = false
-        programmaticScrollTarget = nil
-        flushDeferredTableUpdates()
-        notifyVisiblePageIfNeeded(preferredPageModel: topVisiblePageModel(), allowsProgressChange: true)
-        onManualScrollFinished?()
-        loadChaptersNearViewport()
     }
 }

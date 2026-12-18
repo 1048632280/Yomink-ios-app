@@ -5,74 +5,44 @@ struct ReaderDivisionPage: @unchecked Sendable {
     let attributedText: NSAttributedString
     let displayRange: NSRange
     let usedHeight: CGFloat
-    let sourceTextLength: Int
-
-    init(
-        attributedText: NSAttributedString,
-        displayRange: NSRange,
-        usedHeight: CGFloat,
-        sourceTextLength: Int? = nil
-    ) {
-        self.attributedText = attributedText
-        self.displayRange = displayRange
-        self.usedHeight = usedHeight
-        self.sourceTextLength = sourceTextLength ?? NSMaxRange(displayRange)
-    }
 }
 
-struct ReaderDivisionResult: @unchecked Sendable {
+struct ReaderDivisionResult: Sendable {
     let pages: [ReaderDivisionPage]
-    let requestedDoubleColumn: Bool
-    let usesDoubleColumn: Bool
     let pageSize: CGSize
-    var positionMap: FilteredReaderText?
+    let positionMap: FilteredReaderText
 
-    var pageCount: Int {
-        pages.count
+    var pageCount: Int { pages.count }
+
+    // 按映射、UTF-16 字符及页元数据估算缓存下限，不遍历富文本或重复计入切片。
+    var estimatedBytes: Int {
+        positionMap.originalByteOffsetsByUTF16Index.count * (MemoryLayout<Int>.stride + 2)
+            + pages.count * MemoryLayout<ReaderDivisionPage>.stride
     }
 
-    var pageHeights: [CGFloat] {
-        pages.map(\.usedHeight)
-    }
-
-    init(
-        pages: [ReaderDivisionPage],
-        requestedDoubleColumn: Bool = false,
-        usesDoubleColumn: Bool = false,
-        pageSize: CGSize = .zero,
-        positionMap: FilteredReaderText? = nil
-    ) {
+    init(pages: [ReaderDivisionPage], pageSize: CGSize = .zero, positionMap: FilteredReaderText) {
         self.pages = pages
-        self.requestedDoubleColumn = requestedDoubleColumn
-        self.usesDoubleColumn = usesDoubleColumn
         self.pageSize = pageSize
         self.positionMap = positionMap
     }
 
     func containsBookmark(offset: Int, onPage pageIndex: Int) -> Bool {
-        guard pages.indices.contains(pageIndex), let positionMap else { return false }
-        let location = positionMap.displayUTF16Index(containingOriginalByteOffset: offset)
+        guard pages.indices.contains(pageIndex) else { return false }
+        let location = positionMap.visibleIndex(forOriginalByteOffset: offset)
         return NSLocationInRange(location, pages[pageIndex].displayRange)
     }
 
     func bookmarkPreview(pageIndex: Int, originalByteOffset: Int?) -> String {
         guard pages.indices.contains(pageIndex) else { return "" }
-        let text: String
-        let location: Int
-        if let originalByteOffset, let positionMap {
-            // 使用章节展示文本，摘要可自然延续到下一分页切片。
-            text = positionMap.displayText
-            location = positionMap.displayUTF16Index(containingOriginalByteOffset: originalByteOffset)
-        } else {
-            text = pages[pageIndex].attributedText.string
-            location = 0
-        }
-        let nsText = text as NSString
-        guard nsText.length > 0 else { return "" }
-        let safeLocation = min(max(location, 0), nsText.length)
-        let boundary = safeLocation < nsText.length
-            ? nsText.rangeOfComposedCharacterSequence(at: safeLocation).location : safeLocation
-        return String(nsText.substring(from: boundary).trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+        let text = positionMap.displayText as NSString
+        guard text.length > 0 else { return "" }
+        let location = originalByteOffset.map { positionMap.visibleIndex(forOriginalByteOffset: $0) }
+            ?? pages[pageIndex].displayRange.location
+        let start = text.rangeOfComposedCharacterSequence(at: location).location
+        var index = String.Index(utf16Offset: start, in: positionMap.displayText)
+        let display = positionMap.displayText
+        while index < display.endIndex, display[index].isWhitespace { index = display.index(after: index) }
+        return String(display[index...].prefix(80))
     }
 
     func pageIndex(for record: ReaderRecord) -> Int {
@@ -82,23 +52,31 @@ struct ReaderDivisionResult: @unchecked Sendable {
         guard !pages.isEmpty else {
             return 0
         }
-        let length = pages.reduce(0) { max($0, $1.sourceTextLength, NSMaxRange($1.displayRange)) }
-        let location = min(Int(Double(length) * ReaderPageModel.clampedProgress(record.progress)), max(length - 1, 0))
-        return pages.firstIndex { NSLocationInRange(location, $0.displayRange) }
-            ?? ReaderPageCalculator.pageIndex(
-                pageCount: pageCount, pageIndex: 0, progress: record.progress, usesPageIndex: false
-            )
+        let length = NSMaxRange(pages[pages.count - 1].displayRange)
+        return pageIndex(containingDisplayLocation: min(Int(Double(length) * record.progress), max(length - 1, 0)))
     }
 
     func pageIndex(containingOriginalByteOffset offset: Int) -> Int {
-        guard let positionMap, !pages.isEmpty else {
-            return 0
+        pageIndex(containingDisplayLocation: positionMap.visibleIndex(forOriginalByteOffset: offset))
+    }
+
+    private func pageIndex(containingDisplayLocation location: Int) -> Int {
+        var first = 0
+        var end = pages.count
+        while first < end {
+            let middle = first + (end - first) / 2
+            if NSMaxRange(pages[middle].displayRange) <= location { first = middle + 1 }
+            else { end = middle }
         }
-        let location = min(
-            positionMap.displayUTF16Index(containingOriginalByteOffset: offset),
-            max(positionMap.displayText.utf16.count - 1, 0)
-        )
-        return pages.firstIndex { NSLocationInRange(location, $0.displayRange) } ?? max(pages.count - 1, 0)
+        return min(first, max(0, pages.count - 1))
+    }
+}
+
+extension FilteredReaderText {
+    // 映射最后一项是切片终点，书签与恢复位置必须落在可见字符内。
+    func visibleIndex(forOriginalByteOffset offset: Int) -> Int {
+        min(displayUTF16Index(containingOriginalByteOffset: offset),
+            max(originalByteOffsetsByUTF16Index.count - 2, 0))
     }
 }
 
@@ -124,77 +102,19 @@ struct PaibanManager {
     }
 
     func divideText(
-        _ text: String,
+        _ source: FilteredReaderText,
         chapterTitle: String,
-        chapterIndex _: Int,
         pageSize: CGSize,
-        doubleColumn: Bool = false,
-        returnsHeights: Bool = false,
-        sourceText: FilteredReaderText? = nil
-    ) -> ReaderDivisionResult {
-        let title = chapterTitle.trimmingUnicodeWhitespace()
-        let positionMap = ReaderTextFilter.paginationText(
-            from: sourceText ?? ReaderTextFilter.identityFilteredText(for: text),
-            chapterTitle: title
-        )
-        let attributedText = styledDisplayText(
-            positionMap.displayText,
-            chapterTitle: title
-        )
-        var result = paginate(
-            attributedText,
-            pageSize: pageSize,
-            requestedDoubleColumn: doubleColumn,
-            returnsHeights: returnsHeights
-        )
-        result.positionMap = positionMap
-        return result
-    }
-
-    func pageIndex(
-        pageCount: Int,
-        pageIndex: Int,
-        progress: Double,
-        usesPageIndex: Bool
-    ) -> Int {
-        ReaderPageCalculator.pageIndex(
-            pageCount: pageCount,
-            pageIndex: pageIndex,
-            progress: progress,
-            usesPageIndex: usesPageIndex
-        )
-    }
-
-    func pageProgress(
-        pageCount: Int,
-        pageIndex: Int,
-        progress: Double,
-        usesPageIndex: Bool
-    ) -> Double {
-        ReaderPageCalculator.pageProgress(
-            pageCount: pageCount,
-            pageIndex: pageIndex,
-            progress: progress,
-            usesPageIndex: usesPageIndex
-        )
-    }
-
-    func attributedText(
-        text: String,
-        chapterTitle: String
-    ) -> NSAttributedString {
-        let title = chapterTitle.trimmingUnicodeWhitespace()
-        let body = Self.normalizedBodyForDisplay(text, chapterTitle: title)
-        let fullText: String
-        if title.isEmpty {
-            fullText = body
-        } else if body.isEmpty {
-            fullText = title
-        } else {
-            fullText = "\(title)\n\(body)"
-        }
-
-        return styledDisplayText(fullText, chapterTitle: title)
+        returnsHeights: Bool = false
+    ) throws -> ReaderDivisionResult {
+        try Task.checkCancellation()
+        let title = chapterTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let map = try ReaderTextFilter.paginationText(from: source, chapterTitle: title)
+        try Task.checkCancellation()
+        let attributed = styledDisplayText(map.displayText, chapterTitle: title)
+        let size = Self.normalizedPageSize(pageSize)
+        let pages = try paginate(attributed, pageSize: size, returnsHeights: returnsHeights)
+        return ReaderDivisionResult(pages: pages, pageSize: size, positionMap: map)
     }
 
     // 展示文本已经携带原文映射，此处只赋属性，不能再次删改字符。
@@ -277,19 +197,8 @@ struct PaibanManager {
     private func paginate(
         _ attributedText: NSAttributedString,
         pageSize: CGSize,
-        requestedDoubleColumn: Bool,
         returnsHeights: Bool
-    ) -> ReaderDivisionResult {
-        let pageSize = Self.normalizedPageSize(pageSize)
-        guard attributedText.length > 0 else {
-            return ReaderDivisionResult(
-                pages: [],
-                requestedDoubleColumn: requestedDoubleColumn,
-                usesDoubleColumn: false,
-                pageSize: pageSize
-            )
-        }
-
+    ) throws -> [ReaderDivisionPage] {
         let framesetter = CTFramesetterCreateWithAttributedString(attributedText)
         let pageRect = CGRect(
             x: 0,
@@ -301,8 +210,10 @@ struct PaibanManager {
         path.addRect(pageRect)
 
         var pages: [ReaderDivisionPage] = []
+        let fullText = attributedText.string
         var location = 0
         while location < attributedText.length {
+            try Task.checkCancellation()
             let frame = CTFramesetterCreateFrame(
                 framesetter,
                 CFRange(location: location, length: attributedText.length - location),
@@ -314,11 +225,11 @@ struct PaibanManager {
                 visible,
                 fallbackLocation: location,
                 textLength: attributedText.length,
-                fullText: attributedText.string
+                fullText: fullText
             )
             let stitchingContext = Self.pageStitchingContext(
                 for: range,
-                in: attributedText.string
+                in: fullText
             )
 
             let pageAttributedText = Self.pageAttributedText(
@@ -343,19 +254,13 @@ struct PaibanManager {
                 ReaderDivisionPage(
                     attributedText: pageAttributedText,
                     displayRange: range,
-                    usedHeight: height,
-                    sourceTextLength: attributedText.length
+                    usedHeight: height
                 )
             )
             location = range.location + range.length
         }
 
-        return ReaderDivisionResult(
-            pages: pages,
-            requestedDoubleColumn: requestedDoubleColumn,
-            usesDoubleColumn: false,
-            pageSize: pageSize
-        )
+        return pages
     }
 
     private static func normalizedPageSize(_ size: CGSize) -> CGSize {
@@ -363,34 +268,6 @@ struct PaibanManager {
             width: max(size.width.isFinite ? size.width : 0, 1),
             height: max(size.height.isFinite ? size.height : 0, 1)
         )
-    }
-
-    private static func normalizedBodyForDisplay(
-        _ text: String,
-        chapterTitle: String
-    ) -> String {
-        let normalizedLines = text
-            .trimmingUnicodeWhitespace()
-            .components(separatedBy: "\n")
-            .map { line in
-                line.trimmingUnicodeWhitespace()
-            }
-        let body = normalizedLines.joined(separator: "\n")
-        guard let firstLine = normalizedLines.first,
-              normalizedTitleLine(firstLine) == normalizedTitleLine(chapterTitle) else {
-            return body
-        }
-        return normalizedLines
-            .dropFirst()
-            .joined(separator: "\n")
-            .trimmingUnicodeWhitespace()
-    }
-
-    private static func normalizedTitleLine(_ text: String) -> String {
-        text.unicodeScalars
-            .filter { !$0.properties.isWhitespace }
-            .map(String.init)
-            .joined()
     }
 
     private static func pageAttributedText(
@@ -635,23 +512,4 @@ struct PaibanManager {
         return max(1, maxY - minY)
     }
 
-}
-
-private extension String {
-    func trimmingUnicodeWhitespace() -> String {
-        var start = startIndex
-        var end = endIndex
-        while start < end,
-              self[start].unicodeScalars.allSatisfy({ $0.properties.isWhitespace }) {
-            start = index(after: start)
-        }
-        while end > start {
-            let previous = index(before: end)
-            guard self[previous].unicodeScalars.allSatisfy({ $0.properties.isWhitespace }) else {
-                break
-            }
-            end = previous
-        }
-        return String(self[start..<end])
-    }
 }

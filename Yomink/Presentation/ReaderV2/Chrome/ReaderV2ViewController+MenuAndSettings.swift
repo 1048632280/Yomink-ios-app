@@ -49,9 +49,6 @@ extension ReaderV2ViewController {
         menuView.onProgressSliderBegan = { [weak self] in
             self?.stopAutoReading(animated: false)
         }
-        menuView.onProgressSliderChanged = { [weak self] progress in
-            self?.updateMenuProgressPreview(chapterProgress: progress)
-        }
         menuView.onProgressSliderFinished = { [weak self] progress in
             self?.openProgressInCurrentChapter(progress)
         }
@@ -101,29 +98,33 @@ extension ReaderV2ViewController {
             autoReadPanelView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             autoReadPanelView.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor)
         ])
-        autoReadPanelView.setSpeed(readerSettings.normalized.autoReadSpeed)
+        autoReadPanelView.setSpeed(readerSettings.autoReadSpeed)
         autoReadPanelView.applyMenuStyle()
     }
 
-    func refreshSettingsProjection() {
+    func refreshSettingsProjection(previous: ReaderSettings? = nil) {
         layout = ReaderThemeManager.layout(from: readerSettings)
-        theme = ReaderThemeManager.theme(from: readerSettings)
-        if readerSettings.theme != .dark { lastLightTheme = readerSettings.theme }
-        view.backgroundColor = theme.backgroundColor
-        overrideUserInterfaceStyle = theme.isDark ? .dark : .light
-        activeContainer?.apply(theme: theme)
-        menuView.applyMenuStyle()
+        if previous?.theme != readerSettings.theme {
+            theme = ReaderThemeManager.theme(from: readerSettings)
+            if readerSettings.theme != .dark { lastLightTheme = readerSettings.theme }
+            view.backgroundColor = theme.backgroundColor
+            overrideUserInterfaceStyle = theme.isDark ? .dark : .light
+            activeContainer?.apply(theme: theme)
+            menuView.applyMenuStyle()
+            settingsPanelView.applyMenuStyle()
+            autoReadPanelView.applyMenuStyle()
+        }
         settingsPanelView.setSettings(readerSettings)
-        settingsPanelView.applyMenuStyle()
-        autoReadPanelView.setSpeed(readerSettings.normalized.autoReadSpeed)
-        autoReadPanelView.applyMenuStyle()
-        autoReadController.updateSpeed(readerSettings.normalized.autoReadSpeed)
+        autoReadPanelView.setSpeed(readerSettings.autoReadSpeed)
+        autoReadController.updateSpeed(readerSettings.autoReadSpeed)
         updateSystemAppearance()
     }
 
-    func applyReaderSettings(_ nextSettings: ReaderSettings, persists: Bool = true) {
+    // 编辑器在提交时归一化，主题切换和失败回滚沿用已校验的快照。
+    func applyReaderSettings(_ normalizedSettings: ReaderSettings, persists: Bool = true) {
+        guard !sessionEnded else { return }
+        let previousLayout = layout
         let previousSettings = readerSettings
-        let normalizedSettings = nextSettings.normalized
         guard normalizedSettings != previousSettings else {
             if !autoReadController.isReading, !isPreparingAutoRead, !isRestoringAutoReadMode,
                activeTurnPageType != ReaderThemeManager.turnPageType(from: normalizedSettings),
@@ -136,7 +137,6 @@ extension ReaderV2ViewController {
         let currentRecord = pendingModeRestoreRecord ?? recordForCurrentPage()
         if isRestoringAutoReadMode || pendingModeRestoreRecord != nil {
             beginOpenOperation()
-            openTask?.cancel()
             isRestoringAutoReadMode = false
             pendingModeRestoreRecord = nil
             autoReadEntryPageMode = nil
@@ -152,24 +152,27 @@ extension ReaderV2ViewController {
             from: previousSettings,
             to: normalizedSettings
         )
-        refreshSettingsProjection()
+        refreshSettingsProjection(previous: previousSettings)
         let targetTurnPageType = autoReadController.isReading
             ? ReaderTurnPageType.verticalContinuous
             : ReaderThemeManager.turnPageType(from: normalizedSettings)
         if !autoReadController.isReading, activeTurnPageType != targetTurnPageType, let currentRecord {
-            if persists { settingsModel?.change(normalizedSettings) }
+            if persists { settingsModel?.changeNormalized(normalizedSettings) }
             restoreEntryPageMode(record: currentRecord)
             return
         }
         configureContainer(for: targetTurnPageType)
         updateSystemAppearance()
         updateMenuState()
-        if persists { settingsModel?.change(normalizedSettings) }
+        if persists { settingsModel?.changeNormalized(normalizedSettings) }
 
+        if previousSettings.widgetVisibility != normalizedSettings.widgetVisibility {
+            activeContainer?.updateWidgetVisibility(normalizedSettings.widgetVisibility)
+        }
         if needsRepagination {
             reopenCurrentPageAfterSettingsChange(record: currentRecord)
-        } else if previousSettings.widgetVisibility != normalizedSettings.widgetVisibility {
-            activeContainer?.updateWidgetVisibility(normalizedSettings.widgetVisibility)
+        } else if layout != previousLayout {
+            activeContainer?.updateWidgetLayout(layout)
         }
     }
 
@@ -195,49 +198,33 @@ extension ReaderV2ViewController {
     }
 
     private func reopenCurrentPageAfterSettingsChange(record: ReaderRecord?) {
-        guard let record else {
-            paginationCache.removeAll()
-            loadedScrollChapterIndexes.removeAll()
-            return
-        }
-        openTask?.cancel()
-        chapterPreloader.cancelAll()
-        paginationCache.removeAll()
-        loadedScrollChapterIndexes.removeAll()
+        pagination.invalidateLayout()
+        guard let record else { return }
         if currentPaginationSize() == nil {
             pendingInitialRecord = record
             return
         }
-        open(record: record, animated: false)
+        open(record: record)
+    }
+
+    private var readingAnchor: ReaderPageModel? {
+        let scroll = activeContainer as? ReaderScrollContainer
+        return completedAutoReadPage ?? scroll?.pendingRestoration ?? scroll?.topVisiblePageModel() ?? currentPageModel
     }
 
     func recordForCurrentPage() -> ReaderRecord? {
-        let model = completedAutoReadPage ?? (activeContainer as? ReaderScrollContainer)?.topVisiblePageModel() ?? currentPageModel
-        guard let model else {
-            return openingRecord ?? pendingInitialRecord
-        }
-        guard model.isNormal else {
-            return nil
+        guard let model = readingAnchor else {
+            return pagination.openingRecord ?? pendingInitialRecord
         }
         return ReaderRecord(
             chapterIndex: model.chapterIndex,
             progress: model.chapterProgress,
-            chapterTitle: chapterTitle(at: model.chapterIndex),
             originalByteOffset: model.originalByteOffset
         )
     }
 
     func updateCurrentPageModelFromTopVisibleScrollAnchor() {
-        if let completedAutoReadPage {
-            currentPageModel = completedAutoReadPage
-            return
-        }
-        guard let scrollContainer = activeContainer as? ReaderScrollContainer,
-              let pageModel = scrollContainer.topVisiblePageModel(),
-              pageModel.isNormal else {
-            return
-        }
-        currentPageModel = pageModel
+        currentPageModel = readingAnchor
     }
 
     func updateMenuState(refreshBookmarks: Bool = false) {
@@ -246,12 +233,7 @@ extension ReaderV2ViewController {
         if let pageModel {
             let chapterProgress = progressBridge?.chapterProgress(from: pageModel) ?? pageModel.chapterProgress
             menuView.updateProgress(
-                chapterTitle: chapterTitle(at: pageModel.chapterIndex),
                 chapterProgress: chapterProgress,
-                globalProgress: globalProgress(
-                    chapterIndex: pageModel.chapterIndex,
-                    chapterProgress: chapterProgress
-                ),
                 pageIndex: pageModel.pageIndex,
                 pageCount: pageModel.pageCount
             )
@@ -261,9 +243,7 @@ extension ReaderV2ViewController {
             )
         } else {
             menuView.updateProgress(
-                chapterTitle: "",
                 chapterProgress: 0,
-                globalProgress: 0,
                 pageIndex: 0,
                 pageCount: 1
             )
@@ -281,30 +261,6 @@ extension ReaderV2ViewController {
             return 0
         }
         return currentPageModel.chapterIndex
-    }
-
-    func currentReadingProgress() -> ReadingProgress? {
-        guard let model = (activeContainer as? ReaderScrollContainer)?.topVisiblePageModel() ?? currentPageModel else {
-            return nil
-        }
-        return progressBridge?.readingProgress(from: model)
-    }
-
-    func globalProgress(
-        chapterIndex: Int,
-        chapterProgress: Double
-    ) -> Double {
-        guard chapters.indices.contains(chapterIndex) else {
-            return 0
-        }
-        let chapter = chapters[chapterIndex]
-        let chapterOffset = chapterOffset(
-            chapterIndex: chapterIndex,
-            chapterProgress: chapterProgress
-        )
-        let total = max(chapters.last?.endOffset ?? chapter.endOffset, 1)
-        let absoluteOffset = chapter.startOffset + chapterOffset
-        return min(max(Double(absoluteOffset) / Double(total), 0), 1)
     }
 
     func chapterOffset(
@@ -325,58 +281,36 @@ extension ReaderV2ViewController {
         )
     }
 
-    private func updateMenuProgressPreview(chapterProgress: Double) {
-        guard let currentPageModel else {
-            return
-        }
-        let clamped = ReaderPageModel.clampedProgress(chapterProgress)
-        let lastPageIndex = max(currentPageModel.pageCount - 1, 0)
-        let estimatedPageIndex = lastPageIndex > 0
-            ? min(max(Int((Double(lastPageIndex) * clamped).rounded()), 0), lastPageIndex)
-            : 0
-        menuView.updateProgressPreview(
-            chapterProgress: clamped,
-            globalProgress: globalProgress(
-                chapterIndex: currentPageModel.chapterIndex,
-                chapterProgress: clamped
-            ),
-            pageIndex: estimatedPageIndex
-        )
-    }
-
     func updateFavoriteState() {
         menuView.updateFavorite(isFavorite: book.isFavorite)
     }
 
     func updateBookmarkState() {
-        guard !bookmarks.isEmpty else {
+        guard !bookmarks.isEmpty,
+              let model = (activeContainer as? ReaderScrollContainer)?.topVisiblePageModel() ?? currentPageModel,
+              let progress = progressBridge?.readingProgress(from: model) else {
             currentBookmark = nil
             menuView.updateBookmark(isBookmarked: false)
             return
         }
-        let scroll = activeContainer as? ReaderScrollContainer
-        let model = scroll?.topVisiblePageModel() ?? currentPageModel
-        guard let model, let progress = progressBridge?.readingProgress(from: model) else {
-            currentBookmark = nil
-            menuView.updateBookmark(isBookmarked: false)
-            return
-        }
+        updateBookmarkState(model: model, progress: progress)
+    }
 
-        let lineRange = scroll?.topVisibleOriginalByteRange(for: model)
-        currentBookmark = bookmarks.filter { bookmark in
+    func updateBookmarkState(model: ReaderPageModel, progress: ReadingProgress) {
+        let lineRange = (activeContainer as? ReaderScrollContainer)?.topVisibleOriginalByteRange(for: model)
+        currentBookmark = bookmarks.lazy.filter { [self] bookmark in
             guard bookmark.chapterID == progress.chapterID else { return false }
             if activeTurnPageType == .verticalContinuous {
                 return lineRange?.contains(bookmark.offset) ?? (bookmark.offset == Int(progress.chapterOffset))
             }
-            guard let result = paginationCache[model.chapterIndex] else { return false }
+            guard let result = pagination.cache[model.chapterIndex] else { return false }
             return result.containsBookmark(offset: bookmark.offset, onPage: model.pageIndex)
         }.min { abs($0.offset - Int(progress.chapterOffset)) < abs($1.offset - Int(progress.chapterOffset)) }
         menuView.updateBookmark(isBookmarked: currentBookmark != nil)
     }
 
-    func bookmarkPreview() -> String {
-        guard let model = (activeContainer as? ReaderScrollContainer)?.topVisiblePageModel() ?? currentPageModel,
-              let result = paginationCache[model.chapterIndex],
+    func bookmarkPreview(for model: ReaderPageModel) -> String {
+        guard let result = pagination.cache[model.chapterIndex],
               result.pages.indices.contains(model.pageIndex) else {
             return NSLocalizedString("reader.bookmark.preview.empty", comment: "")
         }

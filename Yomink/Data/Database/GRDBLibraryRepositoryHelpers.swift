@@ -45,21 +45,4 @@ extension GRDBLibraryRepository {
             ]
         )
     }
-
-    static func normalizedImportedChapter(
-        _ chapter: ImportedChapterDraft,
-        fallbackSortOrder: Int
-    ) -> ImportedChapterDraft {
-        let startOffset = max(chapter.startOffset, 0)
-        let endOffset = max(chapter.endOffset, startOffset)
-        let sortOrder = chapter.sortOrder >= 0 ? chapter.sortOrder : fallbackSortOrder
-        return ImportedChapterDraft(
-            id: chapter.id,
-            title: chapter.title,
-            startOffset: startOffset,
-            endOffset: endOffset,
-            sortOrder: sortOrder,
-            source: chapter.source
-        )
-    }
 }

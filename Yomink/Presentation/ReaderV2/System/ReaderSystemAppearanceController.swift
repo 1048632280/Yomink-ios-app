@@ -62,7 +62,7 @@ final class ReaderSystemAppearanceController {
         isAutoReading: Bool
     ) {
         state = ReaderSystemAppearanceState(
-            settings: settings.normalized,
+            settings: settings,
             theme: theme,
             isViewVisible: isViewVisible,
             isTopBarVisible: isTopBarVisible,
@@ -101,7 +101,7 @@ final class ReaderSystemAppearanceController {
             lastStatusBarHost = nil
         }
         UIApplication.shared.isIdleTimerDisabled = state.isViewVisible
-            && (state.settings.normalized.keepScreenAwake || state.isAutoReading)
+            && (state.settings.keepScreenAwake || state.isAutoReading)
         guard deferredStatusBarState == nil else { return }
         notifyStatusBarHiddenIfNeeded(forceValue: nil)
         refreshStatusBarPreferences()
@@ -111,7 +111,7 @@ final class ReaderSystemAppearanceController {
         guard state.isViewVisible else {
             return false
         }
-        guard state.settings.normalized.autoHideStatusBar else {
+        guard state.settings.autoHideStatusBar else {
             return false
         }
         if state.isAutoReading || state.isAutoReadPanelVisible {

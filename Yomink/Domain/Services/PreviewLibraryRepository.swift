@@ -1,6 +1,16 @@
 import Foundation
 
 struct PreviewLibraryRepository: LibraryRepository {
+    let readerWrites = ReaderWriteQueue()
+
+    func fetchGroupCounts() async throws -> LibraryCounts { LibraryCounts(ungrouped: 1) }
+
+    func fetchShelf(scope: LibraryScope, sortOrder: LibrarySettings.SortOrder, includeLatest: Bool) async throws -> ShelfSnapshot {
+        let books = try await fetchBooks(scope: scope, sortOrder: sortOrder)
+        return ShelfSnapshot(scope: scope, sortOrder: sortOrder, books: books, groups: [],
+                             counts: try await fetchGroupCounts(), latestBook: nil)
+    }
+
     static let sampleBookID = UUID(uuidString: "4D52E7FE-A7ED-41F1-8C49-55C3E22B6B48") ?? UUID()
     static let sampleTagID = UUID(uuidString: "2F1E4B06-89A2-45A3-A088-96F005EAE2D9") ?? UUID()
     static let sampleText = "这是一段阅读器预览文本。\n\nPhase 2 已接入按章节读取、分页、点击热区和阅读进度恢复。\n\nPhase 3 会继续加入平移翻页、滚动阅读、目录跳转和阅读设置。"
@@ -50,7 +60,7 @@ struct PreviewLibraryRepository: LibraryRepository {
     }
 
     func fetchBooksMissingContentHash() async throws -> [Book] { [] }
-    func saveBookContentHash(id: UUID, contentHash: String) async throws {}
+    @discardableResult func saveBookContentHash(id: UUID, contentHash: String) async throws -> Bool { false }
 
     func findBook(contentHash: String) async throws -> Book? {
         nil
@@ -91,13 +101,13 @@ struct PreviewLibraryRepository: LibraryRepository {
         ]
     }
 
-    func createTag(name: String) async throws -> BookTag {
+    func createTag(name: String) async throws -> (tag: BookTag, created: Bool) {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return BookTag(
+        return (BookTag(
             id: UUID(),
             name: trimmedName.isEmpty ? NSLocalizedString("tags.untitled", comment: "") : trimmedName,
             createdAt: Date()
-        )
+        ), true)
     }
 
     func renameTag(id: UUID, name: String) async throws {}
@@ -263,7 +273,7 @@ struct PreviewLibraryRepository: LibraryRepository {
         )
     }
 
-    func saveReadingProgress(_ progress: ReadingProgress) async throws {}
+    func saveReadingProgress(_ progress: ReadingProgress, openedAt: Date? = nil) async throws {}
 
     func fetchReadingHistory(limit: Int) async throws -> [ReadingHistoryItem] {
         guard limit > 0 else {
@@ -304,7 +314,6 @@ struct PreviewLibraryRepository: LibraryRepository {
 
     func saveReaderSettings(_ settings: ReaderSettings) async throws {}
 
-    func markBookOpened(id: UUID, at date: Date) async throws {}
 
     func insertImportedBook(_ draft: ImportedBookDraft) async throws -> Book {
         Book(
@@ -323,9 +332,6 @@ struct PreviewLibraryRepository: LibraryRepository {
             contentHash: draft.contentHash,
             sourcePath: draft.sourcePath
         )
-    }
-
-    func deleteBook(id: UUID) async throws {
     }
 
     func deleteBooks(ids: Set<UUID>) async throws {

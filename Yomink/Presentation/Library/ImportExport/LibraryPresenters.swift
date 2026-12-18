@@ -8,12 +8,14 @@ struct LibraryNavigationContainer<Content: View, Destinations: View>: View {
     private let destinations: Destinations
     private let drawerOffset: CGFloat
     private let opensFromLeft: Bool
+    private let onRootReady: (UINavigationController) -> Void
     private let onRootCovered: () -> Void
     private let onNavigationBarHeightChange: (CGFloat) -> Void
 
     init(
         drawerOffset: CGFloat,
         opensFromLeft: Bool,
+        onRootReady: @escaping (UINavigationController) -> Void = { _ in },
         onRootCovered: @escaping () -> Void,
         onNavigationBarHeightChange: @escaping (CGFloat) -> Void,
         @ViewBuilder content: @escaping (CGFloat) -> Content,
@@ -21,6 +23,7 @@ struct LibraryNavigationContainer<Content: View, Destinations: View>: View {
     ) {
         self.drawerOffset = drawerOffset
         self.opensFromLeft = opensFromLeft
+        self.onRootReady = onRootReady
         self.onRootCovered = onRootCovered
         self.onNavigationBarHeightChange = onNavigationBarHeightChange
         self.content = content
@@ -30,7 +33,7 @@ struct LibraryNavigationContainer<Content: View, Destinations: View>: View {
     var body: some View {
         NavigationView {
             LibraryDrawerFrame(offset: drawerOffset, opensFromLeft: opensFromLeft,
-                               onCovered: onRootCovered, onBarHeightChange: onNavigationBarHeightChange,
+                               onRootReady: onRootReady, onCovered: onRootCovered, onBarHeightChange: onNavigationBarHeightChange,
                                content: content, destinations: destinations)
                 .navigationBarHidden(false)
                 .navigationBarTitleDisplayMode(.inline)
@@ -43,6 +46,7 @@ struct LibraryNavigationContainer<Content: View, Destinations: View>: View {
 private struct LibraryDrawerFrame<Content: View, Destinations: View>: View, Animatable {
     var offset: CGFloat
     let opensFromLeft: Bool
+    let onRootReady: (UINavigationController) -> Void
     let onCovered: () -> Void
     let onBarHeightChange: (CGFloat) -> Void
     let content: (CGFloat) -> Content
@@ -58,7 +62,7 @@ private struct LibraryDrawerFrame<Content: View, Destinations: View>: View, Anim
             .background {
                 destinations
                 LibraryNavigationObserver(drawerOffset: offset, opensFromLeft: opensFromLeft,
-                                          onCovered: onCovered, onBarHeightChange: onBarHeightChange)
+                                          onRootReady: onRootReady, onCovered: onCovered, onBarHeightChange: onBarHeightChange)
                     .frame(width: 0, height: 0)
             }
     }
@@ -67,12 +71,14 @@ private struct LibraryDrawerFrame<Content: View, Destinations: View>: View, Anim
 private struct LibraryNavigationObserver: UIViewControllerRepresentable {
     let drawerOffset: CGFloat
     let opensFromLeft: Bool
+    let onRootReady: (UINavigationController) -> Void
     let onCovered: () -> Void
     let onBarHeightChange: (CGFloat) -> Void
 
     func makeUIViewController(context: Context) -> Controller { Controller() }
 
     func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.transitions.onRootReady = onRootReady
         controller.onCovered = onCovered
         controller.onBarHeightChange = onBarHeightChange
         controller.transitions.opensFromLeft = opensFromLeft
@@ -107,6 +113,7 @@ private struct LibraryNavigationObserver: UIViewControllerRepresentable {
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             updateNavigation()
+            transitions.reportRootIfVisible()
         }
 
         override func viewDidDisappear(_ animated: Bool) {
@@ -150,6 +157,15 @@ final class LibraryNavigationTransitions: NSObject, UINavigationControllerDelega
     private weak var previousDelegate: UINavigationControllerDelegate?
     private weak var popGesture: UIGestureRecognizer?
     private weak var previousPopDelegate: UIGestureRecognizerDelegate?
+    var onRootReady: ((UINavigationController) -> Void)?
+
+    func reportRootIfVisible() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let navigation = self.navigation, navigation.topViewController === self.root else { return }
+            self.onRootReady?(navigation)
+        }
+    }
+
     var opensFromLeft = false
     var rootDrawerOffset: CGFloat = 0
     private var drawerPushAnimator: LibraryDrawerPagePushAnimator?
@@ -234,6 +250,7 @@ final class LibraryNavigationTransitions: NSObject, UINavigationControllerDelega
         drawerPushAnimator = nil
         navigationController.navigationBar.transform = CGAffineTransform(translationX: viewController === root ? rootDrawerOffset : 0, y: 0)
         updatePopGesture(in: navigationController)
+        if viewController === root { reportRootIfVisible() }
     }
 
     func navigationController(_ navigationController: UINavigationController, animationControllerFor operation: UINavigationController.Operation,
@@ -344,26 +361,115 @@ final class LibraryDrawerPagePushAnimator: NSObject, UIViewControllerAnimatedTra
     }
 }
 
+/// 同一展示者只保留一个等待事件。观察公开的转场容器，不改动系统弹窗的代理或内部视图。
+@MainActor
+final class LibraryPresentationReadiness {
+    private var generation = 0
+    private weak var observer: WindowObserver?
+
+    func cancel() {
+        generation += 1
+        observer?.onChange = nil
+        observer?.removeFromSuperview()
+    }
+
+    func canPresent(from controller: UIViewController, retry: @escaping () -> Void) -> Bool {
+        cancel()
+        var ancestor: UIViewController? = controller
+        while let current = ancestor {
+            if let blocker = current.presentedViewController {
+                afterDismissal(of: blocker, perform: retry)
+                return false
+            }
+            if afterTransition(of: current, perform: retry) { return false }
+            ancestor = current.parent
+        }
+        if controller.viewIfLoaded?.window == nil {
+            observe(controller.view, attached: true, perform: retry)
+            return false
+        }
+        return true
+    }
+
+    @discardableResult
+    func afterTransition(of controller: UIViewController, perform action: @escaping () -> Void) -> Bool {
+        guard let coordinator = controller.transitionCoordinator else { return false }
+        cancel()
+        let token = generation
+        return coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard self?.generation == token else { return }
+                action()
+            }
+        }
+    }
+
+    func afterDismissal(of controller: UIViewController, perform action: @escaping () -> Void) {
+        if afterTransition(of: controller, perform: action) { return }
+        if let presenter = controller.presentingViewController, afterTransition(of: presenter, perform: action) { return }
+        if let container = controller.presentationController?.containerView, container.window != nil {
+            observe(container, attached: false, perform: action)
+            return
+        }
+        // 自定义展示可能没有转场容器。系统弹窗只观察外层，不能修改其内部视图。
+        let host = controller is UIAlertController ? controller.viewIfLoaded?.superview : controller.viewIfLoaded
+        if let host, host.window != nil {
+            observe(host, attached: false, perform: action)
+            return
+        }
+        // 视图已离窗时 presentingViewController 可能尚未清空，下一轮重新确认展示树。
+        cancel()
+        let token = generation
+        DispatchQueue.main.async { [weak self] in
+            guard self?.generation == token else { return }
+            action()
+        }
+    }
+
+    private func observe(_ view: UIView, attached: Bool, perform action: @escaping () -> Void) {
+        cancel()
+        let token = generation
+        let observer = WindowObserver()
+        observer.isUserInteractionEnabled = false
+        observer.onChange = { [weak self, weak observer] in
+            guard (observer?.window != nil) == attached else { return }
+            observer?.onChange = nil
+            DispatchQueue.main.async {
+                observer?.removeFromSuperview()
+                guard self?.generation == token else { return }
+                action()
+            }
+        }
+        self.observer = observer
+        view.addSubview(observer)
+    }
+
+    private final class WindowObserver: UIView {
+        var onChange: (() -> Void)?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            onChange?()
+        }
+    }
+}
+
 struct DocumentPickerPresenter: UIViewControllerRepresentable {
     @Binding fileprivate var isPresented: Bool
     fileprivate let allowedContentTypes: [UTType]
     fileprivate var asCopy = true
-    fileprivate var allowsMultipleSelection = false
     fileprivate let onPresented: () -> Void
-    fileprivate let onCompletion: (Result<[URL], Error>) -> Void
+    fileprivate let onCompletion: (URL) -> Void
 
     init(
         isPresented: Binding<Bool>,
         allowedContentTypes: [UTType],
         asCopy: Bool = true,
-        allowsMultipleSelection: Bool = false,
         onPresented: @escaping () -> Void,
-        onCompletion: @escaping (Result<[URL], Error>) -> Void
+        onCompletion: @escaping (URL) -> Void
     ) {
         self._isPresented = isPresented
         self.allowedContentTypes = allowedContentTypes
         self.asCopy = asCopy
-        self.allowsMultipleSelection = allowsMultipleSelection
         self.onPresented = onPresented
         self.onCompletion = onCompletion
     }
@@ -389,27 +495,21 @@ struct DocumentPickerPresenter: UIViewControllerRepresentable {
         Coordinator(parent: self)
     }
 
+    @MainActor
     final class Coordinator: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
         var parent: DocumentPickerPresenter
         private weak var picker: UIDocumentPickerViewController?
-        private var retryCount = 0
+        private let readiness = LibraryPresentationReadiness()
 
         init(parent: DocumentPickerPresenter) {
             self.parent = parent
         }
 
         func presentPickerIfNeeded(from viewController: UIViewController) {
-            guard picker == nil else {
-                return
-            }
-            guard viewController.presentedViewController == nil,
-                  viewController.view.window != nil
-            else {
-                schedulePresentationRetry(from: viewController)
-                return
-            }
-
-            retryCount = 0
+            guard picker == nil, parent.isPresented else { return }
+            guard readiness.canPresent(from: viewController, retry: { [weak self, weak viewController] in
+                if let viewController { self?.presentPickerIfNeeded(from: viewController) }
+            }) else { return }
 
             let picker = UIDocumentPickerViewController(
                 forOpeningContentTypes: parent.allowedContentTypes,
@@ -417,7 +517,6 @@ struct DocumentPickerPresenter: UIViewControllerRepresentable {
             )
             picker.delegate = self
             picker.presentationController?.delegate = self
-            picker.allowsMultipleSelection = parent.allowsMultipleSelection
             self.picker = picker
             viewController.present(picker, animated: true) { [weak self] in
                 self?.parent.onPresented()
@@ -425,7 +524,7 @@ struct DocumentPickerPresenter: UIViewControllerRepresentable {
         }
 
         func dismissPickerIfNeeded() {
-            retryCount = 0
+            readiness.cancel()
             picker?.dismiss(animated: true)
             picker = nil
         }
@@ -434,39 +533,22 @@ struct DocumentPickerPresenter: UIViewControllerRepresentable {
             _ controller: UIDocumentPickerViewController,
             didPickDocumentsAt urls: [URL]
         ) {
+            guard picker === controller, parent.isPresented else { return }
             picker = nil
             parent.isPresented = false
-            parent.onCompletion(.success(urls))
+            if let url = urls.first { parent.onCompletion(url) }
         }
 
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            guard picker === controller else { return }
             picker = nil
             parent.isPresented = false
         }
 
         func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-            retryCount = 0
+            guard picker === presentationController.presentedViewController else { return }
             picker = nil
             parent.isPresented = false
-        }
-
-        private func schedulePresentationRetry(from viewController: UIViewController) {
-            guard retryCount < 10 else {
-                retryCount = 0
-                parent.isPresented = false
-                return
-            }
-
-            retryCount += 1
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self, weak viewController] in
-                guard let self,
-                      self.parent.isPresented,
-                      let viewController
-                else {
-                    return
-                }
-                self.presentPickerIfNeeded(from: viewController)
-            }
         }
     }
 }
@@ -544,6 +626,7 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
         }
     }
 
+    @MainActor
     final class Coordinator: NSObject, UIAdaptivePresentationControllerDelegate {
         var parent: LibraryImportAlertPresenter
         private var presented: UIViewController?
@@ -552,6 +635,7 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
         private var lastFileName: String?
         private var isDismissing = false
         private var awaitsActionDismissal = false
+        private let readiness = LibraryPresentationReadiness()
         private var isScheduled = false
         private var isTornDown = false
         private enum Kind { case progress, summary, details }
@@ -561,7 +645,7 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
         func schedule(from controller: UIViewController) {
             guard !isScheduled, !isTornDown else { return }
             isScheduled = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self, weak controller] in
+            DispatchQueue.main.async { [weak self, weak controller] in
                 guard let self else { return }
                 self.isScheduled = false
                 if let controller { self.synchronize(from: controller) }
@@ -573,7 +657,9 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
             if awaitsActionDismissal {
                 // UIAlertAction 会自动收起弹窗，必须等系统转场结束再展开详情，不能重复 dismiss。
                 if let presented, presented.presentingViewController != nil || presented.isBeingDismissed {
-                    schedule(from: controller)
+                    readiness.afterDismissal(of: presented) { [weak self, weak controller] in
+                        if let controller { self?.schedule(from: controller) }
+                    }
                     return
                 }
                 presented = nil
@@ -584,10 +670,13 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
             if !parent.isPresented { showsDetails = false }
             let desired: Kind = parent.outcome == nil ? .progress : (showsDetails ? .details : .summary)
             if let presented {
-                if presented.isBeingPresented || presented.isBeingDismissed {
-                    schedule(from: controller)
+                if presented.isBeingDismissed {
+                    readiness.afterDismissal(of: presented) { [weak self, weak controller] in
+                        if let controller { self?.schedule(from: controller) }
+                    }
                     return
                 }
+                if presented.isBeingPresented { return }
                 if presented.presentingViewController == nil {
                     self.presented = nil
                     kind = nil
@@ -609,19 +698,9 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
                 return
             }
             guard parent.isPresented else { return }
-            guard controller.viewIfLoaded?.window != nil, controller.transitionCoordinator == nil else {
-                schedule(from: controller)
-                return
-            }
-            // 文件选择器的收起由 UIKit 完成，不能在它的转场中叠加导入弹窗。
-            var ancestor: UIViewController? = controller
-            while let current = ancestor {
-                if current.presentedViewController != nil || current.isBeingDismissed {
-                    schedule(from: controller)
-                    return
-                }
-                ancestor = current.parent
-            }
+            guard readiness.canPresent(from: controller, retry: { [weak self, weak controller] in
+                if let controller { self?.schedule(from: controller) }
+            }) else { return }
             let target: UIViewController
             if desired == .details, let outcome = parent.outcome {
                 let details = LibraryImportDetailsController(outcome: outcome)
@@ -666,12 +745,13 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
             }
             presented = target
             kind = desired
-            controller.present(target, animated: true)
+            controller.present(target, animated: true) { [weak self, weak controller] in
+                if let controller { self?.schedule(from: controller) }
+            }
             // UIAlertController 的呈现代理由 UIKit 独占，修改会直接抛异常；只监听详情 sheet 的下拉关闭。
             if let detailsNavigation = target as? UINavigationController {
                 detailsNavigation.presentationController?.delegate = self
             }
-            schedule(from: controller)
         }
 
         func showDetails(from controller: UIViewController) {
@@ -740,6 +820,7 @@ struct LibraryImportAlertPresenter: UIViewControllerRepresentable {
 
         func tearDown() {
             isTornDown = true
+            readiness.cancel()
             presented?.dismiss(animated: false)
             presented = nil
         }
@@ -765,6 +846,10 @@ final class LibraryImportDetailsController: UITableViewController {
                 groupIndexes[reason] = groups.count
                 groups.append((reason, [failure.fileName]))
             }
+        }
+        if !outcome.summary.scanFailures.isEmpty {
+            let title = String(format: NSLocalizedString("import.batch.scanFailures", comment: ""), outcome.summary.scanFailures.count)
+            groups.append((title, outcome.summary.scanFailures.map { "\($0.fileName)\n\($0.errorDescription)" }))
         }
         failureGroups = groups
         super.init(style: .insetGrouped)

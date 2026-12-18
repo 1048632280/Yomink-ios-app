@@ -77,6 +77,25 @@ struct ModuleReviewRepository: LibraryRepository {
     var gatedImportFileName: String? = nil
     var missingHashGate: ModuleReviewGate? = nil
 
+    var readerWrites: ReaderWriteQueue { base.readerWrites }
+
+    func fetchGroupCounts() async throws -> LibraryCounts {
+        try await groupReadAttempts?.read()
+        return try await base.fetchGroupCounts()
+    }
+
+    func fetchShelf(scope: LibraryScope, sortOrder: LibrarySettings.SortOrder, includeLatest: Bool) async throws -> ShelfSnapshot {
+        await bookReads?.record(sortOrder)
+        try await groupReadAttempts?.read()
+        try await storageReadAttempts?.read()
+        let snapshot = try await base.fetchShelf(scope: scope, sortOrder: sortOrder, includeLatest: includeLatest)
+        if let storageReadGate {
+            let attempt = await storageReadAttempts?.count
+            if attempt == nil || attempt == 1 { await storageReadGate.wait() }
+        }
+        return snapshot
+    }
+
     func fetchBooks(scope: LibraryScope, sortOrder: LibrarySettings.SortOrder) async throws -> [Book] {
         if let bookReads { await bookReads.record(sortOrder) }
         if let storageReadAttempts { try await storageReadAttempts.read() }
@@ -94,7 +113,7 @@ struct ModuleReviewRepository: LibraryRepository {
         if let missingHashGate { await missingHashGate.wait() }
         return try await base.fetchBooksMissingContentHash()
     }
-    func saveBookContentHash(id: UUID, contentHash: String) async throws {
+    @discardableResult func saveBookContentHash(id: UUID, contentHash: String) async throws -> Bool {
         try await base.saveBookContentHash(id: id, contentHash: contentHash)
     }
 
@@ -134,7 +153,7 @@ struct ModuleReviewRepository: LibraryRepository {
         return try await base.fetchTags(bookID: bookID)
     }
 
-    func createTag(name: String) async throws -> BookTag {
+    func createTag(name: String) async throws -> (tag: BookTag, created: Bool) {
         if let tagCreateGate { await tagCreateGate.wait() }
         return try await base.createTag(name: name)
     }
@@ -237,9 +256,9 @@ struct ModuleReviewRepository: LibraryRepository {
         return try await base.fetchReadingProgress(bookID: bookID)
     }
 
-    func saveReadingProgress(_ progress: ReadingProgress) async throws {
+    func saveReadingProgress(_ progress: ReadingProgress, openedAt: Date? = nil) async throws {
         if let progressSaveGate { await progressSaveGate.wait() }
-        try await base.saveReadingProgress(progress)
+        try await base.saveReadingProgress(progress, openedAt: openedAt)
     }
 
     func fetchReadingHistory(limit: Int) async throws -> [ReadingHistoryItem] {
@@ -297,9 +316,6 @@ struct ModuleReviewRepository: LibraryRepository {
         try await base.saveReaderSettings(settings)
     }
 
-    func markBookOpened(id: UUID, at date: Date) async throws {
-        try await base.markBookOpened(id: id, at: date)
-    }
 
     func insertImportedBook(_ draft: ImportedBookDraft) async throws -> Book {
         if draft.fileName == gatedImportFileName, let importInsertGate {
@@ -307,10 +323,6 @@ struct ModuleReviewRepository: LibraryRepository {
             try Task.checkCancellation()
         }
         return try await base.insertImportedBook(draft)
-    }
-
-    func deleteBook(id: UUID) async throws {
-        try await base.deleteBook(id: id)
     }
 
     func deleteBooks(ids: Set<UUID>) async throws {
@@ -358,4 +370,25 @@ actor GroupWriteEvents {
 actor BookSearchRequests {
     private(set) var values: [String] = []
     func record(_ value: String) { values.append(value) }
+}
+
+extension ImportService {
+    @discardableResult
+    func importFixture(
+        from url: URL, metadata: ImportBookMetadata? = nil,
+        targetGroupID: UUID? = nil, tagIDs: Set<UUID> = []
+    ) async throws -> Book {
+        switch try await importBookCheckingDuplicate(from: url, metadata: metadata, targetGroupID: targetGroupID, tagIDs: tagIDs) {
+        case .imported(let book): return book
+        case .duplicate(let book): throw LibraryRepositoryError.duplicateBookContent(book)
+        }
+    }
+}
+
+extension ReadingRepository {
+    func markBookOpened(id: UUID, at date: Date) async throws {
+        let progress = try await fetchReadingProgress(bookID: id)
+            ?? ReadingProgress(bookID: id, chapterID: nil, chapterOffset: 0, globalProgress: 0)
+        try await saveReadingProgress(progress, openedAt: date)
+    }
 }

@@ -139,7 +139,7 @@ class ReaderV2TestCase: XCTestCase {
             + "第二章 结束\n" + (endingText ?? String(repeating: "最后一章的正文。\n", count: 100))
         try body.write(to: source, atomically: true, encoding: .utf8)
         let repository = GRDBLibraryRepository(database: try (databaseOverride ?? AppDatabase.inMemory()))
-        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository).importBook(from: source)
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository).importFixture(from: source)
         onImported?(book, fixture.fileStore)
         let settings = ReaderSettings(pageMode: mode)
         try await repository.saveReaderSettings(settings)
@@ -155,7 +155,7 @@ class ReaderV2TestCase: XCTestCase {
                 reader.view.frame = window.bounds
                 reader.view.setNeedsLayout()
                 reader.view.layoutIfNeeded()
-                return reader.children.contains { ($0 as? any ReaderContainerProtocol)?.currentPageModel?.isNormal == true }
+                return reader.children.contains { ($0 as? any ReaderContainerProtocol)?.currentPageModel != nil }
             }
         } catch {
             window.isHidden = true
@@ -239,23 +239,25 @@ class ReaderV2TestCase: XCTestCase {
         return max(1, maxY - minY)
     }
 
+    func styledText(_ manager: PaibanManager, text: String, chapterTitle: String) throws -> NSAttributedString {
+        let source = try ReaderTextFilter.readingFilteredText(rules: [], to: text)
+        let result = try try manager.divideText(ReaderTextFilter.readingFilteredText(rules: [], to: source), chapterTitle: chapterTitle, pageSize: CGSize(width: 480, height: 800))
+        let styled = NSMutableAttributedString(string: "")
+        for page in result.pages { styled.append(page.attributedText) }
+        return styled
+    }
+
     func readerV2PageModel(
         pageIndex: Int,
         pageCount: Int,
         chapterIndex: Int = 0
     ) -> ReaderPageModel {
         ReaderPageModel(
-            chapterCount: 1,
+            chapterCount: max(chapterIndex + 1, 1),
             chapterIndex: chapterIndex,
             pageCount: pageCount,
             pageIndex: pageIndex,
-            chapterProgress: ReaderPageCalculator.pageProgress(
-                pageCount: pageCount,
-                pageIndex: pageIndex,
-                progress: 0,
-                usesPageIndex: true
-            ),
-            usesPageIndex: true
+            chapterProgress: Double(pageIndex) / Double(max(pageCount - 1, 1))
         )
     }
 
@@ -278,17 +280,17 @@ class ReaderV2TestCase: XCTestCase {
 
     func readerV2ScrollSection(
         chapterIndex: Int,
-        model: ReaderPageModel
+        model: ReaderPageModel,
+        height: CGFloat = 120
     ) -> ReaderScrollSection {
         let text = "Chapter \(chapterIndex)"
         let attributed = NSAttributedString(string: text)
         return ReaderScrollSection(
             chapterIndex: chapterIndex,
             title: text,
-            items: [attributed],
-            heights: [120],
-            pageModels: [model],
-            fullProgresses: [0]
+            rows: [.init(page: ReaderDivisionPage(attributedText: attributed,
+                displayRange: NSRange(location: 0, length: attributed.length), usedHeight: height),
+                model: model, fullProgress: 0)]
         )
     }
 

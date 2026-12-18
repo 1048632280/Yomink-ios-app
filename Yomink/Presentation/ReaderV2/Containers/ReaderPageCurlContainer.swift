@@ -53,6 +53,11 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
         if colorChanged { invalidateBackPageImages() }
     }
 
+    override func updateWidgetLayout(_ layout: ReaderLayout) {
+        super.updateWidgetLayout(layout)
+        invalidateBackPageImages()
+    }
+
     override func updateWidgetVisibility(_ visibility: ReaderSettings.WidgetVisibility) {
         super.updateWidgetVisibility(visibility)
         invalidateBackPageImages()
@@ -68,42 +73,22 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
     override func display(
         pageModel: ReaderPageModel,
         pageController: ReaderPageViewController,
-        direction: ReaderPageTurnDirection,
-        animated: Bool
+        direction: ReaderPageTurnDirection
     ) {
         synchronizeAppearance(of: pageController)
         setCurrentPageModel(pageModel)
         prunePreparedBackPages(keeping: [ObjectIdentifier(pageController)])
         let transition = beginPageTransition()
-        if animated {
-            let backPage = mirroredBackPage(
-                from: pageController,
-                reservesPage: true,
-                afterScreenUpdates: true
-            )
-            pageViewController.setViewControllers(
-                [pageController, backPage],
-                direction: direction.pageViewControllerDirection,
-                animated: animated
-            ) { [weak self] _ in
-                guard let self, self.finishPageTransition(generation: transition) else { return }
-                self.reservedBackPageIDs.removeAll()
-                self.releaseIdleBackPageReferences()
-                self.refreshPrioritizedReturnGesture()
-                self.scheduleBackPagePreparation(for: pageController, after: 0.18)
-            }
-        } else {
-            pageViewController.setViewControllers(
-                [pageController],
-                direction: direction.pageViewControllerDirection,
-                animated: animated
-            )
-            finishPageTransition(generation: transition)
-            reservedBackPageIDs.removeAll()
-            releaseIdleBackPageReferences()
-            refreshPrioritizedReturnGesture()
-            scheduleBackPagePreparation(for: pageController, after: 0.05)
-        }
+        pageViewController.setViewControllers(
+            [pageController],
+            direction: direction.pageViewControllerDirection,
+            animated: false
+        )
+        finishPageTransition(generation: transition)
+        reservedBackPageIDs.removeAll()
+        releaseIdleBackPageReferences()
+        refreshPrioritizedReturnGesture()
+        scheduleBackPagePreparation(for: pageController, after: 0.05)
     }
 
     override func readerViewControllerBefore(_ viewController: UIViewController) -> UIViewController? {
@@ -127,6 +112,7 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
         super.readerDidFinishPageTurn(in: pageViewController, transitionCompleted: completed)
         reservedBackPageIDs.removeAll()
         isPageCurlTransitionActive = false
+        prunePreparedBackPages(keeping: Set([currentPageController()].compactMap { $0 }.map(ObjectIdentifier.init)))
         releaseIdleBackPageReferences()
         scheduleCurrentBackPagePreparation(after: completed ? 0.22 : 0.08)
     }
@@ -177,16 +163,14 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
 
         return mirroredBackPage(
             from: contentPage,
-            reservesPage: true,
-            afterScreenUpdates: false
+            reservesPage: true
         )
     }
 
     @discardableResult
     private func mirroredBackPage(
         from contentPage: ReaderPageViewController,
-        reservesPage: Bool,
-        afterScreenUpdates: Bool
+        reservesPage: Bool
     ) -> ReaderPageCurlBackViewController {
         let contentID = ObjectIdentifier(contentPage)
         let backPage = idleBackPage(
@@ -198,10 +182,7 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
         backPage.followingPageController = nil
         backPage.apply(backgroundColor: currentTheme.backgroundColor)
         contentPage.view.layoutIfNeeded()
-        backPage.mirror(
-            from: contentPage.view,
-            afterScreenUpdates: afterScreenUpdates
-        )
+        backPage.mirror(from: contentPage.view)
         if backPage.mirroredImage != nil {
             removePreparedBackPageReferences(to: backPage)
             preparedBackPages[contentID] = backPage
@@ -238,13 +219,25 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
     private func releaseIdleBackPageReferences() {
         guard !isPageCurlTransitionActive, !isTransitioning else { return }
         let displayed = Set((pageViewController.viewControllers ?? []).map(ObjectIdentifier.init))
+        let prepared = Set(preparedBackPages.values.map(ObjectIdentifier.init))
         for page in backPagePool {
             let id = ObjectIdentifier(page)
             guard !displayed.contains(id), !reservedBackPageIDs.contains(id),
                   page.parent == nil, page.viewIfLoaded?.superview == nil else { continue }
             page.sourcePageController = nil
             page.followingPageController = nil
+            if !prepared.contains(id) { page.clearMirroredImage() }
         }
+    }
+
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        scheduledBackPagePreparationToken += 1
+        preparedBackPages.removeAll()
+        if !isTransitioning && !isPageCurlTransitionActive { reservedBackPageIDs.removeAll() }
+        releaseIdleBackPageReferences()
+        backPagePool.removeAll { $0.mirroredImage == nil && $0.parent == nil
+            && !reservedBackPageIDs.contains(ObjectIdentifier($0)) }
     }
 
     private func scheduleCurrentBackPagePreparation(after delay: TimeInterval = 0.08) {
@@ -298,8 +291,7 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
         prunePreparedBackPages(keeping: [contentID])
         mirroredBackPage(
             from: contentPage,
-            reservesPage: false,
-            afterScreenUpdates: false
+            reservesPage: false
         )
         releaseIdleBackPageReferences()
     }
@@ -397,10 +389,7 @@ final class ReaderPageCurlBackViewController: UIViewController {
         imageView.image = nil
     }
 
-    func mirror(
-        from source: UIView,
-        afterScreenUpdates: Bool = false
-    ) {
+    func mirror(from source: UIView) {
         loadViewIfNeeded()
         source.layoutIfNeeded()
         let bounds = source.bounds
@@ -420,7 +409,7 @@ final class ReaderPageCurlBackViewController: UIViewController {
             context.fill(bounds)
             let didDraw = source.drawHierarchy(
                 in: bounds,
-                afterScreenUpdates: afterScreenUpdates
+                afterScreenUpdates: false
             )
             if !didDraw {
                 source.layer.render(in: context.cgContext)

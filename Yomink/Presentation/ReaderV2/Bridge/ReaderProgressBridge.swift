@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 struct ReaderProgressBridge: Sendable {
@@ -7,8 +8,7 @@ struct ReaderProgressBridge: Sendable {
     func record(from progress: ReadingProgress?) -> ReaderRecord {
         guard let progress,
               progress.bookID == book.id else {
-            let title = chapters.first?.title ?? ""
-            return ReaderRecord(chapterIndex: 0, progress: 0, chapterTitle: title)
+            return ReaderRecord(chapterIndex: 0)
         }
 
         guard let chapterID = progress.chapterID,
@@ -25,17 +25,13 @@ struct ReaderProgressBridge: Sendable {
         return ReaderRecord(
             chapterIndex: index,
             progress: chapterProgress,
-            chapterTitle: chapter.title,
-            pageIndex: progress.pageIndex,
-            pageCount: progress.pageCount,
-            usesPageIndex: progress.usesPageIndex,
             originalByteOffset: Int(progress.chapterOffset)
         )
     }
 
     private func recordFromGlobalProgress(_ globalProgress: Double) -> ReaderRecord {
         guard chapters.isEmpty == false else {
-            return ReaderRecord(chapterIndex: 0, progress: 0, chapterTitle: "")
+            return ReaderRecord(chapterIndex: 0)
         }
 
         let totalByteLength = max(chapters.last?.endOffset ?? 1, 1)
@@ -54,7 +50,6 @@ struct ReaderProgressBridge: Sendable {
                 offset: chapterOffset,
                 byteLength: chapter.byteLength
             ),
-            chapterTitle: chapter.title,
             originalByteOffset: chapterOffset
         )
     }
@@ -64,45 +59,23 @@ struct ReaderProgressBridge: Sendable {
             let length = chapters[pageModel.chapterIndex].byteLength
             return Self.progress(offset: min(max(offset, 0), max(length - 1, 0)), byteLength: length)
         }
-        return ReaderPageCalculator.pageProgress(
-            pageCount: pageModel.pageCount,
-            pageIndex: pageModel.pageIndex,
-            progress: pageModel.chapterProgress,
-            usesPageIndex: pageModel.usesPageIndex
-        )
+        return pageModel.chapterProgress
     }
 
     func readingProgress(from pageModel: ReaderPageModel) -> ReadingProgress? {
-        guard pageModel.isNormal,
-              chapters.indices.contains(pageModel.chapterIndex) else {
-            return nil
-        }
+        guard chapters.indices.contains(pageModel.chapterIndex) else { return nil }
         let chapter = chapters[pageModel.chapterIndex]
-        let normalizedProgress = ReaderPageCalculator.pageProgress(
-            pageCount: pageModel.pageCount,
-            pageIndex: pageModel.pageIndex,
-            progress: pageModel.chapterProgress,
-            usesPageIndex: pageModel.usesPageIndex
-        )
-        // 新版页面始终使用原文锚点；旧页面模型保留兼容回退。
         let offset = pageModel.originalByteOffset.map {
             min(max($0, 0), max(chapter.byteLength - 1, 0))
         } ?? Self.offset(
-            progress: normalizedProgress,
+            progress: pageModel.chapterProgress,
             byteLength: chapter.byteLength
         )
         let totalByteLength = max(chapters.last?.endOffset ?? chapter.endOffset, 1)
         let absoluteOffset = chapter.startOffset + offset
-        let globalProgress = min(max(Double(absoluteOffset) / Double(totalByteLength), 0), 1)
         return ReadingProgress(
-            bookID: book.id,
-            chapterID: chapter.id,
-            chapterOffset: Int64(offset),
-            globalProgress: globalProgress,
-            pageIndex: pageModel.pageIndex,
-            pageCount: pageModel.pageCount,
-            usesPageIndex: pageModel.usesPageIndex,
-            paginationSignature: nil
+            bookID: book.id, chapterID: chapter.id, chapterOffset: Int64(offset),
+            globalProgress: Double(absoluteOffset) / Double(totalByteLength)
         )
     }
 
@@ -122,47 +95,57 @@ struct ReaderProgressBridge: Sendable {
     }
 }
 
-
-/// 正在写入的快照完成后只保存最新待写进度；退出等待整轮落盘，首次打开登记仅在成功后确认。
 @MainActor
-final class ReaderProgressWriter {
-    private let repository: any LibraryRepository
-    private let openedAt: Date
-    private var lastSavedProgress: ReadingProgress?
-    private var didRecordOpenHistory = false
-    private var pending: Task<Void, Error>?
-    private var latestProgress: ReadingProgress?
+final class GlobalReaderSettingsModel: ObservableObject {
+    @Published private(set) var settings = ReaderSettings.default
+    @Published private(set) var isLoaded = false
+    @Published private(set) var isLoading = false
+    @Published private(set) var loadError: String?
+    @Published var saveError: String?
+    private let repository: any ReadingRepository
+    var onSaveFailure: ((ReaderSettings?, String) -> Void)?
 
-    init(repository: any LibraryRepository, openedAt: Date) {
+    init(repository: any ReadingRepository, initialSettings: ReaderSettings? = nil) {
         self.repository = repository
-        self.openedAt = openedAt
+        if let initialSettings {
+            settings = initialSettings
+            isLoaded = true
+        }
     }
 
-    @discardableResult
-    func save(_ progress: ReadingProgress) -> Task<Void, Error> {
-        latestProgress = progress
-        // 所有调用者等待同一个写入任务，被覆盖的快照不提前报告完成。
-        if let pending { return pending }
-        let writing = Task {
-            defer { pending = nil }
-            while let progress = latestProgress {
-                latestProgress = nil
-                do {
-                    if lastSavedProgress != progress {
-                        try await repository.saveReadingProgress(progress)
-                        lastSavedProgress = progress
-                    }
-                    if !didRecordOpenHistory {
-                        try await repository.markBookOpened(id: progress.bookID, at: openedAt)
-                        didRecordOpenHistory = true
-                    }
-                } catch {
-                    // 新快照仍可继续尝试；最后一次失败交给全部等待者，后续保存可重新发起。
-                    if latestProgress == nil { throw error }
-                }
-            }
-        }
-        pending = writing
-        return writing
+    func load() async {
+        guard !isLoaded, !isLoading else { return }
+        isLoading = true
+        loadError = nil
+        defer { isLoading = false }
+        do {
+            await waitForPendingSaves()
+            let value = try await repository.fetchReaderSettings()
+            try Task.checkCancellation()
+            settings = value
+            isLoaded = true
+        } catch is CancellationError {
+        } catch { loadError = error.localizedDescription }
     }
+
+    func change(_ value: ReaderSettings) {
+        changeNormalized(value.normalized)
+    }
+
+    func changeNormalized(_ snapshot: ReaderSettings) {
+        guard isLoaded, snapshot != settings else { return }
+        let baseline = settings
+        settings = snapshot
+        repository.readerWrites.saveSettings(snapshot, baseline: baseline, repository: repository) { [self] restored, message in
+            if let restored { settings = restored }
+            saveError = message
+            onSaveFailure?(restored, message)
+        }
+    }
+
+    static func waitForPendingSaves(repository: any ReadingRepository) async {
+        await repository.readerWrites.waitForSettings()
+    }
+
+    func waitForPendingSaves() async { await Self.waitForPendingSaves(repository: repository) }
 }

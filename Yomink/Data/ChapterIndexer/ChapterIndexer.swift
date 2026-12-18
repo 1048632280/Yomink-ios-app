@@ -57,7 +57,7 @@ struct ChapterIndexer: Sendable {
             in: text
         )
 
-        let prefixIndices = candidates.indices.filter { $0 < bodyCandidateIndex }
+        let prefixIndices = candidates.startIndex..<bodyCandidateIndex
         Self.appendRegexChapters(
             from: prefixIndices,
             candidates: candidates,
@@ -81,7 +81,7 @@ struct ChapterIndexer: Sendable {
             )
         }
 
-        let suffixIndices = candidates.indices.filter { $0 > bodyCandidateIndex }
+        let suffixIndices = (bodyCandidateIndex + 1)..<candidates.endIndex
         Self.appendRegexChapters(
             from: suffixIndices,
             candidates: candidates,
@@ -116,24 +116,6 @@ struct ChapterIndexer: Sendable {
 
     private static func appendRegexChapters(
         from indices: Range<Array<ChapterCandidate>.Index>,
-        candidates: [ChapterCandidate],
-        totalByteLength: Int,
-        to chapters: inout [ImportedChapterDraft]
-    ) {
-        for index in indices {
-            let endOffset = candidates.indices.contains(index + 1)
-                ? candidates[index + 1].startOffset
-                : totalByteLength
-            Self.appendRegexChapter(
-                candidate: candidates[index],
-                endOffset: endOffset,
-                to: &chapters
-            )
-        }
-    }
-
-    private static func appendRegexChapters(
-        from indices: [Array<ChapterCandidate>.Index],
         candidates: [ChapterCandidate],
         totalByteLength: Int,
         to chapters: inout [ImportedChapterDraft]
@@ -440,7 +422,10 @@ struct ChapterIndexer: Sendable {
         )
 
         let scalars = text.unicodeScalars
-        var boundaries: [FallbackBoundary] = []
+        // 先选目标窗口内的候选，其次依次比较标点优先级、距离、同距离取靠后的边界。
+        var best: (index: String.Index, offset: Int)?
+        var bestScore: (Int, Int, Int, Int)?
+        let minimum = startOffset + fallbackMinimumChapterByteLength
         var hardFallbackIndex = startIndex
         var hardFallbackOffset = startOffset
         var index = startIndex
@@ -460,16 +445,31 @@ struct ChapterIndexer: Sendable {
             }
 
             if let priority = fallbackBoundaryPriority(for: character) {
-                let boundary = Self.fallbackBoundary(
-                    nextIndex: nextIndex,
-                    nextOffset: nextOffset,
-                    priority: priority,
-                    scanEndOffset: scanEndOffset,
-                    rangeEndOffset: rangeEndOffset,
-                    in: text
-                )
-                if String.Index(boundary.index, within: text) != nil {
-                    boundaries.append(FallbackBoundary(index: boundary.index, offset: boundary.offset, priority: priority))
+                let boundary: (index: String.Index, offset: Int)
+                if priority == fallbackLineBreakPriority {
+                    // 连续换行只在最后一个标量参与选点，不能从每个换行重复扫描到串尾。
+                    if nextIndex < scalars.endIndex,
+                       isLineBreakScalar(scalars[nextIndex]),
+                       nextOffset + utf8ByteLength(of: scalars[nextIndex]) <= scanEndOffset {
+                        index = nextIndex
+                        offset = nextOffset
+                        continue
+                    }
+                    boundary = (nextIndex, nextOffset)
+                } else {
+                    boundary = boundaryAfterTrailingClosers(from: nextIndex, offset: nextOffset,
+                        scanEndOffset: scanEndOffset, rangeEndOffset: rangeEndOffset, in: text)
+                }
+                if boundary.offset >= minimum,
+                   hasAcceptableTrailingLength(after: boundary.offset, rangeEndOffset: rangeEndOffset),
+                   String.Index(boundary.index, within: text) != nil {
+                    let distance = abs(boundary.offset - targetOffset)
+                    let score = (distance <= fallbackBoundarySearchWindowByteLength ? 0 : 1,
+                                 priority, distance, -boundary.offset)
+                    if bestScore.map({ score < $0 }) ?? true {
+                        bestScore = score
+                        best = boundary
+                    }
                 }
             }
 
@@ -477,31 +477,7 @@ struct ChapterIndexer: Sendable {
             offset = nextOffset
         }
 
-        if let boundary = Self.bestFallbackBoundary(
-            in: boundaries,
-            lowerOffset: max(
-                startOffset + fallbackMinimumChapterByteLength,
-                targetOffset - fallbackBoundarySearchWindowByteLength
-            ),
-            upperOffset: min(
-                scanEndOffset,
-                targetOffset + fallbackBoundarySearchWindowByteLength
-            ),
-            targetOffset: targetOffset,
-            rangeEndOffset: rangeEndOffset
-        ) {
-            return (boundary.index, boundary.offset)
-        }
-
-        if let boundary = Self.bestFallbackBoundary(
-            in: boundaries,
-            lowerOffset: startOffset + fallbackMinimumChapterByteLength,
-            upperOffset: scanEndOffset,
-            targetOffset: targetOffset,
-            rangeEndOffset: rangeEndOffset
-        ) {
-            return (boundary.index, boundary.offset)
-        }
+        if let best { return best }
 
         while hardFallbackIndex > startIndex, String.Index(hardFallbackIndex, within: text) == nil {
             hardFallbackIndex = scalars.index(before: hardFallbackIndex)
@@ -509,63 +485,6 @@ struct ChapterIndexer: Sendable {
         }
         if hardFallbackOffset > startOffset {
             return (hardFallbackIndex, hardFallbackOffset)
-        }
-
-        return (index, offset)
-    }
-
-    private static func fallbackBoundary(
-        nextIndex: String.Index,
-        nextOffset: Int,
-        priority: Int,
-        scanEndOffset: Int,
-        rangeEndOffset: Int,
-        in text: String
-    ) -> (index: String.Index, offset: Int) {
-        if priority == fallbackLineBreakPriority {
-            return Self.boundaryAfterFollowingLineBreaks(
-                from: nextIndex,
-                offset: nextOffset,
-                scanEndOffset: scanEndOffset,
-                rangeEndOffset: rangeEndOffset,
-                in: text
-            )
-        }
-
-        return Self.boundaryAfterTrailingClosers(
-            from: nextIndex,
-            offset: nextOffset,
-            scanEndOffset: scanEndOffset,
-            rangeEndOffset: rangeEndOffset,
-            in: text
-        )
-    }
-
-    private static func boundaryAfterFollowingLineBreaks(
-        from startIndex: String.Index,
-        offset startOffset: Int,
-        scanEndOffset: Int,
-        rangeEndOffset: Int,
-        in text: String
-    ) -> (index: String.Index, offset: Int) {
-        let scalars = text.unicodeScalars
-        var index = startIndex
-        var offset = startOffset
-
-        while index < text.endIndex {
-            let character = scalars[index]
-            guard isLineBreakScalar(character) else {
-                break
-            }
-
-            let nextIndex = scalars.index(after: index)
-            let nextOffset = offset + utf8ByteLength(of: character)
-            guard nextOffset <= scanEndOffset, nextOffset <= rangeEndOffset else {
-                break
-            }
-
-            index = nextIndex
-            offset = nextOffset
         }
 
         return (index, offset)
@@ -601,38 +520,6 @@ struct ChapterIndexer: Sendable {
         return (index, offset)
     }
 
-    private static func bestFallbackBoundary(
-        in boundaries: [FallbackBoundary],
-        lowerOffset: Int,
-        upperOffset: Int,
-        targetOffset: Int,
-        rangeEndOffset: Int
-    ) -> FallbackBoundary? {
-        for priority in fallbackBoundaryPriorities {
-            let candidates = boundaries.filter {
-                $0.priority == priority
-                    && $0.offset >= lowerOffset
-                    && $0.offset <= upperOffset
-                    && Self.hasAcceptableTrailingLength(
-                        after: $0.offset,
-                        rangeEndOffset: rangeEndOffset
-                    )
-            }
-            if let candidate = candidates.min(by: { lhs, rhs in
-                let lhsDistance = abs(lhs.offset - targetOffset)
-                let rhsDistance = abs(rhs.offset - targetOffset)
-                if lhsDistance == rhsDistance {
-                    return lhs.offset > rhs.offset
-                }
-                return lhsDistance < rhsDistance
-            }) {
-                return candidate
-            }
-        }
-
-        return nil
-    }
-
     private static func fallbackBoundaryPriority(for scalar: UnicodeScalar) -> Int? {
         if isLineBreakScalar(scalar) { return fallbackLineBreakPriority }
         switch scalar.value {
@@ -663,10 +550,11 @@ struct ChapterIndexer: Sendable {
         }
 
         var mergedChapters = chapters
-        let trailingEndOffset = trailingChapter.endOffset
-        let previousIndex = mergedChapters.index(before: mergedChapters.index(before: mergedChapters.endIndex))
-        mergedChapters[previousIndex].endOffset = trailingEndOffset
         mergedChapters.removeLast()
+        let previous = mergedChapters.removeLast()
+        mergedChapters.append(ImportedChapterDraft(id: previous.id, title: previous.title,
+            startOffset: previous.startOffset, endOffset: trailingChapter.endOffset,
+            sortOrder: previous.sortOrder, source: previous.source))
         return mergedChapters
     }
 
@@ -757,12 +645,6 @@ struct ChapterIndexer: Sendable {
     private static let fallbackSentenceEndingPriority = 1
     private static let fallbackSemicolonPriority = 2
     private static let fallbackCommaPriority = 3
-    private static let fallbackBoundaryPriorities = [
-        fallbackLineBreakPriority,
-        fallbackSentenceEndingPriority,
-        fallbackSemicolonPriority,
-        fallbackCommaPriority
-    ]
     private static let fallbackSentenceEndingScalarValues: Set<UInt32> = [
         0x0021,
         0x002E,
@@ -825,10 +707,4 @@ private struct ChapterCandidate {
     let startOffset: Int
     let lineStartIndex: String.Index
     let kind: Kind
-}
-
-private struct FallbackBoundary {
-    let index: String.Index
-    let offset: Int
-    let priority: Int
 }

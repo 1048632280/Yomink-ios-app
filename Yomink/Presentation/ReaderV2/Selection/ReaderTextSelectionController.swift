@@ -161,13 +161,7 @@ final class ReaderTextSelectionController: NSObject, UIGestureRecognizerDelegate
             return
         }
 
-        let orderedRects = rects.sorted {
-            if abs($0.minY - $1.minY) > 1 {
-                return $0.minY < $1.minY
-            }
-            return $0.minX < $1.minX
-        }
-        overlayView?.update(rects: orderedRects)
+        overlayView?.update(rects: rects)
     }
 
     private func handlePan(
@@ -232,19 +226,11 @@ final class ReaderTextSelectionController: NSObject, UIGestureRecognizerDelegate
     private func showMenu(animated: Bool) {
         guard fixedSelectionBoundary == nil,
               let selectedTextView,
-              let selectedRange,
+              let targetRect = overlayView?.menuTargetRect,
               let menuResponder else {
             return
         }
 
-        let rects = selectedTextView.textRects(for: selectedRange)
-        guard rects.isEmpty == false else {
-            return
-        }
-
-        let targetRect = rects.reduce(rects[0]) { partial, rect in
-            partial.union(rect)
-        }
         let menu = UIMenuController.shared
         menu.menuItems = menuItems
         menuResponder.becomeFirstResponder()
@@ -307,6 +293,7 @@ final class ReaderTextSelectionController: NSObject, UIGestureRecognizerDelegate
 @MainActor
 final class ReaderSelectionMagnifierView: UIView {
     private var snapshotImage: UIImage?
+    private var snapshotRenderer: (size: CGSize, scale: CGFloat, renderer: UIGraphicsImageRenderer)?
     private let magnification: CGFloat = 1.5
     private let lensInset: CGFloat = 4
 
@@ -364,11 +351,17 @@ final class ReaderSelectionMagnifierView: UIView {
     }
 
     private func renderSnapshot(sourceView: UIView, sourcePoint: CGPoint) -> UIImage {
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = UIScreen.main.scale
-        format.opaque = false
-
-        let renderer = UIGraphicsImageRenderer(size: bounds.size, format: format)
+        let scale = sourceView.window?.screen.scale ?? UIScreen.main.scale
+        let renderer: UIGraphicsImageRenderer
+        if let cached = snapshotRenderer, cached.size == bounds.size, cached.scale == scale {
+            renderer = cached.renderer
+        } else {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = scale
+            format.opaque = false
+            renderer = UIGraphicsImageRenderer(size: bounds.size, format: format)
+            snapshotRenderer = (bounds.size, scale, renderer)
+        }
         return renderer.image { rendererContext in
             let lensRect = bounds.insetBy(dx: lensInset, dy: lensInset)
             UIBezierPath(ovalIn: lensRect).addClip()

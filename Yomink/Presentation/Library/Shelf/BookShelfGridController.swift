@@ -33,7 +33,7 @@ class BookShelfGridController: UICollectionViewController, UICollectionViewDeleg
     private var selectionPress: UILongPressGestureRecognizer?
     private let gridLayout = UICollectionViewFlowLayout()
     private var rowHeights: [CGFloat] = []
-    private var titleHeights: [String: CGFloat] = [:]
+    private var titleHeights: [UUID: CGFloat] = [:]
     private var layoutCategory: UIContentSizeCategory?
 
     init() { super.init(collectionViewLayout: gridLayout) }
@@ -94,30 +94,39 @@ class BookShelfGridController: UICollectionViewController, UICollectionViewDeleg
             let metrics = BookShelfGridTextMetrics(width: contentWidth, traits: traitCollection)
             let standardHeight = contentWidth / BookCoverStyle.aspectRatio + 12 + metrics.maximumTitleHeight + metrics.progressHeight
             gridLayout.itemSize = CGSize(width: width, height: standardHeight)
-            rebuildRowHeights()
+            updateRowHeights(IndexSet(integersIn: 0..<((renderedBooks.count + 2) / 3)))
             gridLayout.invalidateLayout()
         }
     }
 
-    private func rebuildRowHeights() {
+    private func updateRowHeights(_ rows: IndexSet) {
+        let count = (renderedBooks.count + 2) / 3
+        if rowHeights.count > count { rowHeights.removeLast(rowHeights.count - count) }
+        if rowHeights.count < count { rowHeights.append(contentsOf: repeatElement(0, count: count - rowHeights.count)) }
+        guard !rows.isEmpty else { return }
         let width = max(1, gridLayout.itemSize.width - 2 * BookGridStyle.coverHorizontalInset)
         let metrics = BookShelfGridTextMetrics(width: width, traits: traitCollection)
         let label = UILabel()
         label.font = metrics.titleFont
         label.numberOfLines = 2
         label.lineBreakMode = .byTruncatingTail
-        rowHeights = stride(from: 0, to: renderedBooks.count, by: 3).map { start in
-            let height = renderedBooks[start..<min(start + 3, renderedBooks.count)].map { book -> CGFloat in
+        for row in rows {
+            let start = row * 3
+            var height: CGFloat = 0
+            for book in renderedBooks[start..<min(start + 3, renderedBooks.count)] {
+                if let cached = titleHeights[book.id] {
+                    height = max(height, cached)
+                    continue
+                }
                 let title = book.title.trimmingCharacters(in: .whitespacesAndNewlines)
                 let displayed = title.isEmpty ? NSLocalizedString("library.untitledBook", comment: "") : title
-                if let cached = titleHeights[displayed] { return cached }
                 label.text = displayed
                 let measured = min(metrics.maximumTitleHeight, ceil(label.sizeThatFits(
                     CGSize(width: width, height: .greatestFiniteMagnitude)).height))
-                titleHeights[displayed] = measured
-                return measured
-            }.max() ?? 0
-            return width / BookCoverStyle.aspectRatio + 12 + height + metrics.progressHeight
+                titleHeights[book.id] = measured
+                height = max(height, measured)
+            }
+            rowHeights[row] = width / BookCoverStyle.aspectRatio + 12 + height + metrics.progressHeight
         }
     }
 
@@ -152,25 +161,22 @@ class BookShelfGridController: UICollectionViewController, UICollectionViewDeleg
               renderedBooks != next.books || renderedContext != next.positionContext else { return }
         let sameContext = renderedContext == next.positionContext
         guard !sameContext || !isInteracting else { return }
-        let displayed = next.books
-        let previousIDs = renderedBooks.map(\.id)
-        let nextIDs = displayed.map(\.id)
-        let retained = Set(previousIDs)
-        let isInsertion = !previousIDs.isEmpty && nextIDs.count > previousIDs.count
-            && nextIDs.filter { retained.contains($0) } == previousIDs
-        var snapshot = NSDiffableDataSourceSnapshot<Int, UUID>()
-        snapshot.appendSections([0])
-        snapshot.appendItems(displayed.map(\.id))
-        snapshot.reconfigureItems(displayed.filter { retained.contains($0.id) && booksByID[$0.id] != $0 }.map(\.id))
-        let animates = sameContext && !isInsertion && !UIAccessibility.isReduceMotionEnabled && collectionView.window != nil
-        renderedBooks = displayed
-        let previousRowHeights = rowHeights
-        rebuildRowHeights()
-        if rowHeights != previousRowHeights { gridLayout.invalidateLayout() }
+        let update = ShelfBookUpdate(previous: renderedBooks, lookup: booksByID, next: next.books)
+        let animates = sameContext && !update.isInsertion && !UIAccessibility.isReduceMotionEnabled && collectionView.window != nil
+        if !update.changedRows.isEmpty || renderedBooks.count != next.books.count {
+            for book in renderedBooks where update.lookup[book.id]?.title != book.title {
+                titleHeights[book.id] = nil
+            }
+            renderedBooks = next.books
+            updateRowHeights(update.changedRows)
+            gridLayout.invalidateLayout()
+        } else {
+            renderedBooks = next.books
+        }
         renderedContext = next.positionContext
-        booksByID = Dictionary(uniqueKeysWithValues: displayed.map { ($0.id, $0) })
+        booksByID = update.lookup
         isApplyingBooks = true
-        source.apply(snapshot, animatingDifferences: animates) { [weak self] in
+        source.apply(update.snapshot, animatingDifferences: animates) { [weak self] in
             guard let self else { return }
             self.isApplyingBooks = false
             self.refreshVisibleCells()

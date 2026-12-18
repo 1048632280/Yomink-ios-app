@@ -11,6 +11,12 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
     func testStorageLoadingAndLoadedContentKeepSameNativeListAndNavigation() async throws {
         let fixture = try makeFileBackedBookFixture()
         let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: base)
+        for i in 0..<2 {
+            let source = fixture.fileStore.applicationSupportURL.appendingPathComponent("统计\(i).txt")
+            try Data("第一章\n统计正文 \(i)".utf8).write(to: source)
+            try await service.importFixture(from: source)
+        }
         let gate = ModuleReviewGate()
         addTeardownBlock { await gate.release() }
         let repository = ModuleReviewRepository(base: base, storageReadGate: gate)
@@ -35,12 +41,38 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         }
         await gate.release()
         try await waitForImportUI {
-            if let table = list as? UITableView { return table.numberOfSections >= 3 }
-            return ((list as? UICollectionView)?.numberOfSections ?? 0) >= 3
+            // 第三区域加载中只有筛选器和占位行，统计成功后应出现两本独立的书。
+            if let table = list as? UITableView { return table.numberOfSections == 3 && table.numberOfRows(inSection: 2) == 3 }
+            guard let collection = list as? UICollectionView else { return false }
+            return collection.numberOfSections == 3 && collection.numberOfItems(inSection: 2) == 3
         }
         XCTAssertTrue(lists(host.view).contains { $0 === list }, "统计完成应在原列表内展示，不能更换整个页面")
         XCTAssertEqual(navigation.viewControllers.count, 1)
         XCTAssertTrue(navigation.topViewController === host)
+    }
+
+    @MainActor
+    func testSettingsAndStorageShareOneScanUntilExplicitRefresh() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let attempts = StartupSettingsReads()
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: base, storageReadGate: gate, storageReadAttempts: attempts)
+        let loader = StorageUsageLoader(repository: delayed, fileStore: fixture.fileStore)
+        let summary = Task { try await loader.load() }
+        try await waitForReviewGate(gate)
+        let model = StorageManagementModel(repository: delayed, fileStore: fixture.fileStore, loader: loader)
+        model.refresh()
+        await gate.release()
+        _ = try await summary.value
+        try await waitForImportUI { !model.isLoading && model.snapshot != nil }
+        _ = try await loader.load()
+        let sharedReads = await attempts.count
+        XCTAssertEqual(sharedReads, 1)
+        await model.reloadStorage()
+        let refreshedReads = await attempts.count
+        XCTAssertEqual(refreshedReads, 2)
     }
 
     @MainActor
@@ -74,7 +106,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         let old = Task { await model.reloadStorage() }
         try await waitForReviewGate(gate)
         _ = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         await model.reloadStorage()
         XCTAssertEqual(model.snapshot?.bookCount, 1)
         await gate.release()
@@ -93,7 +125,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let gate = ModuleReviewGate()
         addTeardownBlock { await gate.release() }
         let delayed = ModuleReviewRepository(base: repository, deletionGate: gate)
@@ -117,11 +149,11 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         try await repository.markBookOpened(id: book.id, at: Date())
         let secondSource = fixture.fileStore.contentURL(for: fixture.book.id).deletingLastPathComponent().appendingPathComponent("另一本.txt")
         try "第一章\n另一本书的正文。".write(to: secondSource, atomically: true, encoding: .utf8)
-        let secondBook = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository).importBook(from: secondSource)
+        let secondBook = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository).importFixture(from: secondSource)
         try await repository.markBookOpened(id: secondBook.id, at: Date())
         let gate = ModuleReviewGate()
         addTeardownBlock { await gate.release() }
@@ -178,7 +210,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: base)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         try await base.markBookOpened(id: book.id, at: Date())
         let deleteGate = ModuleReviewGate()
         let clearGate = ModuleReviewGate()
@@ -216,7 +248,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         try await repository.markBookOpened(id: book.id, at: Date())
         let model = ReadingHistoryModel(repository: repository)
         await model.reload()
@@ -277,7 +309,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         try await repository.markBookOpened(id: book.id, at: Date())
         let model = ReadingHistoryModel(repository: ModuleReviewRepository(base: repository, failsHistoryDelete: true))
         await model.reload()
@@ -312,7 +344,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
             ("搜索", AnyView(GlobalBookSearchView(repository: repository, sortOrder: .lastReadAt, onOpenBook: { _ in }))),
             ("导入编辑", AnyView(ImportBookEditPage(preview: ImportBookPreview(sourceURL: fixture.fileStore.contentURL(for: fixture.book.id),
                                                                              fileName: "测试.txt", title: "测试", author: nil, intro: nil),
-                                                 importService: service, repository: repository, onImported: {}, onOpenExistingBook: { _ in })))
+                                                 importService: service, repository: repository, onCommitted: {}, onImported: {}, onOpenExistingBook: { _ in })))
         ]
         func descendants(_ controller: UIViewController) -> [UIViewController] {
             [controller] + controller.children.flatMap { descendants($0) }
@@ -554,7 +586,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: base)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let gate = ModuleReviewGate()
         addTeardownBlock { await gate.release() }
         let delayed = ModuleReviewRepository(base: base, searchHistoryGate: gate, failsSearchHistorySave: true)
@@ -576,7 +608,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: base)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id),
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id),
                 metadata: ImportBookMetadata(title: "斗罗大陆", author: nil, intro: nil))
         let gate = ModuleReviewGate()
         addTeardownBlock { await gate.release() }
@@ -728,7 +760,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
     @MainActor
     func testFirstAndLastGroupUseFadeInsteadOfHorizontalAutomaticAnimation() async throws {
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
-        let model = LibraryGroupsModel(repository: repository, initialSnapshot: ([], []), onGroupsChanged: { _ in })
+        let model = LibraryGroupsModel(repository: repository, initialSnapshot: ([], LibraryCounts()), onGroupsChanged: { _ in })
         let controller = GroupAnimationTestController(model: model)
         controller.loadViewIfNeeded()
         let table = try XCTUnwrap(controller.tableView as? GroupAnimationTestTable)
@@ -823,16 +855,13 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
 
     @MainActor
     func testGroupPageStartsWithLibrarySnapshotAndRetainsItDuringFailedRefresh() async throws {
-        let fixture = makeBookFixture()
         let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let first = try await base.createGroup(name: "A")
         let second = try await base.createGroup(name: "B")
-        var groupedBook = fixture.book
-        groupedBook.groupID = first.id
-        let initialBooks = [groupedBook, makeBookFixture().book]
+        let counts = LibraryCounts(groups: [first.id: 1], ungrouped: 1)
         let attempts = StartupSettingsReads(failsFirst: true)
         let delayed = ModuleReviewRepository(base: base, groupReadAttempts: attempts)
-        let model = LibraryGroupsModel(repository: delayed, initialSnapshot: ([first, second], initialBooks),
+        let model = LibraryGroupsModel(repository: delayed, initialSnapshot: ([first, second], counts),
             onGroupsChanged: { _ in })
         XCTAssertTrue(model.hasLoadedData, "入场前已有完整快照，加号和列表无需等待重查")
         XCTAssertEqual(model.groups.map(\.id), [first.id, second.id])
@@ -856,7 +885,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         _ = try await repository.createGroup(name: "A")
         _ = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let delayed = ModuleReviewRepository(base: repository, groupReadAttempts: StartupSettingsReads(failsFirst: true))
         let model = LibraryGroupsModel(repository: delayed, onGroupsChanged: { _ in })
         await model.load()
@@ -1054,7 +1083,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         settings.autoHideStatusBar = false
         try await repository.saveReaderSettings(settings)
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         var hidden = false
         let reader = ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: repository,
             onClose: {}, onStatusBarHiddenChange: { hidden = $0 })
@@ -1073,7 +1102,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         }
         try await waitForImportUI {
             reader.view.layoutIfNeeded()
-            return reader.children.contains { ($0 as? any ReaderContainerProtocol)?.currentPageModel?.isNormal == true }
+            return reader.children.contains { ($0 as? any ReaderContainerProtocol)?.currentPageModel != nil }
         }
         XCTAssertFalse(hidden)
         let menu = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? ReaderV2MenuView }.first)
@@ -1102,12 +1131,25 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
     @MainActor
     func testDisplayOnlySettingsAvoidBookReloadAndQueuedSortStillReloads() async throws {
         let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        func insertBook(_ time: TimeInterval) async throws -> Book {
+            let id = UUID()
+            return try await base.insertImportedBook(ImportedBookDraft(
+                id: id, title: "排序 \(time)", author: nil, intro: nil, fileName: "\(id).txt",
+                fileSize: 10, encoding: "utf-8", wordCount: 10, contentHash: id.uuidString, chapters: [],
+                importedAt: Date(timeIntervalSince1970: time), sourcePath: "Books/\(id)/content.txt"
+            ))
+        }
+        let first = try await insertBook(100)
+        let second = try await insertBook(200)
+        try await base.markBookOpened(id: first.id, at: second.importedAt.addingTimeInterval(1))
         let reads = LibraryBookReads()
         let writes = LibrarySettingsWrites()
         let repository = ModuleReviewRepository(base: base, bookReads: reads, librarySettingsWrites: writes)
         let model = LibraryViewModel()
         await model.loadBooks(repository: repository, scope: .all)
         let initialReads = await reads.sorts.count
+        XCTAssertEqual(initialReads, 1)
+        XCTAssertEqual(model.books.map(\.id), [first.id, second.id])
         var preferences = model.settings
         preferences.appearance = .dark
         preferences.viewMode = .grid
@@ -1132,12 +1174,13 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         for _ in 0..<500 {
             let sorts = await reads.sorts
             let count = await writes.count
-            if count == 3, sorts.count == initialReads + 2 { break }
+            if count == 3, sorts.count == initialReads + 1, model.snapshot?.sortOrder == .importedAt { break }
             try await Task.sleep(nanoseconds: 10_000_000)
         }
         let sorts = await reads.sorts
-        XCTAssertEqual(sorts.count, initialReads + 2, "排序变更只重读当前列表和全书列表，后续外观修改不能漏掉它")
-        XCTAssertEqual(Array(sorts.suffix(2)), [.importedAt, .importedAt])
+        XCTAssertEqual(sorts.count, initialReads + 1, "排序只刷新一次当前范围，后续外观修改不能漏掉它")
+        XCTAssertEqual(sorts.last, .importedAt)
+        XCTAssertEqual(model.books.map(\.id), [second.id, first.id])
         let stored = try await base.fetchLibrarySettings()
         XCTAssertEqual(stored, preferences)
     }
@@ -1164,8 +1207,8 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         XCTAssertEqual(model.settings.sortOrder, .importedAt)
         XCTAssertEqual(model.settings.appearance, .system)
         let sorts = await reads.sorts
-        XCTAssertEqual(sorts.count, initialReads + 2)
-        XCTAssertEqual(Array(sorts.suffix(2)), [.importedAt, .importedAt])
+        XCTAssertEqual(sorts.count, initialReads + 1)
+        XCTAssertEqual(sorts.last, .importedAt)
         let stored = try await base.fetchLibrarySettings()
         XCTAssertEqual(stored, model.settings)
     }
@@ -1175,7 +1218,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let preferences = LibrarySettings(viewMode: .grid, appearance: .dark, resumesLastBookOnLaunch: true)
         try await repository.saveLibrarySettings(preferences)
         let model = GlobalReaderSettingsModel(repository: repository)
@@ -1238,7 +1281,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         try await repository.saveReaderSettings(reading)
         let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository,
                                    importService: ImportService(fileStore: fixture.fileStore, libraryRepository: repository))
-        _ = try await services.importService.importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        _ = try await services.importService.importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let environment = AppEnvironment(bootstrapState: .bootstrapping, makeServices: { services })
         let delegate = AppDelegate(environment: environment)
         XCTAssertTrue(delegate.application(UIApplication.shared, didFinishLaunchingWithOptions: nil))
@@ -1246,7 +1289,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         defer { window.isHidden = true; window.rootViewController = nil }
         environment.retryBootstrap()
         func views(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap { views($0) } }
-        // 服务 ready 后书架仍会读取自身设置，等可操作书架显示再模拟用户切换外观。
+        // 启动设置已随服务注入，等待书架与窗口同时就绪后再切换外观。
         try await waitForImportUI {
             if case .ready = environment.bootstrapState {
                 return window.overrideUserInterfaceStyle == .dark
@@ -1410,7 +1453,10 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
 
     @MainActor
     func testLeftSidebarButtonBackgroundDoesNotPaintTopSafeArea() async throws {
-        let root = UIHostingController(rootView: LibrarySidebarView(settings: .default))
+        let root = UIHostingController(rootView: LibrarySidebarView(
+            groups: [], counts: LibraryCounts(), selectedScope: .ungrouped, settings: .default,
+            onSelectScope: { _ in }, onSettingsChanged: { _ in }, onOpenGroupsPage: {}, onOpenSettingsPage: {}
+        ))
         root.additionalSafeAreaInsets.top = 44
         root.view.backgroundColor = .black
         let window = makeTestWindow(frame: UIScreen.main.bounds)
@@ -1569,13 +1615,13 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
             ))),
             ("tag_picker_empty", AnyView(BookTagPickerPage(repository: repository, selectedTagIDs: .constant([])))),
             ("storage_empty", AnyView(StorageBookManagementCard(
-                repository: repository, fileStore: fixture.fileStore, snapshot: snapshot, sort: .constant(.size), filter: .constant(.all),
+                repository: repository, fileStore: fixture.fileStore, snapshot: snapshot, visibleBooks: snapshot.books, sort: .constant(.size), filter: .constant(.all),
                 onOpenBook: { _ in }, onDeleteBook: { _ in }
             ).navigationTitle("storage.title"))),
             ("import", AnyView(ImportBookEditPage(
                 preview: ImportBookPreview(sourceURL: fixture.fileStore.contentURL(for: fixture.book.id),
                                            fileName: "测试书籍.txt", title: "测试书籍", author: "作者", intro: "简介"),
-                importService: service, repository: repository, onImported: {}, onOpenExistingBook: { _ in }
+                importService: service, repository: repository, onCommitted: {}, onImported: {}, onOpenExistingBook: { _ in }
             ))),
             ("sort_options", AnyView(LibraryGroupedList {
                 Section {
@@ -2044,13 +2090,14 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
     }
 
     @MainActor
-    func testInitialLibraryFailureCanRetrySettingsAndBooks() async throws {
+    func testInitialLibraryFailureRetriesOnlyTheShelfRead() async throws {
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let settings = LibrarySettings(viewMode: .grid, sortOrder: .importedAt)
         try await repository.saveLibrarySettings(settings)
         let reads = StartupSettingsReads(failsFirst: true)
-        let delayed = ModuleReviewRepository(base: repository, settingsReads: reads)
+        let delayed = ModuleReviewRepository(base: repository, groupReadAttempts: reads)
         let model = LibraryViewModel()
+        model.applyInitialSettings(settings)
         await model.loadBooks(repository: delayed, scope: .ungrouped)
         XCTAssertFalse(model.hasLoadedInitialData)
         XCTAssertNotNil(model.initialLoadError)
@@ -2068,7 +2115,17 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         let group = try await repository.createGroup(name: "目标分组")
         let reads = StartupSettingsReads()
         let delayed = ModuleReviewRepository(base: repository, settingsReads: reads)
+        let fixture = try makeFileBackedBookFixture()
+        let settings = LibrarySettings(viewMode: .list, sortOrder: .importedAt, appearance: .dark)
+        try await repository.saveLibrarySettings(settings)
+        let services = AppServices(fileStore: fixture.fileStore, libraryRepository: delayed,
+                                   importService: ImportService(fileStore: fixture.fileStore, libraryRepository: delayed))
+        let environment = AppEnvironment(bootstrapState: .bootstrapping, makeServices: { services })
+        environment.retryBootstrap()
+        try await waitForImportUI { if case .ready = environment.bootstrapState { return true }; return false }
         let model = LibraryViewModel()
+        model.applyInitialSettings(environment.initialLibrarySettings)
+        XCTAssertEqual(model.settings, settings)
         await model.loadBooks(repository: delayed, scope: .ungrouped)
         await model.loadBooks(repository: delayed, scope: .group(group.id))
         await model.loadBooks(repository: delayed, scope: .all)
@@ -2083,24 +2140,19 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         let readGate = ModuleReviewGate()
         let saveGate = ModuleReviewGate()
         addTeardownBlock { await readGate.release(); await saveGate.release() }
-        let delayed = ModuleReviewRepository(base: repository, settingsReadGate: readGate, settingsSaveGate: saveGate)
+        let delayed = ModuleReviewRepository(base: repository, settingsSaveGate: saveGate, storageReadGate: readGate)
         let model = LibraryViewModel()
         let loading = Task { await model.loadBooks(repository: delayed, scope: .ungrouped) }
-        for _ in 0..<200 {
-            let entered = await readGate.entered
-            if entered { break }
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
+        try await waitForReviewGate(readGate)
         let settings = LibrarySettings(viewMode: .grid, sortOrder: .importedAt)
         model.updateLibrarySettings(settings, repository: delayed)
         await readGate.release()
         await loading.value
         XCTAssertEqual(model.settings, settings)
         await saveGate.release()
-        for _ in 0..<200 {
-            if try await repository.fetchLibrarySettings() == settings { break }
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
+        try await waitForImportUI { model.snapshot?.sortOrder == settings.sortOrder }
+        let saved = try await repository.fetchLibrarySettings()
+        XCTAssertEqual(saved, settings)
         XCTAssertEqual(model.settings, settings)
     }
 
@@ -2131,7 +2183,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         let database = try AppDatabase.inMemory()
         let repository = GRDBLibraryRepository(database: database)
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let contentURL = fixture.fileStore.contentURL(for: book.id)
         let original = try Data(contentsOf: contentURL)
         try await database.writer.write { db in
@@ -2156,7 +2208,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let gate = ModuleReviewGate()
         addTeardownBlock { await gate.release() }
         let delayed = ModuleReviewRepository(base: repository, deletionGate: gate)
@@ -2186,7 +2238,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         _ = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let model = RandomBookPickerModel(repository: repository)
         await model.loadPickerData()
         model.startDraw()
@@ -2208,7 +2260,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let model = RandomBookPickerModel(repository: repository)
         await model.loadPickerData()
         model.startDraw()
@@ -2236,7 +2288,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         for index in 0..<3 {
             let url = fixture.fileStore.contentURL(for: fixture.book.id).deletingLastPathComponent().appendingPathComponent("抽取\(index).txt")
             try "第一章\n第\(index)本不同正文。".write(to: url, atomically: true, encoding: .utf8)
-            books.append(try await service.importBook(from: url))
+            books.append(try await service.importFixture(from: url))
         }
         let model = RandomBookPickerModel(repository: repository)
         await model.loadPickerData()
@@ -2328,7 +2380,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-            .importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let model = RandomBookPickerModel(repository: repository)
         await model.loadPickerData()
         model.startDraw(reduceMotion: true)
@@ -2348,10 +2400,10 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
-        _ = try await service.importBook(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        _ = try await service.importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
         let secondURL = fixture.fileStore.contentURL(for: fixture.book.id).deletingLastPathComponent().appendingPathComponent("动画第二本.txt")
         try "第一章\n不同的第二本正文。".write(to: secondURL, atomically: true, encoding: .utf8)
-        _ = try await service.importBook(from: secondURL)
+        _ = try await service.importFixture(from: secondURL)
         let model = RandomBookPickerModel(repository: repository)
         await model.loadPickerData()
         var offsets: [CGFloat] = []
@@ -2381,7 +2433,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         for index in 0..<3 {
             let url = fixture.fileStore.contentURL(for: fixture.book.id).deletingLastPathComponent().appendingPathComponent("连续抽取\(index).txt")
             try "第一章\n连续抽取\(index)的正文。".write(to: url, atomically: true, encoding: .utf8)
-            books.append(try await service.importBook(from: url))
+            books.append(try await service.importFixture(from: url))
         }
         try await repository.saveRandomPickerState(RandomPickerState(recentBookIDs: [books[1].id]))
         let model = RandomBookPickerModel(repository: repository)

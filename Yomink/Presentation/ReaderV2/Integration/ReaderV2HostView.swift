@@ -2,16 +2,16 @@ import SwiftUI
 import UIKit
 
 struct ReaderV2HostView: UIViewControllerRepresentable {
-    var book: Book
+    let book: Book
     let fileStore: AppFileStore
-    let repository: any LibraryRepository
+    let repository: any ReaderRepository
     let onClose: () -> Void
     let onStatusBarHiddenChange: (Bool) -> Void
 
     init(
         book: Book,
         fileStore: AppFileStore,
-        repository: any LibraryRepository,
+        repository: any ReaderRepository,
         onClose: @escaping () -> Void,
         onStatusBarHiddenChange: @escaping (Bool) -> Void = { _ in }
     ) {
@@ -28,20 +28,15 @@ struct ReaderV2HostView: UIViewControllerRepresentable {
             fileStore: fileStore,
             repository: repository,
             onClose: onClose,
-            onStatusBarHiddenChange: { isHidden in
-                onStatusBarHiddenChange(isHidden)
-            }
+            onStatusBarHiddenChange: onStatusBarHiddenChange
         )
     }
 
     static func dismantleUIViewController(_ controller: ReaderV2ViewController, coordinator: ()) {
         controller.reconcileNavigationRemoval()
+        controller.endSession()
     }
 
-    func updateUIViewController(
-        _ uiViewController: ReaderV2ViewController,
-        context: Context
-    ) {
-        uiViewController.update(book: book)
-    }
+    // 宿主以阅读会话为标识，换书会创建新的控制器。
+    func updateUIViewController(_ controller: ReaderV2ViewController, context: Context) {}
 }

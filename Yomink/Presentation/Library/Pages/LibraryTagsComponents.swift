@@ -46,7 +46,7 @@ struct TaggedBooksPage: View {
                               spacing: BookGridStyle.rowSpacing) {
                         ForEach(books) { book in
                             Button { onOpenBook(book) } label: {
-                                BookGridItemView(book: book, isSelecting: false, isSelected: false)
+                                BookGridItemView(book: book)
                             }.buttonStyle(.plain)
                         }
                     }.padding(.horizontal, 20).padding(.vertical, 24)
@@ -569,6 +569,7 @@ final class LibraryTagsTableController: UITableViewController {
     private enum Row: Hashable { case cloud, tag(UUID) }
     private var model: LibraryTagsTable?
     private var renderedUsages: [BookTagUsage] = []
+    private var renderedByID: [UUID: BookTagUsage] = [:]
     private var source: UITableViewDiffableDataSource<Int, Row>!
     private var isApplying = false
     private let tagsHeader = LibraryTagsSectionHeader()
@@ -646,6 +647,7 @@ final class LibraryTagsTableController: UITableViewController {
 
     func render(_ next: LibraryTagsTable) {
         loadViewIfNeeded()
+        let modelBeforeUpdate = model
         model = next
         let showsLoading = !next.hasLoadedData && (next.isLoading || next.loadError == nil)
         createButton.isEnabled = !next.isSaving
@@ -656,26 +658,27 @@ final class LibraryTagsTableController: UITableViewController {
         spinner.isHidden = !showsLoading
         if spinner.isHidden { spinner.stopAnimating() } else { spinner.startAnimating() }
         emptyLabel.text = next.loadError ?? NSLocalizedString("tags.empty.message", comment: "")
-        cloud.configure(tagUsages: next.tagUsages, onSelect: { [weak self] usage in self?.model?.onSelect(usage) })
+        if modelBeforeUpdate?.tagUsages != next.tagUsages {
+            cloud.configure(tagUsages: next.tagUsages, onSelect: { [weak self] usage in self?.model?.onSelect(usage) })
+        }
         applyRows()
     }
 
     private func applyRows() {
         guard let model, !isApplying else { return }
-        let previous = renderedUsages
-        let oldIDs = previous.map(\.id)
-        let newIDs = model.tagUsages.map(\.id)
-        guard source.snapshot().sectionIdentifiers.isEmpty || previous != model.tagUsages else { return }
+        let firstLoad = source.snapshot().sectionIdentifiers.isEmpty
+        guard firstLoad || renderedUsages != model.tagUsages else { return }
         var snapshot = NSDiffableDataSourceSnapshot<Int, Row>()
         snapshot.appendSections([0, 1])
         snapshot.appendItems([.cloud], toSection: 0)
-        snapshot.appendItems(newIDs.map(Row.tag), toSection: 1)
-        let retained = Set(oldIDs)
-        snapshot.reconfigureItems(model.tagUsages.filter { usage in
-            retained.contains(usage.id) && previous.first(where: { $0.id == usage.id }) != usage
-        }.map { .tag($0.id) })
-        let animates = !source.snapshot().sectionIdentifiers.isEmpty && !UIAccessibility.isReduceMotionEnabled && view.window != nil
+        snapshot.appendItems(model.tagUsages.map { Row.tag($0.id) }, toSection: 1)
+        snapshot.reconfigureItems(model.tagUsages.compactMap { usage in
+            guard let old = renderedByID[usage.id], old != usage else { return nil }
+            return .tag(usage.id)
+        })
+        let animates = !firstLoad && !UIAccessibility.isReduceMotionEnabled && view.window != nil
         renderedUsages = model.tagUsages
+        renderedByID = Dictionary(uniqueKeysWithValues: renderedUsages.map { ($0.id, $0) })
         isApplying = true
         // 内部文字与删行同时淡出，不能控制会被 UITableView 转场重置的外层 alpha。
         tagsHeader.setTitleVisible(!renderedUsages.isEmpty, animated: animates)
@@ -691,7 +694,7 @@ final class LibraryTagsTableController: UITableViewController {
     }
 
     private func configure(_ cell: UITableViewCell, id: UUID) {
-        guard let usage = renderedUsages.first(where: { $0.id == id }) else { return }
+        guard let usage = renderedByID[id] else { return }
         var content = cell.defaultContentConfiguration()
         content.text = usage.tag.name
         content.textProperties.numberOfLines = 1

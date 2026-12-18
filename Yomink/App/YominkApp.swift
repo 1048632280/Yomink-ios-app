@@ -12,7 +12,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     private var pendingDocuments: [URL] = []
     private var activeDocument: URL?
     private var isAwaitingConfirmation = false
-    private var closeImportPage: ((@escaping () -> Void) -> Void)?
+    private var deliveryID: UUID?
+    private var importPageID: UUID?
+    private var bookToOpen: Book?
+    private let readiness = LibraryPresentationReadiness()
+    private var pendingPresentation: ((UIViewController) -> Void)?
 
     override init() {
         environment = AppEnvironment.live()
@@ -35,7 +39,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         let window = UIWindow(frame: UIScreen.main.bounds)
         window.rootViewController = YominkHostingController(rootView: LibraryView().environmentObject(environment))
         self.window = window
-        if launchOptions?[.url] != nil { environment.receivedDocument() }
+        if let url = launchOptions?[.url] as? URL, url.isFileURL { environment.receivedDocument() }
         // 窗口统一覆盖 UIKit 和 SwiftUI 的界面外观，不更改阅读正文主题。
         appearanceSubscription = environment.$appearance.receive(on: DispatchQueue.main).sink { [weak window] value in
             window?.overrideUserInterfaceStyle = value.interfaceStyle
@@ -49,34 +53,34 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         open url: URL,
         options: [UIApplication.OpenURLOptionsKey: Any] = [:]
     ) -> Bool {
+        guard url.isFileURL else { return false }
         environment.receivedDocument()
-        // 保留系统交付入口；连续分享逐本确认，不在上一个弹窗或导入页上叠加。
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            self?.applicationOpenURL(url)
+        // 同一交付副本仍在使用时不重复排入，避免清理时删除新请求的来源。
+        if activeDocument != url, !pendingDocuments.contains(url) {
+            pendingDocuments.append(url)
+            presentNextDocument()
         }
         return true
     }
 
-    private func applicationOpenURL(_ url: URL) {
-        guard url.isFileURL, FileManager.default.fileExists(atPath: url.path) else { return }
-        // 同一交付副本仍在使用时不重复排入，避免取消旧请求时删除新请求的来源。
-        guard activeDocument != url, !pendingDocuments.contains(url) else { return }
-        pendingDocuments.append(url)
-        presentNextDocument()
+    func applicationDidBecomeActive(_ application: UIApplication) {
+        presentWhenReady()
     }
 
     private func presentNextDocument() {
         guard activeDocument == nil, !pendingDocuments.isEmpty else { return }
         let url = pendingDocuments.removeFirst()
         activeDocument = url
+        let id = UUID()
+        deliveryID = id
         whenPresentationIsReady { [weak self] presenter in
-            guard let self else { return }
+            guard let self, self.deliveryID == id else { return }
             guard url.pathExtension.lowercased() == "txt" else {
                 LocalTextImportFiles.removeInboxCopy(url)
                 let alert = UIAlertController(title: NSLocalizedString("import.error.title", comment: ""),
                                               message: NSLocalizedString("import.error.unsupportedFileType", comment: ""), preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: NSLocalizedString("common.ok", comment: ""), style: .default) { [weak self] _ in
-                    self?.finishDocument()
+                    self?.finishDocument(id: id)
                 })
                 presenter.present(alert, animated: true)
                 return
@@ -85,9 +89,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             let message = String(format: NSLocalizedString("import.local.confirm.message", comment: ""), url.lastPathComponent)
             let alert = UIAlertController(title: NSLocalizedString("import.local.confirm.title", comment: ""), message: message, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: NSLocalizedString("common.cancel", comment: ""), style: .cancel) { [weak self] _ in
+                guard self?.deliveryID == id else { return }
                 self?.cancelLocalTextImport()
             })
             alert.addAction(UIAlertAction(title: NSLocalizedString("common.confirm", comment: ""), style: .default) { [weak self] _ in
+                guard self?.deliveryID == id else { return }
                 self?.confirmLocalTextImport()
             })
             presenter.present(alert, animated: true)
@@ -104,17 +110,22 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     func cancelLocalTextImport() {
-        guard isAwaitingConfirmation else { return }
-        finishDocument()
+        guard isAwaitingConfirmation, let id = deliveryID else { return }
+        finishDocument(id: id)
     }
 
-    private func finishDocument() {
+    private func finishDocument(id: UUID) {
+        guard deliveryID == id else { return }
+        deliveryID = nil
+        pendingPresentation = nil
+        readiness.cancel()
         importBootstrapSubscription?.cancel()
         importBootstrapSubscription = nil
         importPreparationTask?.cancel()
         importPreparationTask = nil
-        if let url = activeDocument { LocalTextImportFiles.removeInboxCopy(url) }
-        closeImportPage = nil
+        if let url = activeDocument, url.pathExtension.lowercased() == "txt" { LocalTextImportFiles.removeInboxCopy(url) }
+        importPageID = nil
+        bookToOpen = nil
         activeDocument = nil
         isAwaitingConfirmation = false
         presentNextDocument()
@@ -160,72 +171,81 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
     private func showLocalTextImportError(_ message: String, sourceURL: URL) {
         whenPresentationIsReady { [weak self] presenter in
-            guard let self, self.activeDocument == sourceURL else { return }
+            guard let self, self.activeDocument == sourceURL, let id = self.deliveryID else { return }
             let alert = UIAlertController(title: NSLocalizedString("import.error.title", comment: ""),
                                           message: message, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: NSLocalizedString("common.ok", comment: ""), style: .default) { [weak self] _ in
-                self?.finishDocument()
+                self?.finishDocument(id: id)
             })
             presenter.present(alert, animated: true)
         }
     }
 
     private func openLocalTextImport(_ preview: ImportBookPreview) {
-        let url = preview.sourceURL
-        closeImportPage = { [weak self] completion in
-            guard let self else { return }
-            self.environment.localTextImport = nil
-            self.whenPresentationIsReady { _ in completion() }
-        }
-        environment.localTextImport = LocalTextImportRoute(
+        guard let id = deliveryID else { return }
+        let route = LocalTextImportRoute(
             preview: preview,
             onImported: { [weak self] in
-                NotificationCenter.default.post(name: .localTextBookImported, object: nil)
+                guard self?.deliveryID == id else { return }
                 self?.closeLocalTextImport()
             },
-            onOpenExistingBook: { [weak self] book in self?.closeLocalTextImport(opening: book) },
-            onRemoved: { [weak self] in
-                guard let self, self.activeDocument == url, self.closeImportPage != nil else { return }
-                self.environment.localTextImport = nil
-                self.finishDocument()
-            }
+            onOpenExistingBook: { [weak self] book in
+                guard self?.deliveryID == id else { return }
+                self?.closeLocalTextImport(opening: book)
+            },
+            onRemoved: { [weak self] in self?.importPageRemoved(id: id) }
         )
+        importPageID = route.id
+        environment.localTextImport = route
     }
 
     func closeLocalTextImport(opening book: Book? = nil) {
-        guard let close = closeImportPage else { return }
-        closeImportPage = nil
-        // 重复书提示由系统先关闭，随后只关闭本次导入页面。
+        guard let pageID = importPageID, environment.localTextImport?.id == pageID else { return }
+        bookToOpen = book
+        // 重复书提示由系统先关闭，下一步由导入页真实离栈事件触发。
         whenPresentationIsReady { [weak self] _ in
-            close { [weak self] in
-                guard let self else { return }
-                if let book {
-                    let selection = LocalTextBookSelection(book: book, onOpened: { [weak self] in self?.finishDocument() })
-                    NotificationCenter.default.post(name: .localTextBookSelected, object: selection)
-                } else {
-                    self.finishDocument()
-                }
-            }
+            guard self?.importPageID == pageID else { return }
+            self?.environment.localTextImport = nil
         }
+    }
+
+    private func importPageRemoved(id: UUID) {
+        guard deliveryID == id, let pageID = importPageID else { return }
+        importPageID = nil
+        if environment.localTextImport?.id == pageID { environment.localTextImport = nil }
+        guard let book = bookToOpen else { finishDocument(id: id); return }
+        environment.localTextBookSelections.send(LocalTextBookSelection(book: book) { [weak self] in
+            self?.finishDocument(id: id)
+        })
     }
 
     private func whenPresentationIsReady(_ action: @escaping (UIViewController) -> Void) {
-        // 下一轮主队列开始检查，兼容 action handler 在确认窗离场前后执行的情况。
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-            guard let self, let root = self.window?.rootViewController else { return }
-            let presenter = self.topController(root)
-            if presenter is UIAlertController || self.hasPresentationTransition(root) || presenter.viewIfLoaded?.window == nil {
-                self.whenPresentationIsReady(action)
-                return
-            }
-            action(presenter)
-        }
+        pendingPresentation = action
+        DispatchQueue.main.async { [weak self] in self?.presentWhenReady() }
     }
 
-    private func hasPresentationTransition(_ controller: UIViewController) -> Bool {
-        if controller.isBeingPresented || controller.isBeingDismissed || controller.transitionCoordinator != nil { return true }
-        if let presented = controller.presentedViewController, hasPresentationTransition(presented) { return true }
-        return controller.children.contains(where: hasPresentationTransition)
+    private func presentWhenReady() {
+        guard let action = pendingPresentation, let root = window?.rootViewController,
+              UIApplication.shared.applicationState == .active else { return }
+        let retry: () -> Void = { [weak self] in self?.presentWhenReady() }
+        let presenter = topController(root)
+        if presenter is UIAlertController {
+            readiness.afterDismissal(of: presenter, perform: retry)
+            return
+        }
+        if let transitioning = transitioningController(in: root),
+           readiness.afterTransition(of: transitioning, perform: retry) { return }
+        guard readiness.canPresent(from: presenter, retry: retry) else { return }
+        pendingPresentation = nil
+        action(presenter)
+    }
+
+    private func transitioningController(in controller: UIViewController) -> UIViewController? {
+        if controller.transitionCoordinator != nil { return controller }
+        for child in controller.children {
+            if let transitioning = transitioningController(in: child) { return transitioning }
+        }
+        return nil
     }
 
     private func topController(_ controller: UIViewController) -> UIViewController {
@@ -236,22 +256,32 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 }
 
-/// 书架接纳阅读跳转后再处理下一份分享，避免延迟打开阅读器与下一个确认窗竞争。
+/// 书架接纳或取消本次阅读跳转后再处理下一份分享。
 struct LocalTextBookSelection {
     let book: Book
     let onOpened: () -> Void
 }
 
-extension Notification.Name {
-    static let localTextBookImported = Notification.Name("Yomink.localTextBookImported")
-    static let localTextBookSelected = Notification.Name("Yomink.localTextBookSelected")
-}
+/// 根宿主读取当前阅读页的系统偏好，离场后恢复 SwiftUI 默认策略。
+final class YominkHostingController<Content: View>: UIHostingController<Content>, ReaderStatusBarStyleHosting, ReaderSystemGestureHosting {
+    let readerGestureBridge = HostingControllerHomeIndicatorBridge()
 
-/// 阅读期间由根容器直接提供状态栏颜色，离开后恢复 SwiftUI 默认行为。
-final class YominkHostingController<Content: View>: UIHostingController<Content>, ReaderStatusBarStyleHosting {
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        HostingControllerHomeIndicatorBridge.install(in: self)
+    private var activeReader: UIViewController? { readerGestureBridge.activeReader(in: self) }
+
+    override var childForHomeIndicatorAutoHidden: UIViewController? {
+        activeReader == nil ? super.childForHomeIndicatorAutoHidden : nil
+    }
+
+    override var prefersHomeIndicatorAutoHidden: Bool {
+        activeReader?.prefersHomeIndicatorAutoHidden ?? super.prefersHomeIndicatorAutoHidden
+    }
+
+    override var childForScreenEdgesDeferringSystemGestures: UIViewController? {
+        activeReader == nil ? super.childForScreenEdgesDeferringSystemGestures : nil
+    }
+
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge {
+        activeReader?.preferredScreenEdgesDeferringSystemGestures ?? super.preferredScreenEdgesDeferringSystemGestures
     }
 
     private var readerStatusBarStyle: UIStatusBarStyle?

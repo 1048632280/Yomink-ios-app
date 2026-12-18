@@ -49,17 +49,11 @@ struct ImportBatchFailure: Equatable, Sendable {
 
 struct ImportBatchSummary: Equatable, Sendable {
     var totalCount: Int
-    var importedBooks: [Book]
-    var duplicateBooks: [Book]
+    var importedCount: Int
+    var duplicateCount: Int
     var failures: [ImportBatchFailure]
-
-    var importedCount: Int {
-        importedBooks.count
-    }
-
-    var duplicateCount: Int {
-        duplicateBooks.count
-    }
+    // 目录枚举错误不代表单本失败，未知的子项数也不计入总书数。
+    var scanFailures: [ImportBatchFailure] = []
 
     var failedCount: Int {
         failures.count
@@ -70,31 +64,36 @@ struct ImportBatchSummary: Equatable, Sendable {
 actor ImportBatchCheckpoint {
     private var sourceURLs: [URL]?
     private var completedIndexes = Set<Int>()
-    private var summary = ImportBatchSummary(totalCount: 0, importedBooks: [], duplicateBooks: [], failures: [])
+    private var summary = ImportBatchSummary(totalCount: 0, importedCount: 0, duplicateCount: 0, failures: [])
+
+    var counts: (processedCount: Int, importedCount: Int) {
+        (completedIndexes.count, summary.importedCount)
+    }
 
     func snapshot() -> (urls: [URL]?, completedIndexes: Set<Int>, processedCount: Int, summary: ImportBatchSummary) {
         (sourceURLs, completedIndexes, completedIndexes.count, summary)
     }
 
-    func initialize(_ urls: [URL]) {
+    func initialize(_ urls: [URL], scanFailures: [ImportBatchFailure] = []) {
         guard sourceURLs == nil else { return }
         sourceURLs = urls
         summary.totalCount = urls.count
+        summary.scanFailures = scanFailures
     }
 
     func record(_ result: ImportService.ImportResult?, failure: ImportBatchFailure?, at index: Int) -> (processedCount: Int, importedCount: Int) {
         guard let sourceURLs, sourceURLs.indices.contains(index), !completedIndexes.contains(index) else {
-            return (completedIndexes.count, summary.importedCount)
+            return counts
         }
         if let result {
             switch result {
-            case let .imported(book): summary.importedBooks.append(book)
-            case let .duplicate(book): summary.duplicateBooks.append(book)
+            case .imported: summary.importedCount += 1
+            case .duplicate: summary.duplicateCount += 1
             }
         }
         if let failure { summary.failures.append(failure) }
         completedIndexes.insert(index)
-        return (completedIndexes.count, summary.importedCount)
+        return counts
     }
 }
 

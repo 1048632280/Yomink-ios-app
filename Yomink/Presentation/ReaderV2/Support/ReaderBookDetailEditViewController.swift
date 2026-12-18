@@ -4,7 +4,7 @@ import UIKit
 @MainActor
 final class ReaderBookDetailEditViewController: UIViewController, UITextViewDelegate, UIGestureRecognizerDelegate, UINavigationControllerDelegate, UIViewControllerAnimatedTransitioning, UIViewControllerInteractiveTransitioning {
     private var book: Book
-    private let repository: any LibraryRepository
+    private let repository: any BookDetailsRepository
     private let onSaved: (Book) -> Void
     private let scrollView = UIScrollView()
     private let stackView = UIStackView()
@@ -29,7 +29,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
 
     init(
         book: Book,
-        repository: any LibraryRepository,
+        repository: any BookDetailsRepository,
         onSaved: @escaping (Book) -> Void
     ) {
         self.book = book
@@ -192,7 +192,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
         alert.addAction(UIAlertAction(title: NSLocalizedString("reader.bookDetail.keepEditing", comment: ""), style: .cancel))
         alert.addAction(UIAlertAction(title: NSLocalizedString("reader.bookDetail.discardChanges", comment: ""), style: .destructive) { [weak self] _ in
             self?.allowsExit = true
-            self?.navigationController?.popViewController(animated: true)
+            self?.popIfCurrentEditor()
         })
         present(alert, animated: true)
     }
@@ -244,6 +244,10 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     }
 
     private func updateSaveButton() {
+        titleTextField.isEnabled = !isSaving
+        authorTextField.isEnabled = !isSaving
+        introTextView.isEditable = !isSaving
+        tagsButton.isEnabled = !isSaving && !isLoadingTags
         let title = titleTextField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         navigationItem.rightBarButtonItem?.isEnabled = hasLoadedTags && !isSaving && !title.isEmpty
     }
@@ -445,6 +449,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     }
 
     @objc private func tagsButtonTapped() {
+        guard !isSaving else { return }
         guard hasLoadedTags else { loadTags(); return }
         let navigationActions = BookTagPickerNavigationActions()
         let picker = ReaderBookTagPickerHostView(
@@ -483,7 +488,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
         updateSaveButton()
         let author = authorTextField.text
         let intro = introTextView.text
-        let tagIDs = selectedTagIDs
+        let tagIDs = selectedTagIDs == originalTagIDs ? nil : selectedTagIDs
 
         Task { [weak self] in
             guard let self else {
@@ -502,13 +507,11 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
                     self.allowsExit = true
                     self.onSaved(updated)
                     // 保存可能恰好在一次被拦截的返回期间完成，等取消落地后再正常退出。
-                    if let coordinator = self.navigationController?.transitionCoordinator {
-                        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-                            DispatchQueue.main.async { self?.navigationController?.popViewController(animated: true) }
-                        }
-                    } else {
-                        self.navigationController?.popViewController(animated: true)
-                    }
+                    if let coordinator = self.navigationController?.transitionCoordinator,
+                       coordinator.animate(alongsideTransition: nil, completion: { [weak self] _ in
+                           DispatchQueue.main.async { self?.popIfCurrentEditor() }
+                       }) { return }
+                    self.popIfCurrentEditor()
                 }
             } catch {
                 await MainActor.run {
@@ -518,6 +521,11 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
                 }
             }
         }
+    }
+
+    private func popIfCurrentEditor() {
+        guard navigationController?.topViewController === self else { return }
+        navigationController?.popViewController(animated: true)
     }
 
     private func loadTags() {
@@ -624,7 +632,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
 }
 
 private struct ReaderBookTagPickerHostView: View {
-    let repository: any LibraryRepository
+    let repository: any BookDetailsRepository
     let navigationActions: BookTagPickerNavigationActions
     let onSelectionChanged: (Set<UUID>) -> Void
     let onCatalogChanged: () -> Void
@@ -632,7 +640,7 @@ private struct ReaderBookTagPickerHostView: View {
     @State private var selectedTagIDs: Set<UUID>
 
     init(
-        repository: any LibraryRepository,
+        repository: any BookDetailsRepository,
         initialSelectedTagIDs: Set<UUID>,
         navigationActions: BookTagPickerNavigationActions,
         onSelectionChanged: @escaping (Set<UUID>) -> Void,

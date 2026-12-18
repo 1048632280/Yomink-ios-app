@@ -6,12 +6,27 @@ extension LibraryView {
     var routeLinks: some View {
         NavigationLink(isActive: $isLocalTextImportActive) {
             if let route = localTextImportRoute, case let .ready(services) = environment.bootstrapState {
-                ImportBookEditPage(preview: route.preview, importService: services.importService,
-                                   repository: services.libraryRepository,
-                                   onImported: route.onImported, onOpenExistingBook: route.onOpenExistingBook)
+                ImportBookEditPage(
+                    preview: route.preview,
+                    importService: services.importService,
+                    repository: services.libraryRepository,
+                    onCommitted: {
+                        guard environment.localTextImport?.id == route.id, isLocalTextImportActive else {
+                            reloadBooksIfReady()
+                            return
+                        }
+                        viewModel.exitSelection()
+                        viewModel.selectScope(.ungrouped, repository: services.libraryRepository)
+                    },
+                    onImported: route.onImported,
+                    onOpenExistingBook: route.onOpenExistingBook
+                )
                     .navigationBarHidden(false)
                     .background(ImportNavigationLifetimeObserver(onRemoved: {
-                        localTextImportRoute = nil
+                        if localTextImportRoute?.id == route.id {
+                            localTextImportRoute = nil
+                            isLocalTextImportActive = false
+                        }
                         route.onRemoved()
                     }).frame(width: 0, height: 0))
                     .id(route.id)
@@ -27,12 +42,13 @@ extension LibraryView {
             ) {
                 LibraryGroupsPage(
                     repository: services.libraryRepository,
-                    initialSnapshot: viewModel.hasLoadedInitialData ? (viewModel.groups, viewModel.allBooks) : nil,
+                    initialSnapshot: viewModel.hasLoadedInitialData ? (viewModel.groups, viewModel.counts) : nil,
                     onGroupsChanged: { deletedGroupID in
                         if let deletedGroupID,
                            selectedScope == .group(deletedGroupID) {
                             viewModel.exitSelection()
-                            selectedScope = .ungrouped
+                            viewModel.selectScope(.ungrouped, repository: services.libraryRepository)
+                            return
                         }
                         reloadBooksIfReady()
                     }
@@ -153,10 +169,8 @@ extension LibraryView {
                         importService: services.importService,
                         repository: services.libraryRepository,
                         targetGroupID: viewModel.importTargetGroupID,
-                        onImported: {
-                            closeImportRoute()
-                            reloadBooksIfReady()
-                        },
+                        onCommitted: { reloadBooksIfReady() },
+                        onImported: closeImportRoute,
                         onOpenExistingBook: { book in
                             closeImportRoute()
                             openBookAfterRouteDismissal(book)
@@ -183,15 +197,20 @@ extension LibraryView {
                         repository: services.libraryRepository,
                         onClose: {
                             guard readerNavigationSessionID == sessionID, activeReaderBook?.id == book.id else { return }
-                            closeReaderToShelf(cancelsPendingOpen: false)
+                            closeReaderToShelf()
                         },
                         onStatusBarHiddenChange: { isHidden in
                             guard readerNavigationSessionID == sessionID, activeReaderBook?.id == book.id else { return }
                             isReaderStatusBarHidden = isHidden
                         }
                     )
+                    .id(sessionID)
                     .ignoresSafeArea()
                     .navigationBarHidden(true)
+                    .onAppear {
+                        guard readerNavigationSessionID == sessionID else { return }
+                        finishReaderDelivery()
+                    }
                 } else {
                     EmptyView()
                 }
@@ -204,33 +223,34 @@ extension LibraryView {
     }
 
     private var readerNavigationBinding: Binding<Bool> {
-        Binding(
-            get: {
-                activeReaderBook != nil
-            },
+        let sessionID = readerNavigationSessionID
+        return Binding(
+            get: { activeReaderBook != nil },
             set: { isActive in
-                guard !isActive, activeReaderBook != nil else {
-                    return
-                }
-                if let guardUntil = readerNavigationGuardUntil,
-                   navigationDate() < guardUntil {
-                    return
-                }
-                closeReaderToShelf(cancelsPendingOpen: false)
+                guard !isActive, sessionID == readerNavigationSessionID, activeReaderBook != nil else { return }
+                closeReaderToShelf()
             }
         )
     }
 
-    func closeReaderToShelf(cancelsPendingOpen: Bool = true) {
-        readerNavigationGuardUntil = nil
-        // 旧阅读器的离栈回调可能晚于下一本开书请求，不能取消已经排队的新请求。
-        if cancelsPendingOpen {
-            pendingReaderOpenID = UUID()
-            pendingReaderBook = nil
-        }
+    private func finishReaderDelivery() {
+        let completion = readerDidOpen
+        readerDidOpen = nil
+        completion?()
+    }
+
+    func closeReaderToShelf() {
+        guard let id = activeReaderBook?.id else { return }
+        finishReaderDelivery()
         isReaderStatusBarHidden = false
         activeReaderBook = nil
-        reloadBooksIfReady()
+        guard case let .ready(services) = environment.bootstrapState else { return }
+        let session = readerNavigationSessionID
+        Task {
+            await ReaderProgressWriter.waitForCommittedProgress(repository: services.libraryRepository, bookID: id)
+            guard readerNavigationSessionID == session, activeReaderBook == nil else { return }
+            await viewModel.reloadCurrentBooks(repository: services.libraryRepository)
+        }
     }
 
     func handleActiveRouteChange(_ route: LibraryRoute?) {
@@ -249,7 +269,7 @@ extension LibraryView {
             return
         }
         viewModel.exitSelection()
-        selectedScope = .ungrouped
+        if let repository = currentRepository { viewModel.selectScope(.ungrouped, repository: repository) }
     }
 
     func beginBookSelection(with id: UUID) {
@@ -265,8 +285,7 @@ extension LibraryView {
         if viewModel.isSelecting && !isFavoritesScope {
             viewModel.toggleSelection(for: book.id)
         } else {
-            readerNavigationSessionID = UUID()
-            activeReaderBook = book
+            openBookAfterRouteDismissal(book)
         }
     }
 
@@ -319,16 +338,12 @@ extension LibraryView {
     }
 
     func requestDeleteBooks(_ ids: Set<UUID>) {
-        let visibleIDs = Set(viewModel.books.map(\.id))
-        let deletableIDs = ids.intersection(visibleIDs)
-        guard !viewModel.isBusy, !deletableIDs.isEmpty else {
-            return
-        }
+        guard !viewModel.isBusy, !isFavoritesScope, !ids.isEmpty, ids.isSubset(of: viewModel.books.lazy.map(\.id)) else { return }
         environment.cancelStartupReading()
-        pendingBookDeletion = PendingBookDeletion(ids: deletableIDs)
+        pendingBookDeletion = PendingBookDeletion(ids: ids, revision: viewModel.scopeRevision)
     }
 
-    func performDeleteBooks(_ ids: Set<UUID>) {
+    func performDeleteBooks(_ deletion: PendingBookDeletion) {
         guard let repository = currentRepository,
               let fileStore = currentFileStore
         else {
@@ -336,7 +351,7 @@ extension LibraryView {
         }
 
         viewModel.deleteBooks(
-            ids: ids,
+            deletion,
             repository: repository,
             fileStore: fileStore
         )
@@ -359,7 +374,7 @@ extension LibraryView {
             do {
                 let export = try await viewModel.exportURLs(fileStore: fileStore)
                 guard exportGeneration == generation, environment.localTextImport == nil, !export.urls.isEmpty else {
-                    BookExportService.cleanupExportDirectory(export.directoryURL)
+                    BookExportService.scheduleCleanup(of: export.directoryURL)
                     return
                 }
                 let payload = ExportPayload(urls: export.urls, directoryURL: export.directoryURL)
@@ -376,40 +391,71 @@ extension LibraryView {
     func openRouteFromDrawer(_ route: LibraryRoute) {
         guard isDrawerInputEnabled else { return }
         environment.cancelStartupReading()
-        activeRoute = route
+        requestNavigation(.route(route))
     }
 
     func openBookAfterRouteDismissal(_ book: Book, onOpened: (() -> Void)? = nil) {
         environment.cancelStartupReading()
-        guard environment.localTextImport == nil, !isLocalTextImportActive else { onOpened?(); return }
-        pendingReaderBook = book
-        let openID = UUID()
-        pendingReaderOpenID = openID
-        activeRoute = nil
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.routeReaderOpenDelay) {
-            // 即使被更新的阅读请求取代，也要释放这次外部交付的占用。
-            defer { onOpened?() }
-            guard pendingReaderOpenID == openID,
-                  let bookToOpen = pendingReaderBook,
-                  bookToOpen.id == book.id,
-                  environment.localTextImport == nil, !isLocalTextImportActive
-            else {
-                return
-            }
+        guard !isLocalTextImportActive else { onOpened?(); return }
+        requestNavigation(.reader(book, onOpened))
+    }
 
-            readerNavigationGuardUntil = navigationDate().addingTimeInterval(Self.readerNavigationGuardDuration)
-            readerNavigationSessionID = UUID()
-            activeReaderBook = bookToOpen
-            self.pendingReaderBook = nil
+    func cancelPendingNavigation() {
+        let previous = pendingNavigation
+        pendingNavigation = nil
+        navigationAnchor.readiness.cancel()
+        if case let .reader(_, completion) = previous { completion?() }
+    }
 
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.readerNavigationGuardDuration) {
-                if let guardUntil = readerNavigationGuardUntil,
-                   navigationDate() >= guardUntil {
-                    readerNavigationGuardUntil = nil
-                }
+    func requestNavigation(_ destination: LibraryDestination) {
+        if environment.localTextImport != nil {
+            switch destination {
+            case .external: break
+            case let .reader(_, completion): completion?(); return
+            case .route: return
             }
         }
+        cancelPendingNavigation()
+        pendingNavigation = destination
+        if activeReaderBook != nil { closeReaderToShelf() }
+        activeRoute = nil
+        // 同一轮事件里只接纳最后一个意图。真实转场未结束时由导航代理或呈现容器唤醒。
+        DispatchQueue.main.async { openPendingDestination() }
     }
-    static let routeReaderOpenDelay = 0.56
-    private static let readerNavigationGuardDuration = 0.72
+
+    func openPendingDestination() {
+        guard let destination = pendingNavigation,
+              UIApplication.shared.applicationState == .active,
+              let navigation = navigationAnchor.navigation,
+              navigation.topViewController === navigation.viewControllers.first,
+              activeRoute == nil, activeReaderBook == nil, !isLocalTextImportActive else { return }
+        guard navigationAnchor.readiness.canPresent(from: navigation, retry: openPendingDestination) else { return }
+        pendingNavigation = nil
+        switch destination {
+        case let .reader(book, completion):
+            guard environment.localTextImport == nil else { completion?(); return }
+            readerDidOpen = completion
+            readerNavigationSessionID = UUID()
+            activeReaderBook = book
+        case let .route(route):
+            guard environment.localTextImport == nil else { return }
+            activeRoute = route
+        case let .external(route):
+            guard environment.localTextImport?.id == route.id else { return }
+            localTextImportRoute = route
+            isLocalTextImportActive = true
+        }
+    }
+}
+
+enum LibraryDestination {
+    case reader(Book, (() -> Void)?)
+    case route(LibraryRoute)
+    case external(LocalTextImportRoute)
+}
+
+@MainActor
+final class LibraryNavigationAnchor {
+    weak var navigation: UINavigationController?
+    let readiness = LibraryPresentationReadiness()
 }

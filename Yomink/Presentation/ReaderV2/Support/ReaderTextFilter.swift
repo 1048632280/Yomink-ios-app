@@ -33,12 +33,7 @@ struct FilteredReaderText: Sendable {
 
         if lowerBound < originalByteOffsetsByUTF16Index.count,
            originalByteOffsetsByUTF16Index[lowerBound] == clampedOffset {
-            var firstMatchingIndex = lowerBound
-            while firstMatchingIndex > 0,
-                  originalByteOffsetsByUTF16Index[firstMatchingIndex - 1] == clampedOffset {
-                firstMatchingIndex -= 1
-            }
-            return firstMatchingIndex
+            return lowerBound
         }
 
         return max(0, lowerBound - 1)
@@ -46,14 +41,30 @@ struct FilteredReaderText: Sendable {
 }
 
 enum ReaderTextFilter {
-    static func identityFilteredText(for text: String) -> FilteredReaderText {
+    enum FilterError: LocalizedError {
+        case expandedTextTooLarge
+
+        var errorDescription: String? {
+            NSLocalizedString("reader.filter.error.tooLarge", comment: "")
+        }
+    }
+
+    // 限制规则额外产生的 UTF-16 单位。未扩展的原文不受固定长度限制。
+    private static let expansionLimit = 1_048_576
+
+    static func identityFilteredText(for text: String) throws -> FilteredReaderText {
         var offsets: [Int] = []
         offsets.reserveCapacity(text.utf16.count + 1)
 
         var offset = 0
         offsets.append(offset)
         var start = text.startIndex
+        var nextCancellationCheck = 0
         while start < text.endIndex {
+            if offsets.count >= nextCancellationCheck {
+                try Task.checkCancellation()
+                nextCancellationCheck = offsets.count + 4096
+            }
             let end = text.index(after: start)
             let previousOffset = offset
             var utf16Length = 0
@@ -76,20 +87,19 @@ enum ReaderTextFilter {
     static func readingFilteredText(
         rules: [TextFilterRule],
         to originalText: String
-    ) -> FilteredReaderText {
-        let filtered = rules.isEmpty
-            ? identityFilteredText(for: originalText)
-            : apply(rules: rules, to: originalText)
-        return removingBlankLines(from: filtered)
+    ) throws -> FilteredReaderText {
+        let filtered = try apply(rules: rules, to: originalText)
+        return try removingBlankLines(from: filtered)
     }
 
     // 排版中的去空白、标题替换也必须保留原文位置映射。
     static func paginationText(
         from filtered: FilteredReaderText,
         chapterTitle: String
-    ) -> FilteredReaderText {
+    ) throws -> FilteredReaderText {
         let title = chapterTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        var body = filtered.trimmingWhitespace().normalizingLineBreaks()
+        try Task.checkCancellation()
+        var body = try filtered.trimmingWhitespace().normalizingLineBreaks()
         if body.displayText.isEmpty {
             let placeholder = NSLocalizedString(
                 "reader.emptyChapter",
@@ -133,25 +143,29 @@ enum ReaderTextFilter {
     static func apply(
         rules: [TextFilterRule],
         to originalText: String
-    ) -> FilteredReaderText {
+    ) throws -> FilteredReaderText {
+        try Task.checkCancellation()
         let activeRules = rules.filter { !$0.source.isEmpty }
         guard activeRules.isEmpty == false else {
-            return identityFilteredText(for: originalText)
+            return try identityFilteredText(for: originalText)
         }
 
         var current: RuleText?
         let originalSearch = originalText as NSString
+        let limit = originalSearch.length + expansionLimit
         for rule in activeRules {
+            try Task.checkCancellation()
             let text = current.map { $0.text as NSString } ?? originalSearch
             // 未命中不创建字符位置数组，也不复制正文和位置映射。
             guard text.range(of: rule.source).location != NSNotFound else { continue }
-            let base = current ?? RuleText(originalText)
-            current = replacing(rule: rule, in: base) ?? base
+            let base = try current ?? RuleText(originalText)
+            current = try replacing(rule: rule, in: base, limit: limit) ?? base
         }
-        guard let current else { return identityFilteredText(for: originalText) }
+        guard let current else { return try identityFilteredText(for: originalText) }
         var offsets: [Int] = []
         offsets.reserveCapacity(current.boundaries.last! + 1)
         for index in current.starts.indices {
+            if index & 4095 == 0 { try Task.checkCancellation() }
             offsets.append(contentsOf: repeatElement(
                 current.starts[index], count: current.boundaries[index + 1] - current.boundaries[index]
             ))
@@ -161,57 +175,57 @@ enum ReaderTextFilter {
         return FilteredReaderText(displayText: current.text, originalByteOffsetsByUTF16Index: offsets)
     }
 
-    private static func removingBlankLines(from filtered: FilteredReaderText) -> FilteredReaderText {
+    private static func removingBlankLines(from filtered: FilteredReaderText) throws -> FilteredReaderText {
         guard filtered.displayText.isEmpty == false else {
             return filtered
         }
 
         let nsText = filtered.displayText as NSString
-        let fullRange = NSRange(location: 0, length: nsText.length)
-        var textParts: [String] = []
+        var output = ""
         var offsets: [Int] = []
-        var lastKeptLineEndOffset = filtered.originalByteOffset(atDisplayUTF16Index: 0)
-        var lastScannedOffset = lastKeptLineEndOffset
-
-        nsText.enumerateSubstrings(
-            in: fullRange,
-            options: [.byLines, .substringNotRequired]
-        ) { _, lineRange, enclosingRange, _ in
-            let lineEndIndex = lineRange.location + lineRange.length
-            let enclosingEndIndex = enclosingRange.location + enclosingRange.length
-            let lineEndOffset = filtered.originalByteOffset(atDisplayUTF16Index: lineEndIndex)
-            let enclosingEndOffset = filtered.originalByteOffset(atDisplayUTF16Index: enclosingEndIndex)
-            let line = nsText.substring(with: lineRange)
-            guard line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
-                lastScannedOffset = enclosingEndOffset
-                return
+        var cursor = 0
+        var lastEnd: Int?
+        var changed = false
+        let nonBlank = CharacterSet.whitespacesAndNewlines.inverted
+        while cursor < nsText.length {
+            try Task.checkCancellation()
+            var next = 0
+            var end = 0
+            nsText.getLineStart(nil, end: &next, contentsEnd: &end, for: NSRange(location: cursor, length: 0))
+            let range = NSRange(location: cursor, length: end - cursor)
+            let hasText = end > cursor && nsText.rangeOfCharacter(
+                from: nonBlank, options: [], range: range
+            ).location != NSNotFound
+            if hasText {
+                if let previous = lastEnd,
+                   cursor != previous + 1 || nsText.character(at: previous) != 10 {
+                    changed = true
+                }
+                if changed {
+                    if let previous = lastEnd {
+                        if output.isEmpty {
+                            output = nsText.substring(to: previous)
+                            offsets.append(contentsOf: filtered.originalByteOffsetsByUTF16Index[..<previous])
+                        }
+                        output.append("\n")
+                        offsets.append(filtered.originalByteOffset(atDisplayUTF16Index: previous))
+                    }
+                    output.append(nsText.substring(with: range))
+                    offsets.append(contentsOf: filtered.originalByteOffsetsByUTF16Index[cursor..<end])
+                }
+                lastEnd = end
+            } else {
+                changed = true
             }
-
-            if textParts.isEmpty == false {
-                textParts.append("\n")
-                offsets.append(lastKeptLineEndOffset)
-            }
-
-            textParts.append(line)
-            for index in lineRange.location..<lineEndIndex {
-                offsets.append(filtered.originalByteOffset(atDisplayUTF16Index: index))
-            }
-            lastKeptLineEndOffset = lineEndOffset
-            lastScannedOffset = enclosingEndOffset
+            cursor = next
         }
-
-        guard textParts.isEmpty == false else {
-            return FilteredReaderText(
-                displayText: "",
-                originalByteOffsetsByUTF16Index: [lastScannedOffset]
-            )
+        if !changed, lastEnd == nsText.length { return filtered }
+        if output.isEmpty, let lastEnd {
+            output = nsText.substring(to: lastEnd)
+            offsets.append(contentsOf: filtered.originalByteOffsetsByUTF16Index[..<lastEnd])
         }
-
-        offsets.append(lastScannedOffset)
-        return FilteredReaderText(
-            displayText: textParts.joined(),
-            originalByteOffsetsByUTF16Index: offsets
-        )
+        offsets.append(filtered.originalByteOffset(atDisplayUTF16Index: nsText.length))
+        return FilteredReaderText(displayText: output, originalByteOffsetsByUTF16Index: offsets)
     }
 
     /// 仅保存字符边界和原文起止位置，不持有正文逐字 String 数组。
@@ -221,7 +235,7 @@ enum ReaderTextFilter {
         var starts: [Int]
         var ends: [Int]
 
-        init(_ text: String) {
+        init(_ text: String) throws {
             self.text = text
             boundaries = [0]
             starts = []
@@ -229,6 +243,7 @@ enum ReaderTextFilter {
             var byteOffset = 0
             var utf16Offset = 0
             for character in text {
+                if starts.count & 4095 == 0 { try Task.checkCancellation() }
                 starts.append(byteOffset)
                 let value = String(character)
                 byteOffset += value.utf8.count
@@ -256,11 +271,17 @@ enum ReaderTextFilter {
         }
     }
 
-    private static func replacing(rule: TextFilterRule, in base: RuleText) -> RuleText? {
+    private static func replacing(rule: TextFilterRule, in base: RuleText, limit: Int) throws -> RuleText? {
         let sourceCharacters = rule.source.map(String.init)
         let nsText = base.text as NSString
         let replacement = rule.replacement ?? ""
-        let replacementCharacters = replacement.map(String.init)
+        let length = replacement.utf16.count
+        guard length <= limit else { throw FilterError.expandedTextTooLarge }
+        var replacementLengths: [Int] = []
+        for character in replacement {
+            if replacementLengths.count & 4095 == 0 { try Task.checkCancellation() }
+            replacementLengths.append(character.utf16.count)
+        }
         var parts: [String] = []
         var boundaries = [0]
         var starts: [Int] = []
@@ -269,10 +290,11 @@ enum ReaderTextFilter {
         var scanOffset = 0
         var didReplace = false
 
-        func appendUnchanged(until end: Int) {
+        func appendUnchanged(until end: Int) throws {
             guard cursor < end else { return }
             let lower = base.boundaries[cursor]
             let upper = base.boundaries[end]
+            guard boundaries.last! + upper - lower <= limit else { throw FilterError.expandedTextTooLarge }
             parts.append(nsText.substring(with: NSRange(location: lower, length: upper - lower)))
             let shift = boundaries.last! - lower
             boundaries.append(contentsOf: base.boundaries[(cursor + 1)...end].lazy.map { $0 + shift })
@@ -281,6 +303,7 @@ enum ReaderTextFilter {
         }
 
         while scanOffset < nsText.length {
+            try Task.checkCancellation()
             let match = nsText.range(of: rule.source, options: [], range: NSRange(
                 location: scanOffset, length: nsText.length - scanOffset
             ))
@@ -294,11 +317,13 @@ enum ReaderTextFilter {
                    let length = base.boundaries[first + index + 1] - start
                    return nsText.substring(with: NSRange(location: start, length: length)) == sourceCharacters[index]
                }) {
-                appendUnchanged(until: first)
-                if !replacementCharacters.isEmpty {
+                try appendUnchanged(until: first)
+                guard boundaries.last! + length <= limit else { throw FilterError.expandedTextTooLarge }
+                if !replacementLengths.isEmpty {
                     parts.append(replacement)
-                    for index in replacementCharacters.indices {
-                        boundaries.append(boundaries.last! + replacementCharacters[index].utf16.count)
+                    for utf16Length in replacementLengths {
+                        if starts.count & 4095 == 0 { try Task.checkCancellation() }
+                        boundaries.append(boundaries.last! + utf16Length)
                         starts.append(base.starts[first])
                         ends.append(base.ends[end - 1])
                     }
@@ -312,7 +337,7 @@ enum ReaderTextFilter {
             }
         }
         guard didReplace else { return nil }
-        appendUnchanged(until: base.starts.count)
+        try appendUnchanged(until: base.starts.count)
         return RuleText(text: parts.joined(), boundaries: boundaries, starts: starts, ends: ends)
     }
 }
@@ -340,28 +365,44 @@ private extension FilteredReaderText {
             }
             end = previous
         }
+        if start == displayText.startIndex, end == displayText.endIndex { return self }
         return slicing(NSRange(start..<end, in: displayText))
     }
 
-    private static let lineBreakExpression = try! NSRegularExpression(
-        pattern: #"\s*[\r\n\u0085\u2028\u2029\u000B\u000C]+\s*"#
-    )
-
-    func normalizingLineBreaks() -> FilteredReaderText {
+    func normalizingLineBreaks() throws -> FilteredReaderText {
+        // 一次扫描空白段，仅在换行和两侧空白实际变化时复制。
         let nsText = displayText as NSString
-        let matches = Self.lineBreakExpression.matches(in: displayText, range: NSRange(location: 0, length: nsText.length))
-        var parts: [String] = []
+        var output = ""
         var offsets: [Int] = []
         var cursor = 0
-        for match in matches {
-            parts.append(nsText.substring(with: NSRange(location: cursor, length: match.range.location - cursor)))
-            offsets.append(contentsOf: originalByteOffsetsByUTF16Index[cursor..<match.range.location])
-            parts.append("\n")
-            offsets.append(originalByteOffset(atDisplayUTF16Index: match.range.location))
-            cursor = NSMaxRange(match.range)
+        var index = 0
+        var start = 0
+        var newline = false
+
+        func flush() {
+            if newline && (index - start != 1 || nsText.character(at: start) != 10) {
+                output.append(nsText.substring(with: NSRange(location: cursor, length: start - cursor)))
+                output.append("\n")
+                offsets.append(contentsOf: originalByteOffsetsByUTF16Index[cursor...start])
+                cursor = index
+            }
+            newline = false
         }
-        parts.append(nsText.substring(from: cursor))
-        offsets.append(contentsOf: originalByteOffsetsByUTF16Index[cursor...nsText.length])
-        return FilteredReaderText(displayText: parts.joined(), originalByteOffsetsByUTF16Index: offsets)
+        for scalar in displayText.unicodeScalars {
+            if index & 4095 <= 1 { try Task.checkCancellation() }
+            let length = scalar.value <= 0xFFFF ? 1 : 2
+            if scalar.properties.isWhitespace {
+                if CharacterSet.newlines.contains(scalar) { newline = true }
+            } else {
+                if newline { flush() }
+                start = index + length
+            }
+            index += length
+        }
+        flush()
+        guard cursor != 0 else { return self }
+        output.append(nsText.substring(from: cursor))
+        offsets.append(contentsOf: originalByteOffsetsByUTF16Index[cursor...])
+        return FilteredReaderText(displayText: output, originalByteOffsetsByUTF16Index: offsets)
     }
 }

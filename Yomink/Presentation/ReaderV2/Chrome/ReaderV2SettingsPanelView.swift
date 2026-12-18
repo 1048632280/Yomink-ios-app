@@ -62,7 +62,7 @@ final class ReaderV2SettingsPanelView: UIView {
     }
 
     func setSettings(_ settings: ReaderSettings) {
-        self.settings = settings.normalized
+        self.settings = settings
         updateControlsFromSettings()
     }
 
@@ -354,42 +354,11 @@ final class ReaderV2SettingsPanelView: UIView {
     }
 
     private func layoutSettingsControl() -> UIView {
-        let stack = UIStackView(arrangedSubviews: [
-            layoutControl,
-            layoutAdjustmentGroup(
-                titleKey: "reader.settings.layout.bodyGroup",
-                adjustments: [
-                    .bodyKern,
-                    .bodyLineSpacing,
-                    .bodyParagraphSpacing,
-                    .bodyTopMargin,
-                    .bodyBottomMargin,
-                    .bodyLeftMargin,
-                    .bodyRightMargin,
-                    .bodyFontWeight,
-                    .firstLineIndent
-                ]
-            ),
-            layoutAdjustmentGroup(
-                titleKey: "reader.settings.layout.titleGroup",
-                adjustments: [
-                    .titleKern,
-                    .titleLineSpacing,
-                    .titleParagraphSpacing,
-                    .titleFontWeight,
-                    .titleFontSizeDelta
-                ]
-            ),
-            layoutAdjustmentGroup(
-                titleKey: "reader.settings.layout.widgetGroup",
-                adjustments: [
-                    .widgetHorizontalMargin,
-                    .widgetBottomMargin,
-                    .widgetTitleTopMargin,
-                    .widgetTitleLeftMargin
-                ]
-            )
-        ])
+        let groups = LayoutAdjustment.Group.allCases.map { group in
+            layoutAdjustmentGroup(titleKey: group.titleKey,
+                                  adjustments: LayoutAdjustment.allCases.filter { $0.group == group })
+        }
+        let stack = UIStackView(arrangedSubviews: [layoutControl] + groups)
         stack.axis = .vertical
         stack.spacing = 14
         return stack
@@ -576,28 +545,27 @@ final class ReaderV2SettingsPanelView: UIView {
     }
 
     private func updateControlsFromSettings() {
-        let normalized = settings.normalized
         pageModeControl.selectedSegmentIndex = ReaderSettings.PageMode.allCases
-            .firstIndex(of: normalized.pageMode) ?? 0
+            .firstIndex(of: settings.pageMode) ?? 0
         themeControl.selectedSegmentIndex = ReaderSettings.Theme.allCases
-            .firstIndex(of: normalized.theme) ?? 0
+            .firstIndex(of: settings.theme) ?? 0
         quickControl.selectedSegmentIndex = quickMode.rawValue
         layoutControl.selectedSegmentIndex = ReaderSettings.LayoutPreset.allCases
-            .firstIndex(of: normalized.layoutPreset) ?? 0
-        fontValueButton.setTitle("\(Int(normalized.fontSize))", for: .normal)
-        setEnabled(fontDecreaseButton, normalized.fontSize > ReaderSettings.minimumFontSize)
-        setEnabled(fontIncreaseButton, normalized.fontSize < ReaderSettings.maximumFontSize)
+            .firstIndex(of: settings.layoutPreset) ?? 0
+        fontValueButton.setTitle("\(Int(settings.fontSize))", for: .normal)
+        setEnabled(fontDecreaseButton, settings.fontSize > ReaderSettings.minimumFontSize)
+        setEnabled(fontIncreaseButton, settings.fontSize < ReaderSettings.maximumFontSize)
         fontValueButton.accessibilityHint = NSLocalizedString("reader.settings.fontSize.resetHint", comment: "")
-        keepAwakeSwitch.isOn = normalized.keepScreenAwake
-        homeIndicatorSwitch.isOn = normalized.autoHideHomeIndicator
-        statusBarSwitch.isOn = normalized.autoHideStatusBar
-        edgeSwipeBackSwitch.isOn = normalized.edgeSwipeBackEnabled
-        chapterTitleSwitch.isOn = normalized.widgetVisibility.chapterTitle
-        batteryPercentageSwitch.isOn = normalized.widgetVisibility.batteryPercentage
-        batteryIconSwitch.isOn = normalized.widgetVisibility.batteryIcon
-        timeSwitch.isOn = normalized.widgetVisibility.time
-        chapterPageProgressSwitch.isOn = normalized.widgetVisibility.chapterPageProgress
-        globalProgressSwitch.isOn = normalized.widgetVisibility.globalProgress
+        keepAwakeSwitch.isOn = settings.keepScreenAwake
+        homeIndicatorSwitch.isOn = settings.autoHideHomeIndicator
+        statusBarSwitch.isOn = settings.autoHideStatusBar
+        edgeSwipeBackSwitch.isOn = settings.edgeSwipeBackEnabled
+        chapterTitleSwitch.isOn = settings.widgetVisibility.chapterTitle
+        batteryPercentageSwitch.isOn = settings.widgetVisibility.batteryPercentage
+        batteryIconSwitch.isOn = settings.widgetVisibility.batteryIcon
+        timeSwitch.isOn = settings.widgetVisibility.time
+        chapterPageProgressSwitch.isOn = settings.widgetVisibility.chapterPageProgress
+        globalProgressSwitch.isOn = settings.widgetVisibility.globalProgress
         updateLayoutValueLabels()
         updateQuickSection()
     }
@@ -610,7 +578,7 @@ final class ReaderV2SettingsPanelView: UIView {
     }
 
     private func updateLayoutValueLabels() {
-        let values = effectiveLayoutValues
+        let values = settings.effectiveLayout
         for adjustment in LayoutAdjustment.allCases {
             layoutValueLabels[adjustment]?.text = adjustment.formattedValue(adjustment.value(in: values))
         }
@@ -624,14 +592,6 @@ final class ReaderV2SettingsPanelView: UIView {
     private func setEnabled(_ button: UIButton, _ enabled: Bool) {
         button.isEnabled = enabled
         button.alpha = enabled ? 1 : 0.35
-    }
-
-    private var effectiveLayoutValues: ReaderSettings.LayoutValues {
-        let normalized = settings.normalized
-        if normalized.layoutPreset == .custom {
-            return normalized.customLayoutValues?.normalized ?? .standard
-        }
-        return ReaderThemeManager.layoutValues(from: normalized)
     }
 
     private func emitChange() {
@@ -687,7 +647,7 @@ final class ReaderV2SettingsPanelView: UIView {
         guard ReaderSettings.LayoutPreset.allCases.indices.contains(index) else {
             return
         }
-        let previousValues = effectiveLayoutValues
+        let previousValues = settings.effectiveLayout
         settings.layoutPreset = ReaderSettings.LayoutPreset.allCases[index]
         if settings.layoutPreset == .custom,
            settings.customLayoutValues == nil {
@@ -698,7 +658,7 @@ final class ReaderV2SettingsPanelView: UIView {
 
     @objc private func layoutAdjustmentTapped(_ sender: LayoutAdjustmentButton) {
         guard sender.isEnabled else { return }
-        var values = effectiveLayoutValues
+        var values = settings.effectiveLayout
         sender.adjustment.apply(delta: sender.delta, to: &values)
         settings.layoutPreset = .custom
         settings.customLayoutValues = values

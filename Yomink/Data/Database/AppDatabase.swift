@@ -5,6 +5,7 @@ import OSLog
 final class AppDatabase: @unchecked Sendable {
     private static let logger = Logger(subsystem: "com.yomink.reader", category: "DatabaseRecovery")
     let writer: DatabaseWriter
+    let readerWrites = ReaderWriteQueue()
     private let fileStore: AppFileStore?
 
     init(fileStore: AppFileStore) throws {
@@ -44,10 +45,10 @@ final class AppDatabase: @unchecked Sendable {
     private func migrate() throws {
         let migrator = Self.makeMigrator()
         try migrator.migrate(writer)
-        try recoverStagedBookDeletionsIfNeeded()
+        try recoverBookFilesIfNeeded()
     }
 
-    private static func makeMigrator() -> DatabaseMigrator {
+    static func makeMigrator() -> DatabaseMigrator {
         var migrator = DatabaseMigrator()
 
         migrator.registerMigration("v1_create_core_tables") { db in
@@ -580,22 +581,86 @@ final class AppDatabase: @unchecked Sendable {
                 """)
         }
 
+        migrator.registerMigration("v11_chapter_references_and_latest_history") { db in
+            // v10 只在升级当时去重，此后仍允许写入多条。建唯一索引前按既有显示顺序保留最新足迹。
+            try db.execute(sql: """
+                DELETE FROM reading_history AS older
+                WHERE EXISTS (
+                    SELECT 1 FROM reading_history AS newer
+                    WHERE newer.bookId = older.bookId
+                      AND (newer.readAt, newer.id) > (older.readAt, older.id)
+                )
+                """)
+            // 按章节删除时 SQLite 需要以 chapterId 开头的外键索引。
+            try db.execute(sql: """
+                DROP INDEX reading_progress_book_chapter_index;
+                DROP INDEX bookmarks_book_chapter_index;
+                DROP INDEX reading_history_book_chapter_index;
+                DROP INDEX reading_history_book_readAt_index;
+                CREATE INDEX reading_progress_chapter_index ON reading_progress(chapterId);
+                CREATE INDEX bookmarks_chapter_index ON bookmarks(chapterId);
+                CREATE INDEX reading_history_chapter_index ON reading_history(chapterId);
+                CREATE UNIQUE INDEX reading_history_book_unique ON reading_history(bookId);
+                CREATE INDEX reading_history_recent ON reading_history(readAt DESC, id DESC);
+                """)
+            // v1 建表已有同等的 NOT NULL 和 CHECK，保留含额外约束的触发器。
+            try db.execute(sql: """
+                DROP TRIGGER books_bounds_insert;
+                DROP TRIGGER books_bounds_update;
+                DROP TRIGGER reading_progress_bounds_insert;
+                DROP TRIGGER reading_progress_bounds_update;
+                DROP TRIGGER bookmarks_bounds_insert;
+                DROP TRIGGER bookmarks_bounds_update;
+                DROP TRIGGER reading_history_bounds_insert;
+                DROP TRIGGER reading_history_bounds_update;
+                """)
+        }
+
         return migrator
     }
 
-    private func recoverStagedBookDeletionsIfNeeded() throws {
-        guard let fileStore, fileStore.hasStagedBookDeletions else {
+    private func recoverBookFilesIfNeeded() throws {
+        guard let fileStore else { return }
+        if fileStore.hasStagedBookDeletions {
+            let bookIDs = try writer.read { db in
+                try String.fetchAll(db, sql: "SELECT id FROM books").compactMap(UUID.init(uuidString:))
+            }
+            do { try fileStore.recoverStagedBookDeletions(validBookIDs: Set(bookIDs)) }
+            catch {
+                Self.logger.error("暂存删书恢复未完成，保留现场：\(error.localizedDescription, privacy: .public)")
+            }
+        }
+        let pending: [UUID: String]
+        do { pending = try fileStore.pendingImports() }
+        catch {
+            Self.logger.error("待提交目录读取失败，保留现场：\(error.localizedDescription, privacy: .public)")
             return
         }
-
-        let bookIDs = try writer.read { db in
-            try String.fetchAll(db, sql: "SELECT id FROM books")
-                .compactMap(UUID.init(uuidString:))
+        guard !pending.isEmpty else { return }
+        // 所有数据库核对都成功后再动文件。路径被其他书占用或与现存记录不符时保留现场。
+        let owners = try writer.read { db in
+            var pathsByID: [UUID: String] = [:]
+            var pathCounts: [String: Int] = [:]
+            let rows = try Row.fetchCursor(db, sql: "SELECT id, sourcePath FROM books")
+            while let row = try rows.next() {
+                let path: String = row["sourcePath"]
+                if let id = UUID(uuidString: row["id"]), pending[id] != nil {
+                    pathsByID[id] = path
+                }
+                pathCounts[path.lowercased(), default: 0] += 1
+            }
+            return (pathsByID, pathCounts)
         }
-        // 数据库查询失败仍抛出；只有清理或恢复文件的失败不阻断启动，绝不把失败查询当空书架。
-        do { try fileStore.recoverStagedBookDeletions(validBookIDs: Set(bookIDs)) }
-        catch {
-            Self.logger.error("暂存删书目录恢复未完成，保留现场供后续重试：\(error.localizedDescription, privacy: .public)")
+        for (id, path) in pending {
+            let record = owners.0[id]
+            let count = owners.1[path.lowercased(), default: 0]
+            if record == nil, count == 0 {
+                fileStore.finishPendingImport(id: id, committed: false)
+            } else if record == path, count == 1 {
+                fileStore.finishPendingImport(id: id, committed: true)
+            } else {
+                Self.logger.error("待提交书籍与正文归属不一致，保留标记：\(id.uuidString, privacy: .public)")
+            }
         }
     }
 }

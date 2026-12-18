@@ -5,8 +5,9 @@ import UIKit
 struct ImportBookEditPage: View {
     let preview: ImportBookPreview
     let importService: ImportService
-    let repository: any LibraryRepository
+    let repository: any BookDetailsRepository
     let targetGroupID: UUID?
+    let onCommitted: () -> Void
     let onImported: () -> Void
     let onOpenExistingBook: (Book) -> Void
 
@@ -22,8 +23,9 @@ struct ImportBookEditPage: View {
     init(
         preview: ImportBookPreview,
         importService: ImportService,
-        repository: any LibraryRepository,
+        repository: any BookDetailsRepository,
         targetGroupID: UUID? = nil,
+        onCommitted: @escaping () -> Void,
         onImported: @escaping () -> Void,
         onOpenExistingBook: @escaping (Book) -> Void
     ) {
@@ -31,6 +33,7 @@ struct ImportBookEditPage: View {
         self.importService = importService
         self.repository = repository
         self.targetGroupID = targetGroupID
+        self.onCommitted = onCommitted
         self.onImported = onImported
         self.onOpenExistingBook = onOpenExistingBook
         _title = State(initialValue: preview.title)
@@ -160,6 +163,8 @@ struct ImportBookEditPage: View {
                     isImporting = false
                     activeAlert = .duplicate(existingBook)
                 case .imported:
+                    // 事务已经落库。即使页面刚离场，书架也应收到提交事件，只有导航需要检查取消。
+                    onCommitted()
                     try Task.checkCancellation()
                     isImporting = false
                     onImported()
@@ -167,6 +172,7 @@ struct ImportBookEditPage: View {
             } catch is CancellationError {
                 isImporting = false
             } catch {
+                guard !Task.isCancelled else { return }
                 isImporting = false
                 activeAlert = .error(error.localizedDescription)
             }
@@ -257,6 +263,10 @@ struct ImportNavigationLifetimeObserver: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> Controller { Controller(onRemoved: onRemoved) }
     func updateUIViewController(_ controller: Controller, context: Context) {}
 
+    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
+        controller.notifyIfRemoved()
+    }
+
     final class Controller: UIViewController {
         private let onRemoved: () -> Void
         private weak var page: UIViewController?
@@ -286,8 +296,17 @@ struct ImportNavigationLifetimeObserver: UIViewControllerRepresentable {
 
         override func viewDidDisappear(_ animated: Bool) {
             super.viewDidDisappear(animated)
-            guard !didNotify, let navigation, let page,
-                  !navigation.viewControllers.contains(where: { $0 === page }) else { return }
+            notifyIfRemoved()
+        }
+
+        func notifyIfRemoved() {
+            guard !didNotify, let navigation else { return }
+            if let page, navigation.viewControllers.contains(where: { $0 === page }) { return }
+            if let transition = navigation.transitionCoordinator,
+               transition.animate(alongsideTransition: nil, completion: { [self] context in
+                   guard !context.isCancelled else { return }
+                   DispatchQueue.main.async { self.notifyIfRemoved() }
+               }) { return }
             didNotify = true
             onRemoved()
         }

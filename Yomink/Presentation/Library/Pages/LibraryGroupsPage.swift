@@ -13,19 +13,19 @@ final class LibraryGroupsModel: ObservableObject {
     @Published private(set) var isSaving = false
     @Published private(set) var loadError: String?
     @Published var errorMessage: String?
-    private let repository: any LibraryRepository
+    private let repository: any ShelfRepository
     private let onGroupsChanged: (UUID?) -> Void
     private var writeTask: Task<Void, Never>?
     private var loadTask: Task<Void, Never>?
     private var pendingWrites = 0
 
-    init(repository: any LibraryRepository,
-         initialSnapshot: (groups: [BookGroup], books: [Book])? = nil,
+    init(repository: any ShelfRepository,
+         initialSnapshot: (groups: [BookGroup], counts: LibraryCounts)? = nil,
          onGroupsChanged: @escaping (UUID?) -> Void) {
         self.repository = repository
         self.onGroupsChanged = onGroupsChanged
         if let initialSnapshot {
-            applySnapshot(groups: initialSnapshot.groups, books: initialSnapshot.books)
+            applySnapshot(groups: initialSnapshot.groups, counts: initialSnapshot.counts)
         }
     }
 
@@ -46,29 +46,23 @@ final class LibraryGroupsModel: ObservableObject {
     private func refreshSnapshot() async {
         do {
             async let fetchedGroups = repository.fetchGroups()
-            async let fetchedBooks = repository.fetchBooks(scope: .all, sortOrder: .lastReadAt)
+            async let fetchedCounts = repository.fetchGroupCounts()
             let nextGroups = try await fetchedGroups
-            let books = try await fetchedBooks
+            let counts = try await fetchedCounts
             try Task.checkCancellation()
             // 加载期间若又提交了写入，交给队列最后一次刷新，不能发布过期快照。
             guard pendingWrites == 0 else { return }
-            applySnapshot(groups: nextGroups, books: books)
+            applySnapshot(groups: nextGroups, counts: counts)
         } catch is CancellationError {
         } catch {
             loadError = error.localizedDescription
         }
     }
 
-    private func applySnapshot(groups: [BookGroup], books: [Book]) {
-        var counts: [UUID: Int] = [:]
-        var ungrouped = 0
-        for book in books {
-            if let id = book.groupID { counts[id, default: 0] += 1 }
-            else { ungrouped += 1 }
-        }
+    private func applySnapshot(groups: [BookGroup], counts: LibraryCounts) {
         self.groups = groups
-        groupCounts = counts
-        ungroupedCount = ungrouped
+        groupCounts = counts.groups
+        ungroupedCount = counts.ungrouped
         hasLoadedData = true
     }
 
@@ -143,8 +137,8 @@ struct LibraryGroupsPage: View {
         }
     }
 
-    init(repository: any LibraryRepository,
-         initialSnapshot: (groups: [BookGroup], books: [Book])? = nil,
+    init(repository: any ShelfRepository,
+         initialSnapshot: (groups: [BookGroup], counts: LibraryCounts)? = nil,
          onGroupsChanged: @escaping (UUID?) -> Void) {
         _model = StateObject(wrappedValue: LibraryGroupsModel(repository: repository,
             initialSnapshot: initialSnapshot, onGroupsChanged: onGroupsChanged))

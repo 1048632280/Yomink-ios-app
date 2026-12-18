@@ -82,7 +82,7 @@ final class BookShelfGridCell: UICollectionViewCell {
         let metrics = BookShelfGridTextMetrics(width: max(1, bounds.width - 2 * BookGridStyle.coverHorizontalInset), traits: traitCollection)
         titleLabel.font = metrics.titleFont
         progressLabel.font = metrics.progressFont
-        let progress = ReadingProgressFormatter.percentString(from: min(max(book.progressPercentage, 0), 1))
+        let progress = ReadingProgressFormatter.percentString(from: book.progressPercentage)
         progressLabel.text = String(format: NSLocalizedString("library.grid.progress", comment: ""), progress)
         pinBackground.isHidden = book.pinnedAt == nil
         pinImage.isHidden = pinBackground.isHidden

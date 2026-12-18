@@ -61,8 +61,7 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
     func display(
         pageModel: ReaderPageModel,
         pageController: ReaderPageViewController,
-        direction: ReaderPageTurnDirection,
-        animated: Bool
+        direction: ReaderPageTurnDirection
     ) {
         synchronizeAppearance(of: pageController)
         setCurrentPageModel(pageModel)
@@ -70,7 +69,7 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
         pageViewController.setViewControllers(
             [pageController],
             direction: direction.pageViewControllerDirection,
-            animated: animated
+            animated: false
         ) { [weak self] _ in
             self?.finishPageTransition(generation: transition)
             self?.refreshPrioritizedReturnGesture()
@@ -111,6 +110,10 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
         pageViewController.view.isOpaque = true
         pageViewController.children.compactMap { $0 as? ReaderPageViewController }.forEach { preparedPages.add($0) }
         preparedPages.allObjects.forEach { $0.apply(theme: theme) }
+    }
+
+    func updateWidgetLayout(_ layout: ReaderLayout) {
+        preparedPages.allObjects.forEach { $0.updateWidgetLayout(layout) }
     }
 
     func updateWidgetVisibility(_ visibility: ReaderSettings.WidgetVisibility) {

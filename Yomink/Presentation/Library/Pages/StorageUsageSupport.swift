@@ -1,6 +1,58 @@
 import Foundation
 import SwiftUI
 
+/// 设置总量和详情共用同一轮统计，最后一个等待者退出时才取消扫描。
+@MainActor
+final class StorageUsageLoader: ObservableObject {
+    private let repository: any ShelfRepository
+    private let fileStore: AppFileStore
+    private var cached: StorageUsageSnapshot?
+    private var worker: Task<StorageUsageSnapshot, Error>?
+    private var waiters = Set<UUID>()
+
+    init(repository: any ShelfRepository, fileStore: AppFileStore) {
+        self.repository = repository
+        self.fileStore = fileStore
+    }
+
+    func invalidate() {
+        waiters.removeAll()
+        cached = nil
+        worker?.cancel()
+        worker = nil
+    }
+
+    func load() async throws -> StorageUsageSnapshot {
+        try Task.checkCancellation()
+        if let cached { return cached }
+        let token = UUID()
+        waiters.insert(token)
+        let scan = worker ?? Task { [repository, fileStore] in
+            async let books = repository.fetchBooks(scope: .all, sortOrder: .lastReadAt)
+            async let groups = repository.fetchGroups()
+            let inputs = try await (books, groups)
+            try Task.checkCancellation()
+            return try await StorageUsageScanner.snapshot(fileStore: fileStore, books: inputs.0, groups: inputs.1)
+        }
+        worker = scan
+        defer { release(token) }
+        let result = await withTaskCancellationHandler(operation: { await scan.result }, onCancel: {
+            Task { @MainActor [weak self] in self?.release(token) }
+        })
+        try Task.checkCancellation()
+        guard waiters.contains(token) else { throw CancellationError() }
+        let snapshot = try result.get()
+        cached = snapshot
+        return snapshot
+    }
+
+    private func release(_ token: UUID) {
+        guard waiters.remove(token) != nil, waiters.isEmpty else { return }
+        worker?.cancel()
+        worker = nil
+    }
+}
+
 enum StorageUsageScanner {
     static func snapshot(fileStore: AppFileStore, books: [Book], groups: [BookGroup]) async throws -> StorageUsageSnapshot {
         let worker = Task.detached(priority: .utility) {

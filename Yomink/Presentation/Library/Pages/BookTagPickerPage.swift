@@ -19,37 +19,29 @@ enum BookTagPickerNavigationChrome: Equatable {
 }
 
 struct BookTagPickerPage: View {
-    let repository: any LibraryRepository
+    let repository: any BookDetailsRepository
     @Binding var selectedTagIDs: Set<UUID>
     let onCatalogChanged: () -> Void
-    let onSelectionFinished: (Set<UUID>) -> Void
     let navigationChrome: BookTagPickerNavigationChrome
     let navigationActions: BookTagPickerNavigationActions?
 
-    @State private var tagUsages: [BookTagUsage] = []
+    @StateObject private var catalog = TagCatalogModel()
     @State private var tagNameEditorPresented = false
     @State private var tagNameEditorID = UUID()
     @State private var tagNameDraft = ""
     @State private var errorMessage: String?
-    @State private var hasLoadedData = false
-    @State private var loadError: String?
     @State private var isSaving = false
-    @State private var isLoading = false
-    @State private var needsTagReload = false
-    @State private var tagReloadTask: Task<Void, Never>?
 
     init(
-        repository: any LibraryRepository,
+        repository: any BookDetailsRepository,
         selectedTagIDs: Binding<Set<UUID>>,
         onCatalogChanged: @escaping () -> Void = {},
-        onSelectionFinished: @escaping (Set<UUID>) -> Void = { _ in },
         navigationChrome: BookTagPickerNavigationChrome = .dedicated,
         navigationActions: BookTagPickerNavigationActions? = nil
     ) {
         self.repository = repository
         _selectedTagIDs = selectedTagIDs
         self.onCatalogChanged = onCatalogChanged
-        self.onSelectionFinished = onSelectionFinished
         self.navigationChrome = navigationChrome
         self.navigationActions = navigationActions
     }
@@ -83,7 +75,6 @@ struct BookTagPickerPage: View {
         .onChange(of: isSaving) { navigationActions?.isSaving = $0 }
         .onDisappear {
             navigationActions?.beginCreatingTag = nil
-            onSelectionFinished(selectedTagIDs)
         }
         .alert(
             "tags.error.title",
@@ -109,14 +100,14 @@ struct BookTagPickerPage: View {
             LibraryPageStyle.background
                 .ignoresSafeArea()
 
-            if !hasLoadedData {
-                if let loadError {
-                    TagLoadFailureView(message: loadError, isLoading: isLoading) { Task { await reloadTags() } }.padding(20)
+            if !catalog.hasLoadedData {
+                if let loadError = catalog.loadError {
+                    TagLoadFailureView(message: loadError, isLoading: catalog.isLoading) { Task { await reloadTags() } }.padding(20)
                 } else { ProgressView() }
             } else {
                 LibraryGroupedList {
                     Section {
-                        if tagUsages.isEmpty {
+                        if catalog.usages.isEmpty {
                             Text("tags.empty.message")
                                 .font(.subheadline)
                                 .foregroundColor(.secondary)
@@ -124,7 +115,7 @@ struct BookTagPickerPage: View {
                                 .listRowSeparator(.hidden)
                                 .libraryGroupedRow()
                         } else {
-                            ForEach(tagUsages) { usage in
+                            ForEach(catalog.usages) { usage in
                                 Button { toggleTag(usage.tag) } label: {
                                     BookTagSelectionRow(usage: usage, isSelected: selectedTagIDs.contains(usage.id))
                                 }
@@ -158,27 +149,7 @@ struct BookTagPickerPage: View {
 
     @MainActor
     private func reloadTags() async {
-        needsTagReload = true
-        if let task = tagReloadTask { await task.value; return }
-        isLoading = true
-        let task = Task { @MainActor in
-            defer { isLoading = false; tagReloadTask = nil }
-            repeat {
-                needsTagReload = false
-                do {
-                    tagUsages = try await repository.fetchTagsWithUsage()
-                    hasLoadedData = true
-                    loadError = nil
-                } catch is CancellationError {
-                } catch {
-                    loadError = error.localizedDescription
-                    if hasLoadedData { errorMessage = error.localizedDescription }
-                }
-            } while needsTagReload
-        }
-        tagReloadTask = task
-        // 写操作也等待合并后的最后一次刷新，不能在旧快照仍显示时解除保存保护。
-        await task.value
+        await catalog.reload(repository: repository) { errorMessage = $0 }
     }
 
     private func beginCreatingTag() {
@@ -202,10 +173,12 @@ struct BookTagPickerPage: View {
         Task {
             defer { isSaving = false; navigationActions?.isSaving = false }
             do {
-                let tag = try await repository.createTag(name: name)
-                selectedTagIDs.insert(tag.id)
-                await reloadTags()
-                onCatalogChanged()
+                let result = try await repository.createTag(name: name)
+                selectedTagIDs.insert(result.tag.id)
+                if result.created || !catalog.usages.contains(where: { $0.id == result.tag.id }) {
+                    await reloadTags()
+                    onCatalogChanged()
+                }
             } catch {
                 errorMessage = error.localizedDescription
             }

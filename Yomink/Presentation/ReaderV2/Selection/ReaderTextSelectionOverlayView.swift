@@ -34,11 +34,16 @@ final class ReaderTextSelectionOverlayView: UIView, UIGestureRecognizerDelegate 
     }
 
     func update(rects: [CGRect]) {
-        selectionRects = rects
+        // 仅在选区改变时排序并补齐行间空隙，绘制、命中和菜单共用同一份结果。
+        selectionRects = rects.sorted {
+            if $0.minY != $1.minY { return $0.minY < $1.minY }
+            return $0.minX < $1.minX
+        }
         startHandleView.isHidden = rects.isEmpty
         endHandleView.isHidden = rects.isEmpty
-        if let first = rects.first { startHandleView.place(lineRect: first) }
-        if let last = rects.last { endHandleView.place(lineRect: last) }
+        if let first = selectionRects.first { startHandleView.place(lineRect: first) }
+        if let last = selectionRects.last { endHandleView.place(lineRect: last) }
+        fillLineGaps()
         setNeedsDisplay()
     }
 
@@ -50,7 +55,7 @@ final class ReaderTextSelectionOverlayView: UIView, UIGestureRecognizerDelegate 
 
         context.saveGState()
         UIColor.systemBlue.withAlphaComponent(0.26).setFill()
-        for selectionRect in drawingSelectionRects() where selectionRect.intersects(rect) {
+        for selectionRect in selectionRects where selectionRect.intersects(rect) {
             UIBezierPath(
                 roundedRect: selectionRect.integral,
                 cornerRadius: 2
@@ -154,38 +159,30 @@ final class ReaderTextSelectionOverlayView: UIView, UIGestureRecognizerDelegate 
     }
 
     private func containsSelection(at point: CGPoint) -> Bool {
-        drawingSelectionRects().contains { rect in
+        selectionRects.contains { rect in
             rect.insetBy(dx: -6, dy: -6).contains(point)
         }
     }
 
-    private func drawingSelectionRects() -> [CGRect] {
-        guard selectionRects.count > 1 else {
-            return selectionRects
-        }
+    var menuTargetRect: CGRect? {
+        guard let first = selectionRects.first else { return nil }
+        return selectionRects.dropFirst().reduce(first) { $0.union($1) }
+    }
 
-        var rects = selectionRects.sorted {
-            if abs($0.minY - $1.minY) > 1 {
-                return $0.minY < $1.minY
-            }
-            return $0.minX < $1.minX
-        }
-
-        for index in rects.indices.dropFirst() {
-            let previousIndex = rects.index(before: index)
-            let previousMaxY = rects[previousIndex].maxY
-            guard rects[index].minY > previousMaxY else {
+    private func fillLineGaps() {
+        for index in selectionRects.indices.dropFirst() {
+            let previousIndex = selectionRects.index(before: index)
+            let previousMaxY = selectionRects[previousIndex].maxY
+            guard selectionRects[index].minY > previousMaxY else {
                 continue
             }
 
-            let midpoint = (previousMaxY + rects[index].minY) / 2
-            rects[previousIndex].size.height = midpoint - rects[previousIndex].minY
-            let currentMaxY = rects[index].maxY
-            rects[index].origin.y = midpoint
-            rects[index].size.height = currentMaxY - midpoint
+            let midpoint = (previousMaxY + selectionRects[index].minY) / 2
+            selectionRects[previousIndex].size.height = midpoint - selectionRects[previousIndex].minY
+            let currentMaxY = selectionRects[index].maxY
+            selectionRects[index].origin.y = midpoint
+            selectionRects[index].size.height = currentMaxY - midpoint
         }
-
-        return rects
     }
 }
 

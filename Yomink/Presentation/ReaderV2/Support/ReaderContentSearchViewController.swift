@@ -7,6 +7,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         case idle
         case scanning
         case canLoadMore
+        case failed
         case finished
     }
 
@@ -37,7 +38,6 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         label.numberOfLines = 0
         return label
     }()
-    private var results: [ReaderSearchResult] = []
     private var resultSections: [SearchResultSection] = []
     private var searchGeneration = 0
     private var searchTask: Task<Void, Never>?
@@ -48,7 +48,6 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
     private var state: SearchState = .idle
     private var isClearingSearchTextForCancel = false
     private var scannedChapterCache: SearchChapterCache?
-    private var lastSearchError: Error?
 
     private struct SearchResultSection {
         let chapterID: UUID
@@ -367,7 +366,6 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         searchDebounceTask?.cancel()
         searchTask?.cancel()
         keyword = ""
-        lastSearchError = nil
         isClearingSearchTextForCancel = true
         searchBar.text = nil
         isClearingSearchTextForCancel = false
@@ -387,10 +385,8 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         searchGeneration += 1
         searchDebounceTask?.cancel()
         searchTask?.cancel()
-        results = []
         resultSections = []
         scannedChapterCache = nil
-        lastSearchError = nil
         nextScanPosition = .start
         state = .idle
         resetPull()
@@ -432,7 +428,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
     }
 
     @objc private func loadMoreButtonTapped() {
-        guard state == .canLoadMore else {
+        guard state == .canLoadMore || state == .failed else {
             return
         }
         loadNextBatch()
@@ -485,9 +481,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
                     }
                     self.nextScanPosition = batch.nextPosition
                     self.scannedChapterCache = batch.cachedChapter
-                    self.results.append(contentsOf: batch.results)
-                    self.resultSections = Self.groupedSections(from: self.results)
-                    self.tableView.reloadData()
+                    self.appendResults(batch.results)
                     self.state = batch.nextPosition.chapterIndex >= chapters.count
                         ? .finished
                         : .canLoadMore
@@ -504,8 +498,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
                     else {
                         return
                     }
-                    self.lastSearchError = error
-                    self.state = .finished
+                    self.state = .failed
                     self.updateFooter()
                     self.updateBackgroundView()
                     self.showError(error)
@@ -521,22 +514,29 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         )
     }
 
-    private static func groupedSections(from results: [ReaderSearchResult]) -> [SearchResultSection] {
-        var sections: [SearchResultSection] = []
+    private func appendResults(_ results: [ReaderSearchResult]) {
+        guard !results.isEmpty else { return }
+        let previousCount = resultSections.count
+        var rows: [IndexPath] = []
         for result in results {
-            if sections.last?.chapterID == result.chapterID {
-                sections[sections.count - 1].results.append(result)
+            if resultSections.last?.chapterID == result.chapterID {
+                let index = resultSections.count - 1
+                if index < previousCount {
+                    rows.append(IndexPath(row: resultSections[index].results.count, section: index))
+                }
+                resultSections[index].results.append(result)
             } else {
-                sections.append(
-                    SearchResultSection(
-                        chapterID: result.chapterID,
-                        chapterTitle: result.chapterTitle,
-                        results: [result]
-                    )
-                )
+                resultSections.append(SearchResultSection(
+                    chapterID: result.chapterID, chapterTitle: result.chapterTitle, results: [result]
+                ))
             }
         }
-        return sections
+        tableView.performBatchUpdates {
+            if !rows.isEmpty { tableView.insertRows(at: rows, with: .none) }
+            if previousCount < resultSections.count {
+                tableView.insertSections(IndexSet(integersIn: previousCount..<resultSections.count), with: .none)
+            }
+        }
     }
 
     private func updateFooter() {
@@ -555,22 +555,19 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
             case .armed: key = "reader.search.releaseMore"
             case .settling: key = "reader.search.loadingMore"
             }
-        case .finished: key = results.isEmpty ? "" : "reader.search.allLoaded"
+        case .failed: key = "common.retry"
+        case .finished: key = resultSections.isEmpty ? "" : "reader.search.allLoaded"
         }
         footerLabel.text = key.isEmpty ? nil : NSLocalizedString(key, comment: "")
         footerButton.accessibilityLabel = footerLabel.text
-        footerButton.isEnabled = state == .canLoadMore && pullState != .settling
-        footerButton.isHidden = state == .idle || (state == .finished && (keyword.isEmpty || results.isEmpty))
+        footerButton.isEnabled = (state == .canLoadMore || state == .failed) && pullState != .settling
+        footerButton.isHidden = state == .idle || (state == .finished && (keyword.isEmpty || resultSections.isEmpty))
         layoutFooter()
     }
 
     private func updateBackgroundView() {
-        guard lastSearchError == nil else {
-            tableView.backgroundView = nil
-            return
-        }
         guard state == .finished,
-              results.isEmpty,
+              resultSections.isEmpty,
               !resultHighlightKeyword.isEmpty
         else {
             tableView.backgroundView = nil
@@ -631,9 +628,14 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         cachedChapter: SearchChapterCache?
     ) {
         try Task.checkCancellation()
-        let url = try fileStore.url(forRelativePath: book.sourcePath)
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
+        var handle: FileHandle?
+        defer { try? handle?.close() }
+        func openFile() throws -> FileHandle {
+            if let handle { return handle }
+            let file = try FileHandle(forReadingFrom: fileStore.url(forRelativePath: book.sourcePath))
+            handle = file
+            return file
+        }
         var results: [ReaderSearchResult] = []
         var position = startPosition
         var cachedChapter = cachedChapter
@@ -646,7 +648,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
                 chapter: chapter,
                 keyword: keyword,
                 filterRules: filterRules,
-                handle: handle,
+                openFile: openFile,
                 cache: cachedChapter
             )
             cachedChapter = loadedChapter.cachedChapter
@@ -679,7 +681,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
                 )
             }
         }
-        return (results, position, cachedChapter)
+        return (results, position, cachedChapter?.chapterIndex == position.chapterIndex ? cachedChapter : nil)
     }
 
     private nonisolated static func filteredChapter(
@@ -687,23 +689,21 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         chapter: Chapter,
         keyword: String,
         filterRules: [TextFilterRule],
-        handle: FileHandle,
+        openFile: () throws -> FileHandle,
         cache: SearchChapterCache?
     ) throws -> (
         filtered: FilteredReaderText?,
         cachedChapter: SearchChapterCache?
     ) {
         if let cache, cache.chapterIndex == index { return (cache.filtered, cache) }
-        let text = try ChapterTextReader.readText(chapter: chapter, using: handle)
+        let text = try ChapterTextReader.readText(chapter: chapter, using: openFile())
         try Task.checkCancellation()
         // 只有无规则时才能安全粗筛；删除也可能把原本不相邻的文字拼成关键词。
         if filterRules.isEmpty,
            text.range(of: keyword, options: [.caseInsensitive, .diacriticInsensitive]) == nil {
             return (nil, nil)
         }
-        let filtered = filterRules.isEmpty
-            ? ReaderTextFilter.identityFilteredText(for: text)
-            : ReaderTextFilter.apply(rules: filterRules, to: text)
+        let filtered = try ReaderTextFilter.apply(rules: filterRules, to: text)
         let cache = SearchChapterCache(chapterIndex: index, filtered: filtered)
         return (filtered, cache)
     }

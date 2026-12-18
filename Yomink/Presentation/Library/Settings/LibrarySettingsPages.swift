@@ -11,6 +11,7 @@ struct LibrarySettingsPage: View {
     let currentSettings: LibrarySettings
 
     @State private var settings: LibrarySettings
+    @StateObject private var storageLoader: StorageUsageLoader
     @State private var storageBytes: Int64?
     @State private var storageRefreshTask: Task<Void, Never>?
 
@@ -29,6 +30,7 @@ struct LibrarySettingsPage: View {
         self.onChange = onChange
         self.currentSettings = settings
         _settings = State(initialValue: settings)
+        _storageLoader = StateObject(wrappedValue: StorageUsageLoader(repository: repository, fileStore: fileStore))
     }
 
     var body: some View {
@@ -62,7 +64,10 @@ struct LibrarySettingsPage: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("settings.title")
-        .onAppear { refreshStorage() }
+        .onAppear {
+            storageLoader.invalidate()
+            refreshStorage()
+        }
         .onDisappear { storageRefreshTask?.cancel() }
         .onChange(of: settings) { nextSettings in
             onChange(nextSettings)
@@ -118,7 +123,7 @@ struct LibrarySettingsPage: View {
                                   onOpenBook: onOpenBook, onLibraryChanged: {
                                       onLibraryChanged()
                                       refreshStorage()
-                                  })
+                                  }, loader: storageLoader)
         } label: {
             HStack {
                 Text("storage.title")
@@ -136,12 +141,7 @@ struct LibrarySettingsPage: View {
         storageRefreshTask?.cancel()
         storageRefreshTask = Task {
             do {
-                async let books = repository.fetchBooks(scope: .all, sortOrder: .lastReadAt)
-                async let groups = repository.fetchGroups()
-                let loadedBooks = try await books
-                let loadedGroups = try await groups
-                try Task.checkCancellation()
-                let snapshot = try await StorageUsageScanner.snapshot(fileStore: fileStore, books: loadedBooks, groups: loadedGroups)
+                let snapshot = try await storageLoader.load()
                 try Task.checkCancellation()
                 storageBytes = snapshot.totalBytes
             } catch is CancellationError {
@@ -453,69 +453,6 @@ extension LibrarySettings.Appearance {
     }
 }
 
-/// 排队保存每一次编辑，页面关闭也不会取消已提交的写入，避免后写入被旧快照覆盖。
-@MainActor
-final class GlobalReaderSettingsModel: ObservableObject {
-    @Published private(set) var settings = ReaderSettings.default
-    @Published private(set) var isLoaded = false
-    @Published private(set) var isLoading = false
-    @Published private(set) var loadError: String?
-    @Published var saveError: String?
-    private let repository: any LibraryRepository
-    private var persisted = ReaderSettings.default
-    private var saveTask: Task<Void, Never>?
-    private var changeGeneration = 0
-    var onSaveFailure: ((ReaderSettings?, String) -> Void)?
-
-    init(repository: any LibraryRepository, initialSettings: ReaderSettings? = nil) {
-        self.repository = repository
-        if let initialSettings {
-            settings = initialSettings.normalized
-            persisted = settings
-            isLoaded = true
-        }
-    }
-
-    func load() async {
-        guard !isLoaded, !isLoading else { return }
-        isLoading = true
-        loadError = nil
-        defer { isLoading = false }
-        do {
-            let value = try await repository.fetchReaderSettings().normalized
-            try Task.checkCancellation()
-            settings = value
-            persisted = value
-            isLoaded = true
-        } catch is CancellationError {
-        } catch { loadError = error.localizedDescription }
-    }
-
-    func change(_ value: ReaderSettings) {
-        guard isLoaded else { return }
-        let snapshot = value.normalized
-        guard snapshot != settings else { return }
-        settings = snapshot
-        changeGeneration += 1
-        let generation = changeGeneration
-        let previous = saveTask
-        saveTask = Task {
-            await previous?.value
-            do {
-                try await repository.saveReaderSettings(snapshot)
-                persisted = snapshot
-            } catch {
-                let restored = changeGeneration == generation ? persisted : nil
-                if let restored { settings = restored }
-                saveError = error.localizedDescription
-                onSaveFailure?(restored, error.localizedDescription)
-            }
-        }
-    }
-
-    func waitForPendingSaves() async { await saveTask?.value }
-}
-
 struct GlobalReaderSettingsPage: View {
     @StateObject private var model: GlobalReaderSettingsModel
     @State private var confirmsReset = false
@@ -698,7 +635,7 @@ struct ReaderTouchAreasEditor: UIViewControllerRepresentable {
 
 struct GlobalReaderLayoutPage: View {
     @ObservedObject var model: GlobalReaderSettingsModel
-    private typealias Adjustment = ReaderV2SettingsPanelView.LayoutAdjustment
+    private typealias Adjustment = ReaderSettings.LayoutAdjustment
 
     var body: some View {
         LibraryGroupedList {
@@ -728,9 +665,9 @@ struct GlobalReaderLayoutPage: View {
 
     private func adjustments(_ items: [Adjustment]) -> some View {
         ForEach(items, id: \.self) { adjustment in
-            let value = adjustment.value(in: ReaderThemeManager.layoutValues(from: model.settings))
+            let value = adjustment.value(in: model.settings.effectiveLayout)
             Stepper(value: Binding(get: {
-                adjustment.value(in: ReaderThemeManager.layoutValues(from: model.settings))
+                adjustment.value(in: model.settings.effectiveLayout)
             }, set: { change(adjustment, value: $0) }), in: adjustment.range, step: adjustment.step) {
                 HStack {
                     Text(LocalizedStringKey(adjustment.titleKey))
@@ -743,7 +680,7 @@ struct GlobalReaderLayoutPage: View {
 
     private func change(_ adjustment: Adjustment, value: Double) {
         var next = model.settings
-        var values = ReaderThemeManager.layoutValues(from: next)
+        var values = next.effectiveLayout
         adjustment.apply(delta: value - adjustment.value(in: values), to: &values)
         next.layoutPreset = .custom
         next.customLayoutValues = values

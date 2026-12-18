@@ -2,28 +2,19 @@ import Foundation
 
 struct ImportedBookDraft: Equatable, Sendable {
     let id: UUID
-    var title: String
-    var author: String?
-    var intro: String?
-    var fileName: String
-    var fileSize: Int64 {
-        didSet {
-            fileSize = max(fileSize, 0)
-        }
-    }
-    var encoding: String
-    var wordCount: Int {
-        didSet {
-            wordCount = max(wordCount, 0)
-        }
-    }
-    var contentHash: String
-    var chapters: [ImportedChapterDraft]
-    var importedAt: Date
-    var importSourceDisplayPath: String?
-    var sourcePath: String
-    var groupID: UUID?
-    var tagIDs: Set<UUID>
+    let title: String
+    let author: String?
+    let intro: String?
+    let fileName: String
+    let fileSize: Int64
+    let encoding: String
+    let wordCount: Int
+    let contentHash: String
+    let chapters: [ImportedChapterDraft]
+    let importedAt: Date
+    let sourcePath: String
+    let groupID: UUID?
+    let tagIDs: Set<UUID>
 
     init(
         id: UUID,
@@ -37,7 +28,6 @@ struct ImportedBookDraft: Equatable, Sendable {
         contentHash: String,
         chapters: [ImportedChapterDraft],
         importedAt: Date,
-        importSourceDisplayPath: String?,
         sourcePath: String,
         groupID: UUID? = nil,
         tagIDs: Set<UUID> = []
@@ -53,7 +43,6 @@ struct ImportedBookDraft: Equatable, Sendable {
         self.contentHash = contentHash
         self.chapters = chapters
         self.importedAt = importedAt
-        self.importSourceDisplayPath = importSourceDisplayPath
         self.sourcePath = sourcePath
         self.groupID = groupID
         self.tagIDs = tagIDs
@@ -62,26 +51,13 @@ struct ImportedBookDraft: Equatable, Sendable {
 
 struct ImportedChapterDraft: Equatable, Sendable {
     let id: UUID
-    var title: String
+    let title: String
     /// UTF-8 byte offset in the canonical content file, inclusive.
-    var startOffset: Int {
-        didSet {
-            startOffset = max(startOffset, 0)
-            endOffset = max(endOffset, startOffset)
-        }
-    }
+    let startOffset: Int
     /// UTF-8 byte offset in the canonical content file, exclusive.
-    var endOffset: Int {
-        didSet {
-            endOffset = max(endOffset, startOffset)
-        }
-    }
-    var sortOrder: Int {
-        didSet {
-            sortOrder = max(sortOrder, 0)
-        }
-    }
-    var source: ChapterSource
+    let endOffset: Int
+    let sortOrder: Int
+    let source: ChapterSource
 
     init(
         id: UUID,

@@ -13,6 +13,8 @@ on:
       - ".github/workflows/build-unsigned-ipa.yml"
       - "scripts/report_ipa_size.py"
       - "scripts/build_metadata.py"
+      - "scripts/test_build_metadata.py"
+      - ".github/actions/prepare-swiftpm/action.yml"
 
 env:
   PROJECT: Yomink.xcodeproj
@@ -31,35 +33,21 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Test build metadata
+        run: python3 -B -m unittest discover -s scripts -p 'test_build_metadata.py'
+
       - name: Resolve version and build number
         run: python3 scripts/build_metadata.py --build-number "$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
 
-      - name: Show Xcode version
-        run: xcodebuild -version
-
-      - name: Cache SwiftPM dependencies
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            ~/Library/org.swift.swiftpm
-            ~/Library/Developer/Xcode/DerivedData/**/SourcePackages
-          key: ${{ runner.os }}-spm-${{ hashFiles('Yomink.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
-          restore-keys: |
-            ${{ runner.os }}-spm-
-
-      - name: Resolve Swift packages
-        run: |
-          xcodebuild \
-            -resolvePackageDependencies \
-            -project "$PROJECT" \
-            -scheme "$SCHEME"
+      - name: Prepare SwiftPM
+        uses: ./.github/actions/prepare-swiftpm
 
       - name: Archive without code signing
         run: |
           xcodebuild archive \
             -project "$PROJECT" \
             -scheme "$SCHEME" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
             -configuration "$CONFIGURATION" \
             -destination "generic/platform=iOS" \
             -archivePath "$ARCHIVE_PATH" \
@@ -95,7 +83,7 @@ jobs:
           diff <(awk '{print $2, $3}' artifacts/binary-uuid.txt) <(awk '{print $2, $3}' artifacts/dsym-uuid.txt)
           ditto -c -k --keepParent "$DSYM_PATH" "$SYMBOLS_PATH"
           xcodebuild -version > artifacts/build-info.txt
-          printf 'Version: %s\nBuild: %s\nCommit: %s\nRun: %s\n' "$APP_VERSION" "$BUILD_NUMBER" "$GITHUB_SHA" "$GITHUB_RUN_ID" >> artifacts/build-info.txt
+          printf 'Version: %s\nBuild: %s\nCommit: %s\nRun: %s\nAttempt: %s\n' "$APP_VERSION" "$BUILD_NUMBER" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> artifacts/build-info.txt
           python3 scripts/report_ipa_size.py "$IPA_PATH" --output artifacts/size.json
           {
             echo '### Release size (bytes)'
@@ -146,26 +134,8 @@ jobs:
       - name: Resolve version and build number
         run: python3 scripts/build_metadata.py --build-number "$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
 
-      - name: Show Xcode version
-        run: xcodebuild -version
-
-      - name: Cache SwiftPM dependencies
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            ~/Library/org.swift.swiftpm
-            ~/Library/Developer/Xcode/DerivedData/**/SourcePackages
-          key: ${{ runner.os }}-spm-${{ hashFiles('Yomink.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
-          restore-keys: |
-            ${{ runner.os }}-spm-
-
-      - name: Resolve Swift packages
-        run: |
-          xcodebuild \
-            -resolvePackageDependencies \
-            -project "$PROJECT" \
-            -scheme "$SCHEME"
+      - name: Prepare SwiftPM
+        uses: ./.github/actions/prepare-swiftpm
 
       - name: Prepare iOS simulator
         run: |
@@ -203,6 +173,7 @@ jobs:
           xcodebuild build-for-testing \
             -project "$PROJECT" \
             -scheme "$SCHEME" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
             -configuration "$CONFIGURATION" \
             -destination "$SIMULATOR_TEST_DESTINATION" \
             -parallel-testing-enabled NO \
@@ -222,6 +193,7 @@ jobs:
             -testRegion CN \
             -project "$PROJECT" \
             -scheme "$SCHEME" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
             -configuration "$CONFIGURATION" \
             -destination "$SIMULATOR_TEST_DESTINATION" \
             -parallel-testing-enabled NO \
