@@ -239,48 +239,62 @@ private struct ReadingRecordsView: View {
 
     private func calendarGrid(_ days: [ReadingStatistics.Day], leadingSpaces: Int,
                               selected: ReadingStatistics.Day) -> some View {
-        let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: 0), count: 7)
         let symbols = stats.calendar.veryShortStandaloneWeekdaySymbols
         let maximum = max(days.map(\.seconds).max() ?? 0, 1)
         let rows = (days.count + leadingSpaces + 6) / 7
-        return LazyVGrid(columns: columns, spacing: 0) {
-            ForEach(0..<7, id: \.self) { index in
-                Text(verbatim: symbols[(stats.calendar.firstWeekday - 1 + index) % 7])
-                    .font(.caption).foregroundColor(.secondary)
-                    .frame(height: 24).accessibilityHidden(true)
-            }
-            ForEach(0..<leadingSpaces, id: \.self) { _ in
-                Color.clear.frame(height: 1).accessibilityHidden(true)
-            }
-            ForEach(days) { day in
-                let isSelected = selected.id == day.id
-                let highlighted = isSelected && day.seconds > 0
-                let future = day.date > stats.todayStart
-                let opacity = day.seconds > 0 ? 0.10 + 0.23 * day.seconds / maximum : 0
-                Button {
-                    selectedID = day.id
-                } label: {
-                    Text(verbatim: "\(day.id % 100)")
-                        .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                        .foregroundColor(highlighted ? Color(uiColor: .systemBackground) : .primary)
-                        .lineLimit(1).minimumScaleFactor(0.6)
-                        .frame(width: 32, height: 32)
-                        .background(Circle().fill(Color.accentColor.opacity(highlighted ? 1 : opacity)))
-                        .overlay(Circle().strokeBorder(Color.accentColor, lineWidth: isSelected ? 1.5 : 0))
-                        .opacity(future ? 0.3 : 1)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 216 / CGFloat(rows))
-                        .contentShape(Rectangle())
+        // 月历最多六周，一次排完所有格子，避免列表滚动时懒加载网格反复修正行高。
+        return VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                ForEach(0..<7, id: \.self) { column in
+                    Text(verbatim: symbols[(stats.calendar.firstWeekday - 1 + column) % 7])
+                        .font(.caption).foregroundColor(.secondary)
+                        .frame(minWidth: 0, maxWidth: .infinity)
                 }
-                .buttonStyle(.plain)
-                .disabled(future)
-                .accessibilityHidden(future)
-                .accessibilityLabel(Text(day.date, format: .dateTime.month().day().weekday()))
-                .accessibilityValue(Text(verbatim: durationText(day.seconds)))
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+            .frame(height: 24)
+            .accessibilityHidden(true)
+            ForEach(0..<rows, id: \.self) { row in
+                HStack(spacing: 0) {
+                    ForEach(0..<7, id: \.self) { column in
+                        let index = row * 7 + column - leadingSpaces
+                        if days.indices.contains(index) {
+                            let day = days[index]
+                            calendarDay(day, isSelected: selected.id == day.id, maximum: maximum)
+                        } else {
+                            Color.clear.accessibilityHidden(true)
+                        }
+                    }
+                }
+                .frame(height: 216 / CGFloat(rows))
             }
         }
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    private func calendarDay(_ day: ReadingStatistics.Day, isSelected: Bool, maximum: TimeInterval) -> some View {
+        let highlighted = isSelected && day.seconds > 0
+        let future = day.date > stats.todayStart
+        let opacity = day.seconds > 0 ? 0.10 + 0.23 * day.seconds / maximum : 0
+        return Button {
+            selectedID = day.id
+        } label: {
+            Text(verbatim: "\(day.id % 100)")
+                .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                .foregroundColor(highlighted ? Color(uiColor: .systemBackground) : .primary)
+                .lineLimit(1).minimumScaleFactor(0.6)
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(Color.accentColor.opacity(highlighted ? 1 : opacity)))
+                .overlay(Circle().strokeBorder(Color.accentColor, lineWidth: isSelected ? 1.5 : 0))
+                .opacity(future ? 0.3 : 1)
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(future)
+        .accessibilityHidden(future)
+        .accessibilityLabel(Text(day.date, format: .dateTime.month().day().weekday()))
+        .accessibilityValue(Text(verbatim: durationText(day.seconds)))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func footer(_ day: ReadingStatistics.Day, count: Int) -> some View {

@@ -198,9 +198,9 @@ struct BookCoverSettingsPage: View {
     @Binding var selection: BookCoverMode
 
     private static let samples: [(UUID, String)] = [
-        (UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)), "北岸来信"),
-        (UUID(uuid: (1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)), "山中小记"),
-        (UUID(uuid: (2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)), "长街灯火")
+        (UUID(uuid: (0, 24, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)), "北岸来信"),
+        (UUID(uuid: (1, 28, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)), "山中小记"),
+        (UUID(uuid: (2, 26, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)), "长街灯火")
     ]
 
     var body: some View {

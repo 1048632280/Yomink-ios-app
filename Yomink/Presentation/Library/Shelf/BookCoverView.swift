@@ -38,8 +38,7 @@ struct BookCoverPlaceholder: UIViewRepresentable {
 /// 所有入口共用同一个封面。颜色由书籍标识决定，改名、移动和排序都不会改变封面风格。
 final class BookCoverView: UIView {
     private let initial = UILabel()
-    private let ornament = UIImageView()
-    private var mode = BookCoverMode.classic
+    private var ornament: LandscapeOrnamentView?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -50,7 +49,6 @@ final class BookCoverView: UIView {
         initial.textAlignment = .center
         initial.adjustsFontSizeToFitWidth = true
         initial.minimumScaleFactor = 0.7
-        addSubview(ornament)
         addSubview(initial)
     }
 
@@ -58,7 +56,6 @@ final class BookCoverView: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func configure(bookID: UUID, title: String, fontSize: CGFloat, mode: BookCoverMode) {
-        self.mode = mode
         initial.text = title.shelfFirstBookCoverCharacter.map(String.init)
             ?? NSLocalizedString("library.cover.fallbackInitial", comment: "")
         initial.font = .systemFont(ofSize: fontSize, weight: mode == .landscape ? .medium : .semibold)
@@ -67,15 +64,28 @@ final class BookCoverView: UIView {
             : Self.palette[Int(bytes.0) % Self.palette.count]
         backgroundColor = pair.0
         initial.textColor = pair.1
-        ornament.tintColor = pair.1
-        ornament.image = mode == .landscape ? Self.patterns[Int(bytes.1) % Self.patterns.count] : nil
+        if mode == .landscape {
+            let view = ornament ?? LandscapeOrnamentView(frame: LandscapeOrnamentView.canvas)
+            if ornament == nil {
+                insertSubview(view, belowSubview: initial)
+                ornament = view
+            }
+            view.configure(artwork: LandscapeArtwork(bookID: bookID), color: pair.1)
+        } else {
+            ornament?.removeFromSuperview()
+            ornament = nil
+        }
         setNeedsLayout()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        ornament.frame = bounds
-        initial.frame = mode == .landscape ? bounds.offsetBy(dx: 0, dy: -bounds.height * 0.14) : bounds
+        if let ornament, bounds.width > 0, bounds.height > 0 {
+            ornament.center = CGPoint(x: bounds.midX, y: bounds.midY)
+            ornament.transform = CGAffineTransform(scaleX: bounds.width / ornament.bounds.width,
+                                                   y: bounds.height / ornament.bounds.height)
+        }
+        initial.frame = ornament == nil ? bounds : bounds.offsetBy(dx: 0, dy: -bounds.height * 0.14)
     }
 
     private static let palette: [(UIColor, UIColor)] = [
@@ -94,47 +104,61 @@ final class BookCoverView: UIView {
                            blue: CGFloat(rgb & 255) / 255, alpha: 1)
         }
     }
+}
 
-    // 三张透明模板只在第一次使用雅韵时生成，系统按当前外观着色，不生成单本位图。
-    private static let patterns: [UIImage] = (0..<3).map { index in
-        let size = CGSize(width: 108, height: 144)
-        return UIGraphicsImageRenderer(size: size).image { renderer in
-            let context = renderer.cgContext
-            context.setFillColor(UIColor.black.cgColor)
-            context.setAlpha(0.07)
-            context.fill(CGRect(x: 0, y: 0, width: 6, height: size.height))
-            context.fill(CGRect(x: 5, y: 0, width: 1, height: size.height))
-            context.translateBy(x: 0, y: 86)
-            context.setAlpha(0.33)
-            context.fillEllipse(in: CGRect(x: index == 1 ? 23 : 72, y: 5, width: 13, height: 13))
+/// 仅雅韵需要装饰层。重用书架单元格时只替换共享路径，缩放时不重新生成图案。
+final class LandscapeOrnamentView: UIView {
+    static let canvas = CGRect(x: 0, y: 0, width: 108, height: 144)
+    private var strokes: [CAShapeLayer] = []
+    private(set) var artwork: LandscapeArtwork?
+    private var ink: UIColor = .clear
 
-            func layer(_ opacity: CGFloat, _ points: [(CGFloat, CGFloat)]) {
-                context.setAlpha(opacity)
-                context.beginPath()
-                context.move(to: CGPoint(x: 0, y: 58))
-                for (x, y) in points { context.addLine(to: CGPoint(x: x, y: y)) }
-                context.addLine(to: CGPoint(x: 108, y: 58))
-                context.fillPath()
-            }
-
-            switch index {
-            case 0:
-                for y in [CGFloat(25), 43] {
-                    context.setAlpha(y == 25 ? 0.12 : 0.24)
-                    context.move(to: CGPoint(x: 0, y: y))
-                    context.addCurve(to: CGPoint(x: 108, y: y - 7), control1: CGPoint(x: 36, y: y - 17),
-                                     control2: CGPoint(x: 61, y: y + 22))
-                    context.addLine(to: CGPoint(x: 108, y: 58))
-                    context.addLine(to: CGPoint(x: 0, y: 58))
-                    context.fillPath()
+    func configure(artwork: LandscapeArtwork, color: UIColor) {
+        let changed = self.artwork != artwork
+        guard changed || ink !== color else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        ink = color
+        if changed {
+            self.artwork = artwork
+            let scene = artwork.scene
+            var count = 0
+            func draw(_ part: LandscapeArtwork.Ink, at position: CGPoint = .zero) {
+                if count == strokes.count {
+                    let stroke = CAShapeLayer()
+                    stroke.lineCap = .round
+                    stroke.lineJoin = .round
+                    layer.addSublayer(stroke)
+                    strokes.append(stroke)
                 }
-            case 1:
-                layer(0.12, [(0,34),(24,16),(41,28),(72,6),(108,28)])
-                layer(0.24, [(0,40),(35,21),(67,40),(91,28),(108,38)])
-            default:
-                layer(0.12, [(0,28),(16,18),(33,28),(33,35),(45,35),(45,24),(61,13),(78,24),(78,35),(108,35)])
-                layer(0.24, [(0,41),(27,41),(27,36),(48,25),(68,36),(68,41),(76,41),(76,30),(91,20),(108,30)])
+                let stroke = strokes[count]
+                stroke.path = part.path
+                stroke.bounds = part.bounds
+                stroke.position = CGPoint(x: position.x + part.bounds.midX, y: position.y + bounds.midY + part.bounds.midY)
+                stroke.opacity = part.opacity
+                stroke.lineWidth = part.lineWidth
+                count += 1
             }
-        }.withRenderingMode(.alwaysTemplate)
+            for part in scene.layers { draw(part) }
+            if let light = artwork.light { draw(light, at: scene.light) }
+            if artwork.hasBirds { draw(LandscapeArtwork.birds, at: scene.flock) }
+            draw(LandscapeArtwork.spine)
+            while strokes.count > count { strokes.removeLast().removeFromSuperlayer() }
+        }
+        updateInk()
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) { updateInk() }
+    }
+
+    private func updateInk() {
+        let color = ink.resolvedColor(with: traitCollection).cgColor
+        for stroke in strokes {
+            stroke.fillColor = stroke.lineWidth == 0 ? color : nil
+            stroke.strokeColor = stroke.lineWidth > 0 ? color : nil
+        }
     }
 }

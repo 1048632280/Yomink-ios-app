@@ -1973,6 +1973,11 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
                 attachment.lifetime = .keepAlways
                 add(attachment)
                 if let scroll = scrolls.max(by: { $0.contentSize.height < $1.contentSize.height }) {
+                    // 竖屏下月历在滚动前后都可见，列表不能因可见区域变化而重新估算整月高度。
+                    let recordsList = name == "reading_statistics" && variant == "portrait" ? scroll as? UICollectionView : nil
+                    let recordsRow = IndexPath(item: 0, section: 1)
+                    let recordsHeight = recordsList?.cellForItem(at: recordsRow)?.bounds.height
+                    if recordsList != nil { XCTAssertNotNil(recordsHeight, "阅读记录应在竖屏首屏可见") }
                     // 系统列表滚动后会修正预估行高，重复定位末行以覆盖真实底部。
                     for _ in 0..<4 {
                         if let collection = scroll as? UICollectionView,
@@ -1986,6 +1991,10 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
                         }
                         try await Task.sleep(nanoseconds: 100_000_000)
                         window.layoutIfNeeded()
+                        if let recordsList, let recordsHeight {
+                            let cell = try XCTUnwrap(recordsList.cellForItem(at: recordsRow))
+                            XCTAssertEqual(cell.bounds.height, recordsHeight, accuracy: 0.5, "月历滚动时不应改变行高")
+                        }
                     }
                     if let collection = scroll as? UICollectionView,
                        let section = (0..<collection.numberOfSections).last(where: { collection.numberOfItems(inSection: $0) > 0 }) {

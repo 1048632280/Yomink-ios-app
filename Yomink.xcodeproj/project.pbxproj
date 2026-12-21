@@ -68,6 +68,7 @@
 		C0DE10000000000000000301 /* ReaderFilterRulesViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE10000000000000000300 /* ReaderFilterRulesViewController.swift */; };
 		C0DE10000000000000000401 /* ReaderContentSearchViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE10000000000000000400 /* ReaderContentSearchViewController.swift */; };
 		C0DE10000000000000000501 /* BookCoverView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE10000000000000000500 /* BookCoverView.swift */; };
+		C0DE10000000000000000503 /* LandscapeArtwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE10000000000000000502 /* LandscapeArtwork.swift */; };
 		C0DE10000000000000000601 /* ReaderPageTouchAreasViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE10000000000000000600 /* ReaderPageTouchAreasViewController.swift */; };
 		AA55C6D1B3F442539D4F0001 /* ChapterIndexer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA55C6D1B3F442539D4F0000 /* ChapterIndexer.swift */; };
 		2C799D6D40B44D20B3E2A901 /* DatabaseDateFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C799D6D40B44D20B3E2A900 /* DatabaseDateFormatter.swift */; };
@@ -140,6 +141,7 @@
 		2F7096CDFD37EB12B65304B3 /* LibraryShelfTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BED7B55069C262E44F6F861 /* LibraryShelfTests.swift */; };
 		7FD75FA79E6F39A18FAADFBB /* LibraryPagesAndTagsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6B2A19E653CFE5BD8084D55 /* LibraryPagesAndTagsTests.swift */; };
 		C3A6C14F2BCF4CD4AF423919 /* ReadingStatisticsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70BBA922C4EE4D7783364A9A /* ReadingStatisticsTests.swift */; };
+		C0DE10000000000000000505 /* LandscapeArtworkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE10000000000000000504 /* LandscapeArtworkTests.swift */; };
 		BC9413A3F4EA42231B1C62C6 /* ImportPipelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2823C509D38B60D4F60CDD07 /* ImportPipelineTests.swift */; };
 		A1F4202A2F3446629FBC1E01 /* LibrarySidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1F4202A2F3446629FBC1E00 /* LibrarySidebarView.swift */; };
 		B606D742219548DD8E4D7D01 /* Book.swift in Sources */ = {isa = PBXBuildFile; fileRef = B606D742219548DD8E4D7D00 /* Book.swift */; };
@@ -218,6 +220,7 @@
 		C0DE10000000000000000300 /* ReaderFilterRulesViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderFilterRulesViewController.swift; sourceTree = "<group>"; };
 		C0DE10000000000000000400 /* ReaderContentSearchViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderContentSearchViewController.swift; sourceTree = "<group>"; };
 		C0DE10000000000000000500 /* BookCoverView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shelf/BookCoverView.swift"; sourceTree = "<group>"; };
+		C0DE10000000000000000502 /* LandscapeArtwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shelf/LandscapeArtwork.swift"; sourceTree = "<group>"; };
 		C0DE10000000000000000600 /* ReaderPageTouchAreasViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderPageTouchAreasViewController.swift; sourceTree = "<group>"; };
 		AA55C6D1B3F442539D4F0000 /* ChapterIndexer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChapterIndexer.swift; sourceTree = "<group>"; };
 		20DCC8B06C9E4D1D8E57414F /* Yomink.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Yomink.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -291,6 +294,7 @@
 		9BED7B55069C262E44F6F861 /* LibraryShelfTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryShelfTests.swift"; sourceTree = "<group>"; };
 		E6B2A19E653CFE5BD8084D55 /* LibraryPagesAndTagsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryPagesAndTagsTests.swift"; sourceTree = "<group>"; };
 		70BBA922C4EE4D7783364A9A /* ReadingStatisticsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ReadingStatisticsTests.swift"; sourceTree = "<group>"; };
+		C0DE10000000000000000504 /* LandscapeArtworkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LandscapeArtworkTests.swift"; sourceTree = "<group>"; };
 		2823C509D38B60D4F60CDD07 /* ImportPipelineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ImportPipelineTests.swift"; sourceTree = "<group>"; };
 		A1F4202A2F3446629FBC1E00 /* LibrarySidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySidebarView.swift; sourceTree = "<group>"; };
 		B606D742219548DD8E4D7D00 /* Book.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Book.swift; sourceTree = "<group>"; };
@@ -430,6 +434,7 @@
 				C0DE20000000000000001200 /* LibraryRoutes.swift */,
 				C0DE20000000000000001300 /* LibraryPresenters.swift */,
 				C0DE10000000000000000500 /* BookCoverView.swift */,
+				C0DE10000000000000000502 /* LandscapeArtwork.swift */,
 				C0DE20000000000000001400 /* BookShelfItemViews.swift */,
 				2AD1EF5FF196BFD15CE22781 /* BookShelfGridCell.swift */,
 				8956150E10CDC4C4EE5E6E93 /* BookShelfGridController.swift */,
@@ -620,6 +625,7 @@
 				9BED7B55069C262E44F6F861 /* LibraryShelfTests.swift */,
 				E6B2A19E653CFE5BD8084D55 /* LibraryPagesAndTagsTests.swift */,
 				70BBA922C4EE4D7783364A9A /* ReadingStatisticsTests.swift */,
+				C0DE10000000000000000504 /* LandscapeArtworkTests.swift */,
 				2823C509D38B60D4F60CDD07 /* ImportPipelineTests.swift */,
 				C0DE22000000000000000100 /* ReaderLayoutFixtures.swift */,
 			);
@@ -870,6 +876,7 @@
 				C0DE10000000000000000301 /* ReaderFilterRulesViewController.swift in Sources */,
 				C0DE10000000000000000401 /* ReaderContentSearchViewController.swift in Sources */,
 				C0DE10000000000000000501 /* BookCoverView.swift in Sources */,
+				C0DE10000000000000000503 /* LandscapeArtwork.swift in Sources */,
 				C0DE10000000000000000601 /* ReaderPageTouchAreasViewController.swift in Sources */,
 				5AE7C8317C0F4440A4C4AF01 /* ReaderTextFilter.swift in Sources */,
 				7B3D9F1C4A2E4F50B8C19A01 /* HostingControllerHomeIndicatorBridge.swift in Sources */,
@@ -894,6 +901,7 @@
 				2F7096CDFD37EB12B65304B3 /* LibraryShelfTests.swift in Sources */,
 				7FD75FA79E6F39A18FAADFBB /* LibraryPagesAndTagsTests.swift in Sources */,
 				C3A6C14F2BCF4CD4AF423919 /* ReadingStatisticsTests.swift in Sources */,
+				C0DE10000000000000000505 /* LandscapeArtworkTests.swift in Sources */,
 				BC9413A3F4EA42231B1C62C6 /* ImportPipelineTests.swift in Sources */,
 				C0DE22000000000000000101 /* ReaderLayoutFixtures.swift in Sources */,
 			);
