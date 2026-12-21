@@ -159,6 +159,36 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testStoragePublishesFirstScanBeforeRefreshingConcurrentInsertions() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let attempts = StartupSettingsReads()
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let repository = ModuleReviewRepository(base: base, storageReadGate: gate, storageReadAttempts: attempts)
+        let loader = StorageUsageLoader(repository: repository, fileStore: fixture.fileStore)
+        let model = StorageManagementModel(repository: repository, fileStore: fixture.fileStore, loader: loader)
+        var publishedCounts: [Int] = []
+        let observation = loader.snapshotUpdates.sink { publishedCounts.append($0.bookCount) }
+        defer { observation.cancel() }
+        let first = Task { await model.reloadStorage(force: false) }
+        try await waitForReviewGate(gate)
+        // 首次读取已经拿到空书库，入库事件必须等这轮扫描发布后再统一补扫。
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: base)
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        for _ in 0..<5 { base.bookInsertions.publish() }
+        await gate.release()
+        await first.value
+        XCTAssertEqual(publishedCounts.first, 0)
+        XCTAssertNotNil(model.snapshot)
+        XCTAssertFalse(model.isLoading)
+        XCTAssertNil(model.loadError)
+        try await waitForImportUI { model.snapshot?.books.map(\.id) == [book.id] }
+        let reads = await attempts.count
+        XCTAssertEqual(reads, 2)
+    }
+
+    @MainActor
     func testRevisionStorageCoalescesInsertionsAndUpdatesShelfDeletionWithoutRescan() async throws {
         let fixture = try makeFileBackedBookFixture()
         let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())

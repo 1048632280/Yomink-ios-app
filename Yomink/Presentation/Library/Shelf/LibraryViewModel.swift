@@ -73,10 +73,6 @@ final class LibraryViewModel: ObservableObject {
         self.endBackgroundTask = endBackgroundTask
     }
 
-    var hasFavoriteBooks: Bool {
-        counts.favorites > 0
-    }
-
     var selectionCountText: String {
         String(
             format: NSLocalizedString("library.selection.count", comment: ""),
@@ -189,6 +185,12 @@ final class LibraryViewModel: ObservableObject {
         requestedScope = nil
         exitSelection()
         snapshot = nil
+    }
+
+    func didDeleteBookInStorage(repository: any ShelfRepository) {
+        let target = requestedScope ?? currentScope
+        invalidateShelf(target: target)
+        selectScope(target, repository: repository)
     }
 
     func didDeleteGroup(_ id: UUID, repository: any ShelfRepository) {

@@ -149,7 +149,7 @@ extension LibraryView {
                         openBookAfterRouteDismissal(book)
                     },
                     onLibraryChanged: {
-                        reloadBooksIfReady()
+                        viewModel.didDeleteBookInStorage(repository: services.libraryRepository)
                     },
                     onChange: { settings in
                         environment.setAppearance(settings.appearance)
@@ -300,15 +300,6 @@ extension LibraryView {
         }
 
         closeImportRoute()
-    }
-
-    func normalizeFavoriteScopeIfNeeded() {
-        guard selectedScope == .favorites,
-              !viewModel.hasFavoriteBooks else {
-            return
-        }
-        viewModel.exitSelection()
-        if let repository = currentRepository { viewModel.selectScope(.ungrouped, repository: repository) }
     }
 
     func beginBookSelection(with id: UUID) {

@@ -9,14 +9,28 @@ extension ReaderV2ViewController {
         updateBookmarkState()
     }
 
-    func showContents() {
-        guard chapters.isEmpty == false else {
-            return
+    private func showChapterPage(_ show: @escaping (ReaderV2ViewController, [Chapter]) -> Void) {
+        guard !sessionEnded, !chapters.isEmpty else { return }
+        chapterPageTask?.cancel()
+        guard !filterRules.isEmpty else { return show(self, chapters) }
+        // 连续点击只响应最后一次，离开阅读页或收起菜单后不再跳转。
+        chapterPageTask = Task { [weak self] in
+            guard let self else { return }
+            guard let chapters = try? await self.displayedChapters(), !Task.isCancelled,
+                  self.isViewVisible, self.menuView.isMenuVisible, self.presentedViewController == nil else { return }
+            show(self, chapters)
         }
+    }
+
+    func showContents() {
+        showChapterPage { $0.pushContents(chapters: $1) }
+    }
+
+    private func pushContents(chapters: [Chapter]) {
         let listViewController = ReaderContentsViewController(
             bookID: book.id,
             repository: repository,
-            chapters: displayedChapters,
+            chapters: chapters,
             selectedChapterIndex: selectedChapterIndex(),
             initialBookmarks: bookmarks,
             onBookmarksChanged: { [weak self] change in self?.applyBookmarkChange(change) }
@@ -49,13 +63,14 @@ extension ReaderV2ViewController {
     }
 
     func showBookDetail() {
-        guard chapters.isEmpty == false else {
-            return
-        }
+        showChapterPage { $0.pushBookDetail(chapters: $1) }
+    }
+
+    private func pushBookDetail(chapters: [Chapter]) {
         let detailViewController = ReaderBookDetailViewController(
             book: book,
             repository: repository,
-            chapters: displayedChapters,
+            chapters: chapters,
             selectedChapterIndex: selectedChapterIndex(),
             initialBookmarks: bookmarks,
             coverMode: coverMode,
@@ -152,14 +167,21 @@ extension ReaderV2ViewController {
     }
 
     private func jumpToAndReturnToReader(_ target: ReaderContentTarget) {
+        let navigation = navigationController ?? (presentedViewController as? UINavigationController)
+        guard let source = navigation?.topViewController, let record = recordBridge?.record(from: target) else { return }
         stopAutoReading(animated: false)
         setMenuVisible(false, animated: false)
-        guard let record = recordBridge?.record(from: target) else {
-            return
-        }
-        open(record: record, showsLoading: false) { [weak self] in
-            self?.closeReaderMenuOverlays(animated: false)
-            self?.closeAuxiliaryReaderPage(animated: true) {}
+        open(record: record, showsLoading: false) { [weak self, weak source, weak navigation] in
+            // 排版期间用户可能已返回并打开别的页面，只收起发起这次跳转的辅助页。
+            guard let self, let source, let navigation, navigation.topViewController === source,
+                  navigation.transitionCoordinator == nil, navigation.presentedViewController == nil,
+                  !navigation.isBeingDismissed else { return }
+            self.closeReaderMenuOverlays(animated: false)
+            if self.presentedViewController === navigation {
+                navigation.dismiss(animated: true)
+            } else if self.navigationController === navigation, let reader = self.navigationStackControllerForReader() {
+                navigation.popToViewController(reader, animated: true)
+            }
         }
     }
 
@@ -251,37 +273,6 @@ extension ReaderV2ViewController {
             stackController.extendedLayoutIncludesOpaqueBars = true
         }
         navigationController.pushViewController(viewController, animated: true)
-    }
-
-    private func closeAuxiliaryReaderPage(
-        animated: Bool,
-        completion: @escaping () -> Void
-    ) {
-        if let presentedViewController {
-            presentedViewController.dismiss(animated: animated, completion: completion)
-            return
-        }
-
-        if let navigationController,
-           let readerStackController = navigationStackControllerForReader(),
-           navigationController.topViewController !== readerStackController {
-            navigationController.popToViewController(readerStackController, animated: animated)
-            if animated,
-               let coordinator = navigationController.transitionCoordinator {
-                coordinator.animate(alongsideTransition: nil) { _ in
-                    completion()
-                }
-            } else {
-                completion()
-            }
-            return
-        }
-
-        if let presentedViewController = navigationController?.presentedViewController {
-            presentedViewController.dismiss(animated: animated, completion: completion)
-        } else {
-            completion()
-        }
     }
 
     func rememberReaderNavigation() {

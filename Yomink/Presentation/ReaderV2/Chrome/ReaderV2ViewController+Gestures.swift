@@ -154,22 +154,6 @@ extension ReaderV2ViewController {
         open(record: record, showsLoading: false)
     }
 
-    func openProgressInCurrentChapter(_ progress: Double) {
-        guard let currentPageModel else {
-            return
-        }
-        stopAutoReading(animated: false)
-        let record = ReaderRecord(
-            chapterIndex: currentPageModel.chapterIndex,
-            progress: ReaderPageModel.clampedProgress(progress),
-            originalByteOffset: chapterOffset(
-                chapterIndex: currentPageModel.chapterIndex,
-                chapterProgress: progress
-            )
-        )
-        open(record: record)
-    }
-
     func toggleDarkMode() {
         var settings = readerSettings
         settings.theme = settings.theme == .dark ? lastLightTheme : .dark

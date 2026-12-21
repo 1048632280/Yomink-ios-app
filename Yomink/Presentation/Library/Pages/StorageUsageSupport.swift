@@ -15,6 +15,7 @@ final class StorageUsageLoader: ObservableObject {
     private var shelfBookSizes: [UUID: Int64] = [:]
     private var settingsActive = false
     private var needsRefresh = true
+    private var refreshAfterScan = false
     private var insertionSubscription: AnyCancellable?
     private var scheduledReload: Task<Void, Never>?
     private var databaseRefresh: Task<Void, Never>?
@@ -54,19 +55,24 @@ final class StorageUsageLoader: ObservableObject {
     private func bookInserted() {
         // 首次访问前不启动统计，此后在书架导入也要更新下次打开设置时显示的容量。
         guard settingsActive || totalText != nil || hasPendingScan else { return }
-        invalidate()
-        scheduleReload(coalescingImports: true)
+        // 连续入库不能打断首屏扫描，也不能反复推迟已排定的下一次刷新。
+        if worker != nil {
+            refreshAfterScan = true
+            return
+        }
+        needsRefresh = true
+        if scheduledReload == nil { scheduleReload(coalescingImports: true) }
     }
 
     private func scheduleReload(coalescingImports: Bool = false) {
         scheduledReload?.cancel()
-        let summaryOnly = !settingsActive && cached == nil && totalText != nil
         scheduledReload = Task { [weak self] in
             if coalescingImports {
                 do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
             }
             guard !Task.isCancelled, let self else { return }
             self.scheduledReload = nil
+            let summaryOnly = !self.settingsActive && self.cached == nil && self.totalText != nil
             do {
                 _ = try await self.load()
                 if summaryOnly && !self.settingsActive { self.releaseDetails() }
@@ -88,6 +94,7 @@ final class StorageUsageLoader: ObservableObject {
         scheduledReload = nil
         waiters.removeAll()
         needsRefresh = true
+        refreshAfterScan = false
         worker?.cancel()
         worker = nil
     }
@@ -128,7 +135,7 @@ final class StorageUsageLoader: ObservableObject {
     }
 
     func didDeleteBooks(ids: Set<UUID>) {
-        let rescan = needsRefresh && (settingsActive || cached != nil || hasPendingScan)
+        let rescan = (needsRefresh || refreshAfterScan) && (settingsActive || cached != nil || hasPendingScan)
         invalidate()
         if !categories.isEmpty {
             let removed = cached?.books.reduce(Int64(0)) { $0 + (ids.contains($1.id) ? $1.bytes : 0) }
@@ -175,6 +182,11 @@ final class StorageUsageLoader: ObservableObject {
         guard waiters.remove(token) != nil, waiters.isEmpty else { return }
         worker?.cancel()
         worker = nil
+        if refreshAfterScan {
+            refreshAfterScan = false
+            needsRefresh = true
+            scheduleReload(coalescingImports: true)
+        }
     }
 }
 

@@ -111,16 +111,41 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
                                     replacement: "序曲", createdAt: Date())]
         let apply = try await reader.prepareFilterRules(rules)
         apply(rules)
-        XCTAssertEqual(reader.displayedChapters[0].title, "第一章 序曲")
+        let filtered = try await reader.displayedChapters()
+        XCTAssertEqual(filtered[0].title, "第一章 序曲")
+        XCTAssertEqual(filtered.map(\.id), reader.chapters.map(\.id))
         await reader.pagination.openTask?.value
         XCTAssertEqual(reader.pagination.cache[0]?.positionMap.chapterTitle, "第一章 序曲")
         XCTAssertEqual(reader.chapterTitle(at: 0), "第一章 序曲")
         XCTAssertEqual(reader.chapters[0].title, original)
         let clear = try await reader.prepareFilterRules([])
         clear([])
+        let restored = try await reader.displayedChapters()
+        XCTAssertEqual(restored, reader.chapters)
         await reader.pagination.openTask?.value
         XCTAssertEqual(reader.chapterTitle(at: 0), original)
         XCTAssertEqual(reader.pagination.cache[0]?.positionMap.chapterTitle, original)
+    }
+
+    @MainActor
+    func testDisplayedChaptersRefreshWhenRulesOrTitlesChange() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .paged)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let original = reader.chapters
+        reader.filterRules = [TextFilterRule(id: UUID(), bookID: reader.book.id,
+            source: "结束", replacement: "终章", createdAt: Date())]
+        let first = try await reader.displayedChapters()
+        let repeated = try await reader.displayedChapters()
+        XCTAssertEqual(first.last?.title, "第二章 终章")
+        XCTAssertEqual(first, repeated)
+        XCTAssertEqual(reader.chapters, original)
+
+        reader.filterRules[0].replacement = "尾声"
+        let changed = try await reader.displayedChapters()
+        XCTAssertEqual(changed.last?.title, "第二章 尾声")
+        reader.chapters[0].title = "重新开始"
+        let renamed = try await reader.displayedChapters()
+        XCTAssertEqual(renamed.first?.title, "重新开始")
     }
 
     @MainActor
@@ -1028,13 +1053,44 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testProgressSliderPreviewsThePageReachedAfterFiltering() async throws {
+        let ending = String(repeating: "广告", count: 2_000) + String(repeating: "可见正文。\n", count: 180)
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .paged, endingText: ending)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let rules = [TextFilterRule(id: UUID(), bookID: reader.book.id, source: "广告", replacement: nil, createdAt: Date())]
+        let apply = try await reader.prepareFilterRules(rules)
+        apply(rules)
+        await reader.pagination.openTask?.value
+        reader.open(record: ReaderRecord(chapterIndex: 1))
+        await reader.pagination.openTask?.value
+        let page = try XCTUnwrap(reader.currentPageModel)
+        XCTAssertEqual(page.chapterIndex, 1)
+        XCTAssertGreaterThan(page.pageCount, 1)
+        reader.setMenuVisible(true, animated: false)
+        let menu = reader.menuView
+        // 原文的 60% 仍在被过滤的段落里，应停在第一页。拖到最右侧应到末页。
+        for (progress, index) in [(Float(0.6), 0), (Float(1), page.pageCount - 1)] {
+            menu.progressSlider.sendActions(for: .touchDown)
+            menu.progressSlider.value = progress
+            menu.progressSlider.sendActions(for: .valueChanged)
+            let percent = ReadingProgressFormatter.tooltipPercentString(from: Double(progress))
+            XCTAssertFalse(menu.progressTooltipView.isHidden)
+            XCTAssertEqual(menu.progressTooltipLabel.text,
+                           String(format: NSLocalizedString("reader.progress.tooltip.format", comment: ""), percent, index + 1))
+            menu.progressSlider.sendActions(for: .touchUpInside)
+            await reader.pagination.openTask?.value
+            XCTAssertEqual(reader.currentPageModel?.pageIndex, index)
+        }
+    }
+
+    @MainActor
     func testAccessibilitySliderValueChangeCommitsWithoutTouchEvents() {
         let menu = ReaderV2MenuView()
         var events: [String] = []
         var values: [Double] = []
         menu.onProgressSliderBegan = { events.append("开始") }
         menu.onProgressSliderFinished = { values.append($0); events.append("提交") }
-        menu.updateProgress(chapterProgress: 0.2, pageIndex: 1, pageCount: 8)
+        menu.updateProgress(chapterProgress: 0.2, pageIndex: 1)
         menu.progressSlider.value = 0.6
         menu.progressSlider.sendActions(for: .valueChanged)
         XCTAssertEqual(events, ["开始", "提交"])
@@ -1054,7 +1110,8 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
         let menu = ReaderV2MenuView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         var finished = 0
         menu.onProgressSliderFinished = { _ in finished += 1 }
-        menu.updateProgress(chapterProgress: 0.2, pageIndex: 1, pageCount: 8)
+        menu.pageIndexForProgress = { $0 < 0.5 ? 1 : 6 }
+        menu.updateProgress(chapterProgress: 0.2, pageIndex: 1)
         menu.setMenuVisible(true, animated: false)
         menu.progressSlider.sendActions(for: .touchDown)
         menu.progressSlider.value = 0.8
@@ -1287,11 +1344,8 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
             finishedProgress = progress
         }
         menuView.configure(bookTitle: "Book")
-        menuView.updateProgress(
-            chapterProgress: model.chapterProgress,
-            pageIndex: model.pageIndex,
-            pageCount: model.pageCount
-        )
+        menuView.pageIndexForProgress = { _ in model.pageIndex }
+        menuView.updateProgress(chapterProgress: model.chapterProgress, pageIndex: model.pageIndex)
         menuView.updateChapterNavigation(canGoPrevious: true, canGoNext: true)
 
         menuView.setMenuVisible(true, animated: false)
@@ -1675,6 +1729,48 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
                           isTopBarVisible: false, isSettingsPanelVisible: false,
                           isAutoReadPanelVisible: false, isAutoReading: false)
         XCTAssertEqual(changes, [true], "reset 必须清除冻结，不能阻止以后重新进入阅读时接管")
+    }
+
+    @MainActor
+    func testCatalogJumpOnlyClosesThePageThatStartedIt() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let source = fixture.fileStore.contentURL(for: fixture.book.id)
+        try "第一章 开始\n正文一。\n第二章 结束\n正文二。".write(to: source, atomically: true, encoding: .utf8)
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importFixture(from: source)
+        let reader = ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: repository,
+                                           onClose: {}, onStatusBarHiddenChange: { _ in })
+        let navigation = UINavigationController(rootViewController: reader)
+        let window = makeTestWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        for row in [1, 0] {
+            try await waitForImportUI {
+                reader.currentPageModel != nil && reader.isViewVisible && navigation.transitionCoordinator == nil
+            }
+            reader.setMenuVisible(true, animated: false)
+            reader.showContents()
+            try await waitForImportUI {
+                navigation.topViewController is ReaderContentsViewController && navigation.transitionCoordinator == nil
+            }
+            let contents = try XCTUnwrap(navigation.topViewController as? ReaderContentsViewController)
+            let table = try XCTUnwrap(contents.view.subviews.compactMap { $0 as? UITableView }.first)
+            contents.tableView(table, didSelectRowAt: IndexPath(row: row, section: 0))
+            XCTAssertEqual(reader.pagination.openingRecord?.chapterIndex, row)
+            if row == 1 {
+                // 仍在同一次主线程调用中，异步跳转尚未提交，先打开另一页。
+                let replacement = UIViewController()
+                navigation.setViewControllers([reader, replacement], animated: false)
+                await reader.pagination.openTask?.value
+                XCTAssertTrue(navigation.topViewController === replacement)
+                navigation.popViewController(animated: false)
+            } else {
+                try await waitForImportUI { navigation.topViewController === reader && navigation.transitionCoordinator == nil }
+            }
+            XCTAssertEqual(reader.currentPageModel?.chapterIndex, row)
+        }
     }
 
     @MainActor

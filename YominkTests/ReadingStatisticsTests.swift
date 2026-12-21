@@ -12,7 +12,7 @@ final class ReadingStatisticsTests: XCTestCase {
     }
 
     private func instant(_ seconds: Double) -> ReadingClock.Instant {
-        .init(date: Date(timeIntervalSince1970: seconds), uptime: seconds)
+        .init(date: Date(timeIntervalSince1970: seconds), uptime: seconds, calendar: calendar)
     }
 
     func testIdleLimitBeforeAndAfterCheckpoint() {
@@ -20,44 +20,44 @@ final class ReadingStatisticsTests: XCTestCase {
         XCTAssertTrue(clock.interact(at: instant(0)).isEmpty)
         XCTAssertTrue(clock.change(to: .manual, at: instant(10)).isEmpty)
         XCTAssertTrue(clock.interact(at: instant(80)).isEmpty)
-        XCTAssertEqual(clock.checkpoint(at: instant(110), calendar: calendar).first?.seconds, 100)
-        XCTAssertEqual(clock.interact(at: instant(500), calendar: calendar).first?.seconds, 270)
-        XCTAssertEqual(clock.checkpoint(at: instant(900), calendar: calendar).first?.seconds, 300)
+        XCTAssertEqual(clock.checkpoint(at: instant(110)).first?.seconds, 100)
+        XCTAssertEqual(clock.interact(at: instant(500)).first?.seconds, 270)
+        XCTAssertEqual(clock.checkpoint(at: instant(900)).first?.seconds, 300)
         XCTAssertFalse(clock.isCounting)
         XCTAssertTrue(clock.change(to: .manual, at: instant(930)).isEmpty)
         XCTAssertFalse(clock.isCounting, "刷新界面不能重启已超时的计时")
         XCTAssertTrue(clock.interact(at: instant(1000)).isEmpty)
-        XCTAssertEqual(clock.change(to: .paused, at: instant(1012), calendar: calendar).first?.seconds, 12)
+        XCTAssertEqual(clock.change(to: .paused, at: instant(1012)).first?.seconds, 12)
         XCTAssertTrue(clock.change(to: .paused, at: instant(1100)).isEmpty)
     }
 
     func testAutomaticAndPausedPeriods() {
         var clock = ReadingClock(bookID: bookID)
         _ = clock.change(to: .automatic, at: instant(0))
-        XCTAssertEqual(clock.change(to: .manual, at: instant(900), calendar: calendar).first?.seconds, 900)
-        XCTAssertEqual(clock.change(to: .paused, at: instant(1500), calendar: calendar).first?.seconds, 300)
+        XCTAssertEqual(clock.change(to: .manual, at: instant(900)).first?.seconds, 900)
+        XCTAssertEqual(clock.change(to: .paused, at: instant(1500)).first?.seconds, 300)
         XCTAssertTrue(clock.change(to: .automatic, at: instant(8500)).isEmpty)
-        XCTAssertEqual(clock.change(to: .paused, at: instant(8510), calendar: calendar).first?.seconds, 10)
+        XCTAssertEqual(clock.change(to: .paused, at: instant(8510)).first?.seconds, 10)
     }
 
     func testMidnightAndManualClockChanges() {
         var clock = ReadingClock(bookID: bookID)
         _ = clock.change(to: .manual, at: instant(86395))
-        let movedForward = ReadingClock.Instant(date: Date(timeIntervalSince1970: 172800), uptime: 86405)
-        let entries = clock.checkpoint(at: movedForward, calendar: calendar)
+        let movedForward = ReadingClock.Instant(date: Date(timeIntervalSince1970: 172800), uptime: 86405, calendar: calendar)
+        let entries = clock.checkpoint(at: movedForward)
         XCTAssertEqual(entries.map(\.day), [19700101, 19700102])
         XCTAssertEqual(entries.map(\.seconds), [5, 5])
-        let movedBack = ReadingClock.Instant(date: Date(timeIntervalSince1970: 10), uptime: 86406.5)
-        XCTAssertEqual(clock.change(to: .paused, at: movedBack, calendar: calendar).first?.seconds, 1.5)
+        let movedBack = ReadingClock.Instant(date: Date(timeIntervalSince1970: 10), uptime: 86406.5, calendar: calendar)
+        XCTAssertEqual(clock.change(to: .paused, at: movedBack).first?.seconds, 1.5)
     }
 
     func testIdleDeadlineSplitsAtMidnightWithoutCountingTheGap() {
         var clock = ReadingClock(bookID: bookID)
         _ = clock.change(to: .manual, at: instant(86340))
-        let entries = clock.interact(at: instant(90000), calendar: calendar)
+        let entries = clock.interact(at: instant(90000))
         XCTAssertEqual(entries.map(\.day), [19700101, 19700102])
         XCTAssertEqual(entries.map(\.seconds), [60, 240])
-        XCTAssertEqual(clock.change(to: .paused, at: instant(90005), calendar: calendar).first?.seconds, 5)
+        XCTAssertEqual(clock.change(to: .paused, at: instant(90005)).first?.seconds, 5)
     }
 
     func testLocalDayWithDaylightSaving() throws {
@@ -65,11 +65,61 @@ final class ReadingStatisticsTests: XCTestCase {
         local.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
         let date = try XCTUnwrap(local.date(from: DateComponents(year: 2026, month: 3, day: 8)))
         var clock = ReadingClock(bookID: bookID)
-        _ = clock.change(to: .automatic, at: .init(date: date, uptime: 0))
-        let end = ReadingClock.Instant(date: date.addingTimeInterval(86400), uptime: 86400)
-        let entries = clock.change(to: .paused, at: end, calendar: local)
+        _ = clock.change(to: .automatic, at: .init(date: date, uptime: 0, calendar: local))
+        let end = ReadingClock.Instant(date: date.addingTimeInterval(86400), uptime: 86400, calendar: local)
+        let entries = clock.change(to: .paused, at: end)
         XCTAssertEqual(entries.map(\.day), [20260308, 20260309])
         XCTAssertEqual(entries.map(\.seconds), [82800, 3600])
+    }
+
+    @MainActor
+    func testTimeZoneNotificationSplitsReadingAtChange() async throws {
+        var east = calendar
+        east.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 8 * 3600))
+        let start = try XCTUnwrap(east.date(from: DateComponents(year: 2026, month: 12, day: 21, second: 30)))
+        var now = ReadingClock.Instant(date: start, uptime: 0, calendar: east)
+        let center = NotificationCenter()
+        let repository = StatisticsTestRepository(failFirstWrite: false)
+        let store = ReadingStatisticsStore(repository: repository)
+        let tracker = ReadingTimeTracker(bookID: bookID, store: store, notificationCenter: center) { now }
+
+        tracker.update(.automatic)
+        now = .init(date: start.addingTimeInterval(59), uptime: 59, calendar: calendar)
+        center.post(name: .NSSystemTimeZoneDidChange, object: nil)
+        now = .init(date: start.addingTimeInterval(60), uptime: 60, calendar: calendar)
+        tracker.update(.paused)
+        await store.waitForPendingWrites()
+        let days = await repository.days
+        XCTAssertEqual(days, [20261221: 59, 20261220: 1])
+        XCTAssertEqual(days.values.reduce(0, +), 60)
+    }
+
+    @MainActor
+    func testTimeZoneNotificationsDoNotExtendIdleLimitOrResumeReading() async throws {
+        let center = NotificationCenter()
+        let repository = StatisticsTestRepository(failFirstWrite: false)
+        let store = ReadingStatisticsStore(repository: repository)
+        var now = instant(0)
+        weak var releasedTracker: ReadingTimeTracker?
+        do {
+            let tracker = ReadingTimeTracker(bookID: bookID, store: store, notificationCenter: center) { now }
+            releasedTracker = tracker
+            tracker.update(.manual)
+            now = instant(290)
+            center.post(name: .NSSystemTimeZoneDidChange, object: nil)
+            now = instant(400)
+            center.post(name: .NSSystemTimeZoneDidChange, object: nil)
+            now = instant(500)
+            tracker.update(.paused)
+            center.post(name: .NSSystemTimeZoneDidChange, object: nil)
+            now = instant(600)
+            tracker.update(.automatic)
+            now = instant(601)
+            tracker.update(.paused)
+        }
+        XCTAssertNil(releasedTracker)
+        let snapshot = try await store.load()
+        XCTAssertEqual(snapshot.total, 301)
     }
 
     func testWeekAndMonthAcrossYearBoundary() throws {
@@ -152,8 +202,9 @@ final class ReadingStatisticsTests: XCTestCase {
 }
 
 private actor StatisticsTestRepository: ReadingStatisticsRepository {
-    private var failNext = true
-    private var days: [Int: TimeInterval] = [:]
+    private var failNext: Bool
+    private(set) var days: [Int: TimeInterval] = [:]
+    init(failFirstWrite: Bool = true) { failNext = failFirstWrite }
     func addReadingTime(_ entries: [ReadingTimeEntry]) throws {
         if failNext {
             failNext = false

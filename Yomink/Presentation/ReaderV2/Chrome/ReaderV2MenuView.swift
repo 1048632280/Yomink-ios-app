@@ -36,7 +36,6 @@ final class ReaderV2MenuView: UIView {
     private var dragStartProgress: (chapter: Double, page: Int)?
     private var lastChapterProgress: Double = 0
     private var lastPageIndex = 0
-    private var lastPageCount = 1
 
     private(set) var isMenuVisible = false
     private(set) var isMoreMenuVisible = false
@@ -60,6 +59,7 @@ final class ReaderV2MenuView: UIView {
     var onMoreContentFilter: (() -> Void)?
     var onMorePageTouchAreas: (() -> Void)?
     var onProgressSliderBegan: (() -> Void)?
+    var pageIndexForProgress: ((Double) -> Int?)?
     var onProgressSliderFinished: ((Double) -> Void)?
     var onProgressSliderCancelled: (() -> Void)?
 
@@ -121,16 +121,14 @@ final class ReaderV2MenuView: UIView {
         titleLabel.text = bookTitle
     }
 
-    func updateProgress(
-        chapterProgress: Double,
-        pageIndex: Int,
-        pageCount: Int
-    ) {
-        lastPageCount = max(pageCount, 1)
-        updateProgressPreview(chapterProgress: chapterProgress, pageIndex: pageIndex)
-        if !isTrackingProgressSlider {
-            progressSlider.value = Float(lastChapterProgress)
+    func updateProgress(chapterProgress: Double, pageIndex: Int) {
+        if isTrackingProgressSlider {
+            dragStartProgress = (chapterProgress, pageIndex)
+            updateSliderPreview()
+            return
         }
+        updateProgressPreview(chapterProgress: chapterProgress, pageIndex: pageIndex)
+        progressSlider.value = Float(lastChapterProgress)
     }
 
     private func updateProgressPreview(
@@ -424,12 +422,14 @@ final class ReaderV2MenuView: UIView {
         }
     }
 
-    private func estimatedPageIndex(for chapterProgress: Double) -> Int {
-        let last = max(lastPageCount - 1, 0)
-        guard last > 0 else {
-            return 0
+    private func updateSliderPreview() {
+        let progress = ReaderPageModel.clampedProgress(Double(progressSlider.value))
+        guard let pageIndex = pageIndexForProgress?(progress) else {
+            setProgressTooltipVisible(false)
+            return
         }
-        return min(max(Int((Double(last) * chapterProgress).rounded()), 0), last)
+        updateProgressPreview(chapterProgress: progress, pageIndex: pageIndex)
+        setProgressTooltipVisible(true)
     }
 
     private func progressTooltipText(
@@ -523,22 +523,17 @@ final class ReaderV2MenuView: UIView {
     @objc func progressSliderTouchBegan() {
         dragStartProgress = (lastChapterProgress, lastPageIndex)
         isTrackingProgressSlider = true
-        let progress = ReaderPageModel.clampedProgress(Double(progressSlider.value))
-        updateProgressPreview(
-            chapterProgress: progress,
-            pageIndex: estimatedPageIndex(for: progress)
-        )
-        setProgressTooltipVisible(true)
         onProgressSliderBegan?()
+        updateSliderPreview()
     }
 
     @objc func progressSliderChanged() {
-        let progress = ReaderPageModel.clampedProgress(Double(progressSlider.value))
-        updateProgressPreview(chapterProgress: progress, pageIndex: estimatedPageIndex(for: progress))
         if isTrackingProgressSlider {
-            setProgressTooltipVisible(true)
+            updateSliderPreview()
         } else {
             // VoiceOver 等非触摸调节没有按下/抬起事件，单次调节直接完成提交。
+            let progress = ReaderPageModel.clampedProgress(Double(progressSlider.value))
+            progressSlider.accessibilityValue = ReadingProgressFormatter.percentString(from: progress)
             onProgressSliderBegan?()
             setProgressTooltipVisible(false)
             onProgressSliderFinished?(progress)

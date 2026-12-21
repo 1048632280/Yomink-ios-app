@@ -49,8 +49,13 @@ extension ReaderV2ViewController {
         menuView.onProgressSliderBegan = { [weak self] in
             self?.stopAutoReading(animated: false)
         }
+        menuView.pageIndexForProgress = { [weak self] progress in
+            guard let self, let record = self.sliderRecord(for: progress) else { return nil }
+            return self.pagination.cache[record.chapterIndex]?.pageIndex(for: record)
+        }
         menuView.onProgressSliderFinished = { [weak self] progress in
-            self?.openProgressInCurrentChapter(progress)
+            guard let self, let record = self.sliderRecord(for: progress) else { return }
+            self.open(record: record)
         }
         menuView.onProgressSliderCancelled = { [weak self] in self?.updateMenuState() }
         view.addSubview(menuView)
@@ -263,21 +268,13 @@ extension ReaderV2ViewController {
         menuView.configure(bookTitle: book.title)
         if let pageModel {
             let chapterProgress = progressBridge?.chapterProgress(from: pageModel) ?? pageModel.chapterProgress
-            menuView.updateProgress(
-                chapterProgress: chapterProgress,
-                pageIndex: pageModel.pageIndex,
-                pageCount: pageModel.pageCount
-            )
+            menuView.updateProgress(chapterProgress: chapterProgress, pageIndex: pageModel.pageIndex)
             menuView.updateChapterNavigation(
                 canGoPrevious: chapters.indices.contains(pageModel.chapterIndex - 1),
                 canGoNext: chapters.indices.contains(pageModel.chapterIndex + 1)
             )
         } else {
-            menuView.updateProgress(
-                chapterProgress: 0,
-                pageIndex: 0,
-                pageCount: 1
-            )
+            menuView.updateProgress(chapterProgress: 0, pageIndex: 0)
             menuView.updateChapterNavigation(canGoPrevious: false, canGoNext: false)
         }
         menuView.updateAutoRead(isReading: autoReadController.isReading)
@@ -294,22 +291,13 @@ extension ReaderV2ViewController {
         return currentPageModel.chapterIndex
     }
 
-    func chapterOffset(
-        chapterIndex: Int,
-        chapterProgress: Double
-    ) -> Int {
-        guard chapters.indices.contains(chapterIndex) else {
-            return 0
-        }
-        let chapter = chapters[chapterIndex]
-        guard chapter.byteLength > 0 else {
-            return 0
-        }
-        let clamped = ReaderPageModel.clampedProgress(chapterProgress)
-        return min(
-            max(Int((Double(chapter.byteLength) * clamped).rounded(.down)), 0),
-            max(chapter.byteLength - 1, 0)
-        )
+    // 预览和跳转都按原文字节定位，过滤替换后各页占用的原文长度可能差异很大。
+    private func sliderRecord(for progress: Double) -> ReaderRecord? {
+        guard let index = currentPageModel?.chapterIndex, chapters.indices.contains(index) else { return nil }
+        let length = chapters[index].byteLength
+        let fraction = ReaderPageModel.clampedProgress(progress)
+        let offset = min(Int(Double(length) * fraction), max(length - 1, 0))
+        return ReaderRecord(chapterIndex: index, progress: fraction, originalByteOffset: offset)
     }
 
     func updateFavoriteState() {
@@ -367,6 +355,8 @@ extension ReaderV2ViewController {
             clearTextSelection()
             updateCurrentPageModelFromTopVisibleScrollAnchor()
             updateMenuState(refreshBookmarks: true)
+        } else {
+            chapterPageTask?.cancel()
         }
         menuView.setMenuVisible(visible, animated: animated)
         if !visible {
@@ -391,6 +381,7 @@ extension ReaderV2ViewController {
     }
 
     private func showSettingsPanelFromReaderMenu() {
+        chapterPageTask?.cancel()
         clearTextSelection()
         menuView.setBarsVisible(
             top: false,

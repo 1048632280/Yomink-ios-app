@@ -702,6 +702,45 @@ final class LibraryShelfTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testUnreadableExternalShareKeepsCurrentImportFormAndTargetGroup() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let group = try await repository.createGroup(name: "当前分组")
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        let services = AppServices(fileStore: fixture.fileStore, libraryRepository: repository, importService: service)
+        let environment = AppEnvironment(bootstrapState: .ready(services), makeServices: { services })
+        let delegate = AppDelegate(environment: environment)
+        let model = LibraryViewModel()
+        let root = UIHostingController(rootView: LibraryView(viewModel: model).environmentObject(environment))
+        let window = makeTestWindow(frame: UIScreen.main.bounds)
+        delegate.window = window
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer { root.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
+        try await waitForImportUI { model.hasLoadedInitialData && self.importNavigation(in: root) != nil }
+        let navigation = try XCTUnwrap(importNavigation(in: root))
+        let source = fixture.fileStore.contentURL(for: fixture.book.id)
+        model.prepareImportPreview(from: source, importService: service, targetGroupID: group.id)
+        try await waitForImportUI {
+            navigation.viewControllers.count == 2 && navigation.transitionCoordinator == nil
+                && self.importAction(in: navigation) != nil
+        }
+        let form = try XCTUnwrap(navigation.topViewController)
+        let missing = source.deletingLastPathComponent().appendingPathComponent("已移除.txt")
+        delegate.application(UIApplication.shared, open: missing)
+        try await waitForImportUI { root.presentedViewController is UIAlertController }
+        root.presentedViewController?.dismiss(animated: false)
+        delegate.confirmLocalTextImport()
+        try await waitForImportUI {
+            (root.presentedViewController as? UIAlertController)?.title == NSLocalizedString("import.error.title", comment: "")
+        }
+        XCTAssertTrue(navigation.topViewController === form)
+        XCTAssertNotNil(importAction(in: navigation))
+        XCTAssertEqual(model.importPreview?.sourceURL, source)
+        XCTAssertEqual(model.importTargetGroupID, group.id)
+    }
+
+    @MainActor
     func testStartupReadingIsOnceOnlyAndExternalShareTakesPriority() {
         let environment = AppEnvironment(bootstrapState: .bootstrapping)
         var latest = makeBookFixture().book
@@ -854,6 +893,31 @@ final class LibraryShelfTests: ReaderV2TestCase {
         XCTAssertNil(navigation.presentedViewController)
         XCTAssertEqual(delivered, [previous.id, book.id], "旧会话离栈不能重复释放交付")
         XCTAssertEqual(releases, 1)
+    }
+
+    @MainActor
+    func testStorageDeletionInvalidatesShelfEvenWhenReloadFails() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        _ = try await repository.setBookFavorite(id: book.id, isFavorite: true)
+        let shelf = LibraryViewModel()
+        await shelf.loadBooks(repository: repository, scope: .favorites)
+        XCTAssertEqual(shelf.books.map(\.id), [book.id])
+        let revision = shelf.scopeRevision
+        let storage = StorageManagementModel(repository: repository, fileStore: fixture.fileStore)
+        try await storage.deleteBook(book)
+        let failing = ModuleReviewRepository(base: repository, groupReadAttempts: StartupSettingsReads(failsFirst: true))
+        shelf.didDeleteBookInStorage(repository: failing)
+        XCTAssertNil(shelf.snapshot)
+        XCTAssertNotEqual(shelf.scopeRevision, revision)
+        try await waitForImportUI { shelf.initialLoadError != nil }
+        XCTAssertTrue(shelf.books.isEmpty)
+        XCTAssertEqual(shelf.currentScope, .favorites)
+        await shelf.reloadCurrentBooks(repository: repository)
+        XCTAssertEqual(shelf.snapshot?.counts.favorites, 0)
+        XCTAssertNil(shelf.initialLoadError)
     }
 
     @MainActor

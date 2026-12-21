@@ -123,9 +123,9 @@ struct LibraryView: View {
         .environment(\.setTouchAreasStatusBarHidden, { hidden in isTouchAreasStatusBarHidden = hidden })
         .statusBar(hidden: isTouchAreasStatusBarHidden || (activeReaderBook != nil && isReaderStatusBarHidden))
         .onReceive(environment.$preparingLocalTextImport.compactMap { $0 }) { _ in
-            // 确认外部导入即撤销排队请求，预览成功之前不关闭当前阅读页。
+            // 只撤销排队请求。外部文件通过校验后，才能替换正在编辑的导入表单。
             cancelPendingNavigation()
-            viewModel.clearImportPreview()
+            if activeRoute != .importBook { viewModel.clearImportPreview() }
         }
         .task(id: environment.localTextImport?.id) {
             guard let route = environment.localTextImport else {
@@ -334,8 +334,10 @@ struct LibraryView: View {
         .onChange(of: activeRoute) { route in
             handleActiveRouteChange(route)
         }
-        .onChange(of: viewModel.hasFavoriteBooks) { _ in
-            normalizeFavoriteScopeIfNeeded()
+        .onChange(of: viewModel.snapshot?.counts.favorites) { count in
+            // 删书后重读期间快照为空，只有确认收藏已清空才切回未分组。
+            guard count == 0, selectedScope == .favorites, let repository = currentRepository else { return }
+            viewModel.selectScope(.ungrouped, repository: repository)
         }
     }
 

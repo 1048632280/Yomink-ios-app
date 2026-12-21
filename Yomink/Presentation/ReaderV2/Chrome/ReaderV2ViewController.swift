@@ -50,13 +50,20 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     var coverMode: BookCoverMode = .classic
     private(set) var readingTime: ReadingTimeTracker?
     private var hasAppeared = false
-    var chapters: [Chapter] = []
+    var chapters: [Chapter] = [] {
+        didSet { invalidateDisplayedChapters() }
+    }
     var chapterProvider: ReaderChapterProvider?
     var progressBridge: ReaderProgressBridge?
     var recordBridge: ReaderRecordBridge?
     var bookmarks: [Bookmark] = []
     var currentBookmark: Bookmark?
-    var filterRules: [TextFilterRule] = []
+    var filterRules: [TextFilterRule] = [] {
+        didSet { invalidateDisplayedChapters() }
+    }
+    private var chapterListTask: Task<[Chapter], Error>?
+    private var chapterListGeneration = 0
+    var chapterPageTask: Task<Void, Never>?
     var readerSettings = ReaderSettings.default
     var layout = ReaderLayout.notchedPhone
     var theme = ReaderTheme.standard
@@ -119,6 +126,8 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     deinit {
         loadTask?.cancel()
         saveTask?.cancel()
+        chapterListTask?.cancel()
+        chapterPageTask?.cancel()
         NotificationCenter.default.removeObserver(self)
         let autoReadController = autoReadController
         let appearance = systemAppearanceController
@@ -279,6 +288,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        chapterPageTask?.cancel()
         hasAppeared = false
         readingTime?.update(.paused)
         restoreSystemInteractivePopGesture()
@@ -316,6 +326,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         settingsModel?.onSaveFailure = nil
         loadGeneration += 1
         loadTask?.cancel()
+        invalidateDisplayedChapters()
         pagination.invalidateLayout()
         autoReadController.stop()
         NotificationCenter.default.removeObserver(self)
@@ -679,13 +690,29 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         return (try? ReaderTextFilter.filteredTitle(title, rules: filterRules)) ?? title
     }
 
-    // 目录只接收展示副本，正文读取、搜索和位置映射始终使用原始章节。
-    var displayedChapters: [Chapter] {
+    private func invalidateDisplayedChapters() {
+        chapterListGeneration += 1
+        chapterPageTask?.cancel()
+        chapterListTask?.cancel()
+        chapterListTask = nil
+    }
+
+    // 目录和详情共用同一份异步生成的展示副本，正文、搜索和位置映射仍使用原始章节。
+    func displayedChapters() async throws -> [Chapter] {
+        try Task.checkCancellation()
         guard !filterRules.isEmpty else { return chapters }
-        return chapters.indices.map { index in
-            var chapter = chapters[index]
-            chapter.title = chapterTitle(at: index)
-            return chapter
+        let generation = chapterListGeneration
+        let task = chapterListTask ?? Task.detached(priority: .userInitiated) { [chapters, filterRules] in
+            try chapters.map { chapter in
+                try Task.checkCancellation()
+                var displayed = chapter
+                displayed.title = (try? ReaderTextFilter.filteredTitle(chapter.title, rules: filterRules)) ?? chapter.title
+                return displayed
+            }
         }
+        chapterListTask = task
+        let result = try await task.value
+        guard chapterListGeneration == generation else { throw CancellationError() }
+        return result
     }
 }

@@ -104,8 +104,11 @@ struct ReadingClock {
     struct Instant {
         let date: Date
         let uptime: TimeInterval
+        let calendar: Calendar
 
-        static var now: Self { Self(date: Date(), uptime: ProcessInfo.processInfo.systemUptime) }
+        static var now: Self {
+            Self(date: Date(), uptime: ProcessInfo.processInfo.systemUptime, calendar: ReadingDay.calendar)
+        }
     }
 
     static let idleLimit: TimeInterval = 300
@@ -117,30 +120,32 @@ struct ReadingClock {
 
     init(bookID: UUID) { self.bookID = bookID }
 
-    mutating func change(to next: Mode, at now: Instant, calendar: Calendar = ReadingDay.calendar) -> [ReadingTimeEntry] {
+    mutating func change(to next: Mode, at now: Instant) -> [ReadingTimeEntry] {
         guard mode != next else { return [] }
-        let entries = checkpoint(at: now, calendar: calendar)
+        let entries = checkpoint(at: now)
         mode = next
         start = next == .paused ? nil : now
         lastActivity = now.uptime
         return entries
     }
 
-    mutating func interact(at now: Instant, calendar: Calendar = ReadingDay.calendar) -> [ReadingTimeEntry] {
+    mutating func interact(at now: Instant) -> [ReadingTimeEntry] {
         guard mode == .manual else { return [] }
         // 如果超时后首次操作先于下一次保存到来，先结算旧段，绝不补计空闲间隔。
         let expired = now.uptime >= lastActivity + Self.idleLimit
-        let entries = expired ? checkpoint(at: now, calendar: calendar) : []
+        let entries = expired ? checkpoint(at: now) : []
         if start == nil { start = now }
         lastActivity = now.uptime
         return entries
     }
 
-    mutating func checkpoint(at now: Instant, calendar: Calendar = ReadingDay.calendar) -> [ReadingTimeEntry] {
+    mutating func checkpoint(at now: Instant) -> [ReadingTimeEntry] {
         guard let beginning = start else { return [] }
         let deadline = mode == .automatic ? TimeInterval.infinity : lastActivity + Self.idleLimit
         start = now.uptime >= deadline ? nil : now
         var remaining = min(now.uptime, deadline) - beginning.uptime
+        // 已读时长按本段开始时的日历归档，新的时区只影响下一段。
+        let calendar = beginning.calendar
         var cursor = beginning.date
         var entries: [ReadingTimeEntry] = []
         while remaining > 0 {

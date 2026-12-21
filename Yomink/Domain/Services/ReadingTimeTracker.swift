@@ -69,23 +69,44 @@ final class ReadingTimeTracker {
     private var clock: ReadingClock
     var mode: ReadingClock.Mode { clock.mode }
     private var checkpointTask: Task<Void, Never>?
+    private let now: () -> ReadingClock.Instant
+    private let notificationCenter: NotificationCenter
+    private var timeZoneObserver: NSObjectProtocol?
 
-    init(bookID: UUID, store: ReadingStatisticsStore) {
+    init(bookID: UUID, store: ReadingStatisticsStore, notificationCenter: NotificationCenter = .default,
+         now: @escaping () -> ReadingClock.Instant = { .now }) {
         clock = ReadingClock(bookID: bookID)
         self.store = store
+        self.now = now
+        self.notificationCenter = notificationCenter
+        timeZoneObserver = notificationCenter.addObserver(
+            forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            // 时区变化只切分计时段，不视作用户操作，也不延长手动阅读的空闲期限。
+            MainActor.assumeIsolated { self?.checkpoint() }
+        }
     }
 
-    deinit { checkpointTask?.cancel() }
+    deinit {
+        checkpointTask?.cancel()
+        if let timeZoneObserver { notificationCenter.removeObserver(timeZoneObserver) }
+    }
 
     func update(_ mode: ReadingClock.Mode) {
         guard mode != clock.mode else { return }
-        store.record(clock.change(to: mode, at: .now))
+        store.record(clock.change(to: mode, at: now()))
         scheduleCheckpoint()
     }
 
     func interact() {
         guard clock.mode == .manual else { return }
-        store.record(clock.interact(at: .now))
+        store.record(clock.interact(at: now()))
+        scheduleCheckpoint()
+    }
+
+    private func checkpoint() {
+        guard clock.isCounting else { return }
+        store.record(clock.checkpoint(at: now()))
         scheduleCheckpoint()
     }
 
@@ -101,8 +122,7 @@ final class ReadingTimeTracker {
             do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
             guard let self, !Task.isCancelled else { return }
             self.checkpointTask = nil
-            self.store.record(self.clock.checkpoint(at: .now))
-            self.scheduleCheckpoint()
+            self.checkpoint()
         }
     }
 }
