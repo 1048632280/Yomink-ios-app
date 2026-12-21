@@ -103,42 +103,10 @@ extension ReaderV2ViewController {
         openPendingInitialRecordIfPossible()
     }
 
-    func currentPaginationSize(
-        for turnPageType: ReaderTurnPageType? = nil
-    ) -> CGSize? {
-        Self.paginationSize(
-            in: view.bounds,
-            layout: layout,
-            turnPageType: turnPageType ?? activeTurnPageType,
-            usesPagedAutoReadStitching: usesPagedAutoReadStitching
-        )
-    }
-
-    private var usesPagedAutoReadStitching: Bool {
-        guard let autoReadEntryPageMode else {
-            return false
-        }
-        // 从翻页模式进入自动阅读时，纵向容器只拼接原翻页页块，不能用整屏高度重新分页。
-        return autoReadEntryPageMode != .scroll
-    }
-
-    static func paginationSize(
-        in bounds: CGRect,
-        layout: ReaderLayout,
-        turnPageType: ReaderTurnPageType,
-        usesPagedAutoReadStitching: Bool
-    ) -> CGSize? {
-        guard bounds.width > 2,
-              bounds.height > 2 else {
-            return nil
-        }
-        if turnPageType == .verticalContinuous,
-           !usesPagedAutoReadStitching {
-            return CGSize(
-                width: max(1, bounds.width - layout.leftMargin - layout.rightMargin),
-                height: max(1, bounds.height)
-            )
-        }
+    func currentPaginationSize() -> CGSize? {
+        let bounds = view.bounds
+        guard bounds.width > 2, bounds.height > 2 else { return nil }
+        // 滚动与自动阅读只拼接正文页，所有模式使用同一分页边界。
         return layout.contentRect(in: bounds).size
     }
 
@@ -500,10 +468,7 @@ extension ReaderV2ViewController {
         guard let result = pagination.cache[chapterIndex], !result.pages.isEmpty else { return nil }
         let rows = result.pages.indices.map { index in
             let model = makePageModel(chapterIndex: chapterIndex, pageIndex: index, result: result)
-            return ReaderScrollSection.Row(
-                page: result.pages[index], model: model,
-                fullProgress: progressBridge?.readingProgress(from: model)?.globalProgress ?? 0
-            )
+            return ReaderScrollSection.Row(page: result.pages[index], model: model)
         }
         return ReaderScrollSection(
             chapterIndex: chapterIndex, title: chapterTitle(at: chapterIndex),
@@ -522,7 +487,7 @@ extension ReaderV2ViewController {
         guard !isReflowingAutoRead, !isRestoringAutoReadMode, !sessionEnded, pagination.openingRecord == nil,
               let scroll = activeContainer as? ReaderScrollContainer,
               let edge = (delta < 0 ? scroll.sections.first : scroll.sections.last)?.chapterIndex,
-              currentPaginationSize(for: .verticalContinuous) != nil else { return false }
+              currentPaginationSize() != nil else { return false }
         let index = edge + delta
         guard chapters.indices.contains(index) else { return false }
         let requested = scroll.pendingBoundary?.chapterIndex == index

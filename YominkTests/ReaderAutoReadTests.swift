@@ -744,32 +744,37 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
     }
 
     @MainActor
-    func testAutoReadFromPagedModeUsesPagedContentRectForVerticalStitching() {
-        let layout = ReaderLayout.notchedPhone
-        let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
-        let pagedSize = layout.contentRect(in: bounds).size
+    func testSwitchingPagedAndCurlToScrollKeepsVisiblePageStartAndBreaks() async throws {
+        for mode in [ReaderSettings.PageMode.paged, .curl] {
+            let (reader, window) = try await makeReadyAutoReadReader(mode: mode)
+            defer { window.isHidden = true; window.rootViewController = nil }
+            let result = try XCTUnwrap(reader.pagination.cache[0])
+            let size = reader.layout.contentRect(in: reader.view.bounds).size
+            XCTAssertGreaterThan(result.pageCount, 3)
+            let start = reader.makePageModel(chapterIndex: 0, pageIndex: 2, result: result)
+            let range = result.pages[2].displayRange
+            let middle = result.positionMap.originalByteOffset(atDisplayUTF16Index: range.location + range.length / 2)
+            reader.open(record: ReaderRecord(chapterIndex: 0, originalByteOffset: middle))
+            await reader.pagination.openTask?.value
+            XCTAssertEqual(reader.currentPageModel?.originalByteOffset, middle)
+            XCTAssertEqual(reader.currentPageModel?.pageIndex, start.pageIndex)
 
-        XCTAssertEqual(
-            ReaderV2ViewController.paginationSize(
-                in: bounds,
-                layout: layout,
-                turnPageType: .verticalContinuous,
-                usesPagedAutoReadStitching: true
-            ),
-            pagedSize
-        )
-        XCTAssertEqual(
-            ReaderV2ViewController.paginationSize(
-                in: bounds,
-                layout: layout,
-                turnPageType: .verticalContinuous,
-                usesPagedAutoReadStitching: false
-            ),
-            CGSize(
-                width: bounds.width - layout.leftMargin - layout.rightMargin,
-                height: bounds.height
-            )
-        )
+            var settings = reader.readerSettings
+            settings.pageMode = .scroll
+            reader.applyReaderSettings(settings, persists: false)
+            await reader.pagination.openTask?.value
+            let scroll = try XCTUnwrap(reader.activeContainer as? ReaderScrollContainer)
+            scroll.view.layoutIfNeeded()
+            let restored = try XCTUnwrap(reader.pagination.cache[0])
+            XCTAssertEqual(reader.currentPaginationSize(), size)
+            XCTAssertEqual(restored.pages.map(\.displayRange), result.pages.map(\.displayRange))
+            XCTAssertEqual(scroll.topVisiblePageModel()?.originalByteOffset, start.originalByteOffset)
+            XCTAssertEqual(reader.currentPageModel, start)
+            XCTAssertEqual(reader.recordForCurrentPage()?.originalByteOffset, start.originalByteOffset)
+            await ReaderProgressWriter.waitForCommittedProgress(repository: reader.repository, bookID: reader.book.id)
+            let saved = try await reader.repository.fetchReadingProgress(bookID: reader.book.id)
+            XCTAssertEqual(saved?.chapterOffset, Int64(try XCTUnwrap(start.originalByteOffset)))
+        }
     }
 
     @MainActor

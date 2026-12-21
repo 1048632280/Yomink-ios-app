@@ -43,6 +43,8 @@ final class ReaderFilterRulesViewController: UITableViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         tableView.backgroundColor = .systemGroupedBackground
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 44
         configureCloseButtonIfNeeded()
         navigationItem.rightBarButtonItem = UIBarButtonItem(
             barButtonSystemItem: .add,
@@ -77,15 +79,10 @@ final class ReaderFilterRulesViewController: UITableViewController {
         _ tableView: UITableView,
         cellForRowAt indexPath: IndexPath
     ) -> UITableViewCell {
-        let reuseIdentifier = "filterRule"
-        let cell = tableView.dequeueReusableCell(withIdentifier: reuseIdentifier)
-            ?? UITableViewCell(style: .value1, reuseIdentifier: reuseIdentifier)
+        let cell = tableView.dequeueReusableCell(withIdentifier: "filterRule") as? ReaderFilterRuleCell
+            ?? ReaderFilterRuleCell(style: .default, reuseIdentifier: "filterRule")
         guard rules.indices.contains(indexPath.row) else { return cell }
-        let rule = rules[indexPath.row]
-        cell.textLabel?.text = rule.source
-        cell.detailTextLabel?.text = rule.replacement ?? ""
-        cell.detailTextLabel?.textColor = .secondaryLabel
-        cell.selectionStyle = .default
+        cell.configure(rules[indexPath.row])
         return cell
     }
 
@@ -104,44 +101,42 @@ final class ReaderFilterRulesViewController: UITableViewController {
     ) -> UISwipeActionsConfiguration? {
         guard !isSaving, indexPath.section == 0, rules.indices.contains(indexPath.row) else { return nil }
         let ruleID = rules[indexPath.row].id
-        let action = UIContextualAction(style: .normal, title: NSLocalizedString("library.delete", comment: "")) { [weak self] _, _, completion in
-            guard let self, !self.isSaving, self.rules.contains(where: { $0.id == ruleID }) else {
+        let action = UIContextualAction(style: .destructive, title: NSLocalizedString("library.delete", comment: "")) { [weak self] _, _, completion in
+            guard let self, !isSaving, let row = rules.firstIndex(where: { $0.id == ruleID }) else {
                 completion(false)
                 return
             }
-            self.setSaving(true)
+            setSaving(true)
+            let original = rules
+            rules.remove(at: row)
+            tableView.deleteRows(at: [IndexPath(row: row, section: 0)], with: UIAccessibility.isReduceMotionEnabled ? .none : .left)
+            updateEmptyState()
+            completion(true)
+
             Task {
                 defer { self.setSaving(false) }
+                // 先让整行随手势滑出，试排或写入失败时按最新快照恢复。
+                var latest = Array(original.reversed())
                 do {
-                    try await self.refreshRules()
-                    guard self.rules.contains(where: { $0.id == ruleID }) else {
-                        completion(false)
+                    latest = try await self.repository.fetchFilterRules(bookID: self.bookID)
+                    guard latest.contains(where: { $0.id == ruleID }) else {
+                        self.displayRules(latest)
                         return
                     }
-                    let remaining = self.rules.reversed().filter { $0.id != ruleID }
+                    let remaining = latest.filter { $0.id != ruleID }
                     let apply = try await self.prepareChange(remaining)
                     try await self.repository.deleteFilterRule(id: ruleID)
-                    guard let currentIndex = self.rules.firstIndex(where: { $0.id == ruleID }) else {
-                        completion(false)
-                        return
-                    }
-                    // 由数据源完成唯一一次删行，系统仅负责关闭普通侧滑动作。
-                    completion(true)
-                    self.rules.remove(at: currentIndex)
-                    self.tableView.deleteRows(at: [IndexPath(row: currentIndex, section: 0)], with: .automatic)
-                    self.updateEmptyState()
+                    self.displayRules(remaining)
                     apply(remaining)
-                } catch is CancellationError {
-                    completion(false)
                 } catch {
-                    completion(false)
-                    self.showError(error)
+                    self.displayRules(latest)
+                    if !(error is CancellationError) { self.showError(error) }
                 }
             }
         }
         action.backgroundColor = .systemRed
         let configuration = UISwipeActionsConfiguration(actions: [action])
-        configuration.performsFirstActionWithFullSwipe = false
+        configuration.performsFirstActionWithFullSwipe = true
         return configuration
     }
 
@@ -157,8 +152,7 @@ final class ReaderFilterRulesViewController: UITableViewController {
     }
 
     // 试排、写入和应用共用同一份最新规则，旧页面只按规则 ID 定位操作目标。
-    private func refreshRules() async throws {
-        let latest = try await repository.fetchFilterRules(bookID: bookID)
+    private func displayRules(_ latest: [TextFilterRule]) {
         guard !rules.reversed().elementsEqual(latest) else { return }
         rules = Array(latest.reversed())
         tableView.reloadData()
@@ -237,7 +231,7 @@ final class ReaderFilterRulesViewController: UITableViewController {
         setSaving(true)
         defer { setSaving(false) }
 
-        try await refreshRules()
+        displayRules(try await repository.fetchFilterRules(bookID: bookID))
         var candidates = rules
         let index: Int
         if let rule {
@@ -307,3 +301,46 @@ private extension Collection {
     }
 }
 
+final class ReaderFilterRuleCell: UITableViewCell {
+    private let source = UILabel()
+    private let replacement = UILabel()
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        let margins = contentView.layoutMarginsGuide
+        let minimumHeight = contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        minimumHeight.priority = .defaultHigh
+        minimumHeight.isActive = true
+        for label in [source, replacement] {
+            label.font = .preferredFont(forTextStyle: .body)
+            label.adjustsFontForContentSizeCategory = true
+            label.numberOfLines = 1
+            label.lineBreakMode = .byTruncatingTail
+            label.translatesAutoresizingMaskIntoConstraints = false
+            contentView.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+                label.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: 11)
+            ])
+        }
+        source.textAlignment = .left
+        replacement.textAlignment = .right
+        replacement.textColor = .secondaryLabel
+        NSLayoutConstraint.activate([
+            source.leadingAnchor.constraint(equalTo: margins.leadingAnchor),
+            replacement.leadingAnchor.constraint(equalTo: source.trailingAnchor, constant: 12),
+            replacement.trailingAnchor.constraint(equalTo: margins.trailingAnchor),
+            source.widthAnchor.constraint(equalTo: replacement.widthAnchor)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(_ rule: TextFilterRule) {
+        source.text = rule.source
+        replacement.text = rule.replacement
+        accessibilityLabel = rule.source
+        accessibilityValue = rule.replacement
+    }
+}

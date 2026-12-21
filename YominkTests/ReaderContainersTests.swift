@@ -151,7 +151,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
         curlContainer.apply(theme: .standard)
 
         XCTAssertEqual(curlContainer.turnPageType, .pageCurl)
-        XCTAssertTrue(curlContainer.pageViewController.isDoubleSided)
+        XCTAssertFalse(curlContainer.pageViewController.isDoubleSided)
         XCTAssertEqual(curlContainer.pageViewController.viewControllers?.count, 1)
         XCTAssertNil(curlContainer.currentPageController())
         XCTAssertTrue(
@@ -288,107 +288,41 @@ final class ReaderContainersTests: ReaderV2TestCase {
     }
 
     @MainActor
-    func testReaderPageCurlContainerAlternatesBackPageAndContentPage() {
+    func testCurlUsesContentPagesInBothDirectionsAndCancelsWithoutProgress() throws {
         let container = ReaderPageCurlContainer()
         container.loadViewIfNeeded()
         container.view.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
         container.view.layoutIfNeeded()
-        let firstModel = readerV2PageModel(pageIndex: 0, pageCount: 2)
-        let secondModel = readerV2PageModel(pageIndex: 1, pageCount: 2)
-        let firstController = readerV2PageController(pageModel: firstModel)
-
-        container.makePageController = { [weak self] model in
-            self?.readerV2PageController(pageModel: model)
+        let model = readerV2PageModel(pageIndex: 1, pageCount: 3)
+        let current = readerV2PageController(pageModel: model)
+        container.adjacentPageModel = { page, delta in
+            let index = page.pageIndex + delta
+            guard (0..<3).contains(index) else { return nil }
+            return self.readerV2PageModel(pageIndex: index, pageCount: 3)
         }
-        container.adjacentPageModel = { model, delta in
-            guard model.pageIndex == 0, delta == 1 else {
-                return nil
-            }
-            return secondModel
+        container.makePageController = { self.readerV2PageController(pageModel: $0) }
+        container.display(pageModel: model, pageController: current, direction: .forward)
+        let previous = try XCTUnwrap(container.readerViewControllerBefore(current) as? ReaderPageViewController)
+        let next = try XCTUnwrap(container.readerViewControllerAfter(current) as? ReaderPageViewController)
+        XCTAssertEqual(previous.pageModel?.pageIndex, 0)
+        XCTAssertEqual(next.pageModel?.pageIndex, 2)
+        var commits = 0
+        container.onPageTurnCompleted = { _ in commits += 1 }
+        for pending in [previous, next] {
+            container.readerWillTransition(to: [pending])
+            container.invalidateAdjacentPages()
+            container.turnPage(to: pending, direction: .forward)
+            XCTAssertTrue(container.isTransitioning)
+            XCTAssertTrue(container.currentPageController() === current)
+            container.readerDidFinishPageTurn(in: container.pageViewController, transitionCompleted: false)
+            XCTAssertFalse(container.isTransitioning)
+            XCTAssertEqual(container.currentPageModel, model)
         }
-
-        container.display(
-            pageModel: firstModel,
-            pageController: firstController,
-            direction: .forward
-        )
-        container.pageViewController.view.layoutIfNeeded()
-        firstController.view.frame = container.pageViewController.view.bounds
-        firstController.view.layoutIfNeeded()
-        let backPage = container.pageViewController(
-            container.pageViewController,
-            viewControllerAfter: firstController
-        ) as? ReaderPageCurlBackViewController
-        let repeatedBackPage = container.pageViewController(
-            container.pageViewController,
-            viewControllerAfter: firstController
-        ) as? ReaderPageCurlBackViewController
-        let next = backPage.flatMap {
-            container.pageViewController(
-                container.pageViewController,
-                viewControllerAfter: $0
-            ) as? ReaderPageViewController
-        }
-
-        XCTAssertNotNil(backPage?.mirroredImage)
-        XCTAssertEqual(backPage?.mirroredImage?.imageOrientation, .upMirrored)
-        XCTAssertTrue(backPage?.view.backgroundColor?.isEqual(ReaderTheme.standard.backgroundColor) ?? false)
-        XCTAssertEqual(backPage?.view.isOpaque, true)
-        XCTAssertTrue(backPage === repeatedBackPage)
-        XCTAssertEqual(next?.pageModel, Optional(secondModel))
+        XCTAssertEqual(commits, 0)
     }
 
     @MainActor
-    func testReaderPageCurlContainerUsesBackPageSourceForReversePage() {
-        let container = ReaderPageCurlContainer()
-        container.loadViewIfNeeded()
-        container.view.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
-        container.view.layoutIfNeeded()
-        let firstModel = readerV2PageModel(pageIndex: 0, pageCount: 2)
-        let secondModel = readerV2PageModel(pageIndex: 1, pageCount: 2)
-        let secondController = readerV2PageController(pageModel: secondModel)
-
-        container.makePageController = { [weak self] model in
-            self?.readerV2PageController(pageModel: model)
-        }
-        container.adjacentPageModel = { model, delta in
-            guard model.pageIndex == 1, delta == -1 else {
-                return nil
-            }
-            return firstModel
-        }
-
-        container.display(
-            pageModel: secondModel,
-            pageController: secondController,
-            direction: .forward
-        )
-        container.pageViewController.view.layoutIfNeeded()
-        secondController.view.frame = container.pageViewController.view.bounds
-        secondController.view.layoutIfNeeded()
-        let backPage = container.pageViewController(
-            container.pageViewController,
-            viewControllerBefore: secondController
-        ) as? ReaderPageCurlBackViewController
-        let previous = backPage.flatMap {
-            container.pageViewController(
-                container.pageViewController,
-                viewControllerBefore: $0
-            ) as? ReaderPageViewController
-        }
-
-        XCTAssertNotNil(backPage?.mirroredImage)
-        XCTAssertEqual(previous?.pageModel, Optional(firstModel))
-        XCTAssertTrue(backPage?.sourcePageController === previous, "回翻纸背必须来自上一页")
-        if let backPage, let previous {
-            XCTAssertTrue(container.readerViewControllerBefore(backPage) === previous, "重复查询不能创建另一份正文")
-            XCTAssertTrue(container.readerViewControllerAfter(backPage) === secondController, "取消回翻应回到原来的当前页")
-            XCTAssertEqual(previous.view.bounds.size, container.pageViewController.view.bounds.size)
-        }
-    }
-
-    @MainActor
-    func testCurlBookBoundariesNeverVendOrLeaveReaderOnABackPage() {
+    func testCurlBookBoundariesAndDisabledSystemTaps() async throws {
         let container = ReaderPageCurlContainer()
         container.loadViewIfNeeded()
         container.view.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
@@ -401,6 +335,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
             return self.readerV2PageModel(pageIndex: index, pageCount: 2)
         }
         container.display(pageModel: first.pageModel!, pageController: first, direction: .forward)
+        try await waitForImportUI { !container.isTransitioning }
         XCTAssertNil(container.readerViewControllerBefore(first))
         XCTAssertTrue(container.currentPageController() === first)
         container.display(pageModel: last.pageModel!, pageController: last, direction: .forward)
@@ -449,44 +384,48 @@ final class ReaderContainersTests: ReaderV2TestCase {
     }
 
     @MainActor
-    func testCurlCancelledTurnReleasesIdlePagesAndInvalidationRebuildsFollowingPage() throws {
-        let container = ReaderPageCurlContainer()
-        container.loadViewIfNeeded()
-        container.view.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
-        container.view.layoutIfNeeded()
-        let firstModel = readerV2PageModel(pageIndex: 0, pageCount: 2)
-        let nextModel = readerV2PageModel(pageIndex: 1, pageCount: 2)
-        let first = readerV2PageController(pageModel: firstModel)
-        var made = 0
-        container.adjacentPageModel = { model, delta in model.pageIndex == 0 && delta == 1 ? nextModel : nil }
-        container.makePageController = { model in made += 1; return self.readerV2PageController(pageModel: model) }
-        container.display(pageModel: firstModel, pageController: first, direction: .forward)
-        first.view.frame = container.pageViewController.view.bounds
-        first.view.layoutIfNeeded()
-        let back = try XCTUnwrap(container.readerViewControllerAfter(first) as? ReaderPageCurlBackViewController)
-        var next = container.readerViewControllerAfter(back) as? ReaderPageViewController
-        weak var weakNext: ReaderPageViewController? = next
-        XCTAssertNotNil(back.followingPageController)
-        container.readerWillTransition(to: [back])
-        container.readerDidFinishPageTurn(in: container.pageViewController, transitionCompleted: false)
-        next = nil
-        XCTAssertNil(back.sourcePageController, "空闲纸背不能长持有整页")
-        XCTAssertNil(back.followingPageController)
-        XCTAssertNil(weakNext)
-        let reused = try XCTUnwrap(container.readerViewControllerAfter(first) as? ReaderPageCurlBackViewController)
-        XCTAssertTrue(reused === back)
-        _ = container.readerViewControllerAfter(reused)
-        let count = made
-        container.invalidateAdjacentPages()
-        let refreshed = try XCTUnwrap(container.readerViewControllerAfter(first) as? ReaderPageCurlBackViewController)
-        XCTAssertNil(refreshed.followingPageController)
-        let following = try XCTUnwrap(container.readerViewControllerAfter(refreshed) as? ReaderPageViewController)
-        XCTAssertEqual(following.pageModel, nextModel)
-        XCTAssertEqual(made, count + 1, "缓存失效后必须重取邻页")
-        container.readerWillTransition(to: [refreshed])
-        container.readerDidFinishPageTurn(in: container.pageViewController, transitionCompleted: false)
-        container.didReceiveMemoryWarning()
-        XCTAssertNil(refreshed.mirroredImage, "内存压力下必须释放已离屏的纸背快照")
+    func testCurlDefersLatestJumpUntilSwipeEnds() async throws {
+        let curl = ReaderPageCurlContainer()
+        curl.loadViewIfNeeded()
+        curl.view.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
+        curl.view.layoutIfNeeded()
+        let pages = (0..<4).map { readerV2PageController(pageModel: readerV2PageModel(pageIndex: $0, pageCount: 4)) }
+        curl.display(pageModel: pages[0].pageModel!, pageController: pages[0], direction: .forward)
+        try await waitForImportUI { !curl.isTransitioning }
+        curl.onPageTurnCompleted = { _ in XCTFail("跳转已接管进度，不能提交被覆盖的手势") }
+        curl.readerWillTransition(to: [pages[1]])
+        for page in pages.suffix(2) {
+            curl.display(pageModel: page.pageModel!, pageController: page, direction: .forward)
+        }
+        XCTAssertTrue(curl.currentPageController() === pages[0])
+        curl.readerDidFinishPageTurn(in: curl.pageViewController, transitionCompleted: true)
+        try await waitForImportUI { !curl.isTransitioning }
+        XCTAssertTrue(curl.currentPageController() === pages[3])
+        XCTAssertEqual(curl.currentPageModel, pages[3].pageModel)
+    }
+
+    @MainActor
+    func testCurlTapsCommitOncePerTurnAndRestoreInteraction() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .curl)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let curl = try XCTUnwrap(reader.activeContainer as? ReaderPageCurlContainer)
+        try await waitForImportUI { !curl.isTransitioning }
+        for index in [1, 2, 3, 2, 1, 0] {
+            let original = try XCTUnwrap(reader.currentPageModel)
+            let delta = index - original.pageIndex
+            reader.goToAdjacentPage(delta: delta)
+            await reader.pagination.openTask?.value
+            if curl.isTransitioning {
+                XCTAssertEqual(reader.currentPageModel, original)
+                XCTAssertFalse(curl.pageViewController.view.isUserInteractionEnabled)
+                reader.goToAdjacentPage(delta: delta)
+            }
+            try await waitForImportUI { !curl.isTransitioning }
+            XCTAssertTrue(curl.pageViewController.view.isUserInteractionEnabled)
+            XCTAssertEqual(curl.currentPageController()?.pageModel?.pageIndex, index)
+            XCTAssertEqual(reader.currentPageModel?.pageIndex, index)
+            XCTAssertEqual(curl.pageViewController.viewControllers?.count, 1)
+        }
     }
 
     @MainActor
@@ -591,21 +530,6 @@ final class ReaderContainersTests: ReaderV2TestCase {
         let saved = try await reader.repository.fetchReadingProgress(bookID: reader.book.id)
         XCTAssertEqual(saved?.chapterID, reader.chapters.first?.id)
         XCTAssertEqual(saved?.chapterOffset, Int64(offset))
-    }
-
-    @MainActor
-    func testReaderPageContainerFiltersCurlBackPageWhenFindingContentPage() {
-        let container = ReaderPageCurlContainer()
-        container.loadViewIfNeeded()
-        let model = readerV2PageModel(pageIndex: 1, pageCount: 2)
-        let pageController = readerV2PageController(pageModel: model)
-        let backPage = ReaderPageCurlBackViewController()
-        backPage.mirror(from: pageController.view)
-
-        XCTAssertEqual(
-            container.contentPageController(in: [backPage, pageController])?.pageModel,
-            Optional(model)
-        )
     }
 
     @MainActor
@@ -850,7 +774,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
             let text = NSAttributedString(string: "正文", attributes: [.font: UIFont.systemFont(ofSize: 18)])
             let slice = ReaderDivisionPage(attributedText: text, displayRange: NSRange(location: 0, length: text.length), usedHeight: 1000)
             return ReaderScrollSection(chapterIndex: chapter, title: "章节\(chapter)",
-                rows: [.init(page: slice, model: model, fullProgress: 0)])
+                rows: [.init(page: slice, model: model)])
         }
         let sections = [section(1, page: 0), section(2, page: 1)]
         container.reload(sections: sections, layout: .phone, theme: .dark)
@@ -948,7 +872,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
             let model = ReaderPageModel(chapterCount: 1, chapterIndex: 0, pageCount: 3,
                 pageIndex: index, chapterProgress: Double(index) / 3,
                 originalByteOffset: map.originalByteOffset(atDisplayUTF16Index: range.location))
-            return .init(page: page, model: model, fullProgress: model.chapterProgress)
+            return .init(page: page, model: model)
         }
         let sections = [ReaderScrollSection(chapterIndex: 0, title: "章节", rows: rows, positionMap: map,
             chapterByteLength: (text + text + text).utf8.count)]
@@ -962,6 +886,18 @@ final class ReaderContainersTests: ReaderV2TestCase {
         sameFirstLine.originalByteOffset = map.originalByteOffset(atDisplayUTF16Index: length + 1)
         container.display(pageModel: sameFirstLine)
         XCTAssertGreaterThanOrEqual(container.tableView.contentOffset.y, expected)
+        var secondLine = model
+        secondLine.originalByteOffset = map.originalByteOffset(atDisplayUTF16Index: length + 4)
+        container.globalProgress = { $0 == secondLine ? 0.42 : 0.1 }
+        var visibility = ReaderSettings.WidgetVisibility.default
+        visibility.globalProgress = true
+        container.updateWidgetVisibility(visibility)
+        container.display(pageModel: secondLine)
+        let cell = try XCTUnwrap(container.tableView.cellForRow(at: IndexPath(row: 1, section: 0)) as? ReaderScrollPageCell)
+        let top = try XCTUnwrap(cell.textView.textLineTop(containingUTF16Index: 4))
+        XCTAssertEqual(container.tableView.contentOffset.y, expected + top, accuracy: 0.5)
+        XCTAssertEqual(container.topVisiblePageModel()?.originalByteOffset, secondLine.originalByteOffset)
+        XCTAssertTrue(container.bottomWidgetView.progressLabel.text?.contains("42.00%") == true)
     }
 
     @MainActor
@@ -975,9 +911,9 @@ final class ReaderContainersTests: ReaderV2TestCase {
             title: "滚动章节",
             rows: [
                 .init(page: .init(attributedText: NSAttributedString(string: "第一页"),
-                    displayRange: NSRange(location: 0, length: 3), usedHeight: 120), model: firstModel, fullProgress: 0.1),
+                    displayRange: NSRange(location: 0, length: 3), usedHeight: 120), model: firstModel),
                 .init(page: .init(attributedText: NSAttributedString(string: "第二页"),
-                    displayRange: NSRange(location: 3, length: 3), usedHeight: 180), model: secondModel, fullProgress: 0.2)
+                    displayRange: NSRange(location: 3, length: 3), usedHeight: 180), model: secondModel)
             ]
         )
 
@@ -1048,9 +984,9 @@ final class ReaderContainersTests: ReaderV2TestCase {
             title: "Chapter",
             rows: [
                 .init(page: .init(attributedText: NSAttributedString(string: "first page text"),
-                    displayRange: NSRange(location: 0, length: 15), usedHeight: 300), model: firstModel, fullProgress: 0),
+                    displayRange: NSRange(location: 0, length: 15), usedHeight: 300), model: firstModel),
                 .init(page: .init(attributedText: NSAttributedString(string: "second page text"),
-                    displayRange: NSRange(location: 15, length: 16), usedHeight: 700), model: secondModel, fullProgress: 0.5)
+                    displayRange: NSRange(location: 15, length: 16), usedHeight: 700), model: secondModel)
             ]
         )
         var completedModels: [ReaderPageModel] = []
@@ -1136,6 +1072,12 @@ final class ReaderContainersTests: ReaderV2TestCase {
         XCTAssertEqual(cell.pageModel, Optional(model))
         XCTAssertEqual(cell.textView.attributedText.string, "visible")
         XCTAssertNil(cell.textView.displayRange)
+        var layout = ReaderLayout.phone
+        layout.leftMargin = 16.4
+        layout.rightMargin = 16.5
+        cell.updateMargins(layout)
+        cell.layoutIfNeeded()
+        XCTAssertEqual(cell.textView.frame.width, layout.contentRect(in: cell.contentView.bounds).width)
     }
 }
 

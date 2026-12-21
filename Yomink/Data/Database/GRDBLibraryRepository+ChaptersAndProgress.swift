@@ -64,12 +64,22 @@ extension GRDBLibraryRepository {
         }
     }
 
-    func fetchReadingHistory(limit: Int) async throws -> [ReadingHistoryItem] {
+    func fetchReadingHistory(limit: Int, before: ReadingHistoryItem? = nil) async throws -> [ReadingHistoryItem] {
         guard limit > 0 else {
             return []
         }
 
         return try await database.writer.read { db in
+            // 同一毫秒内也按记录 ID 稳定翻页，删除上一批的末行不影响下一批。
+            let condition: String
+            let arguments: StatementArguments
+            if let before {
+                condition = "WHERE (reading_history.readAt, reading_history.id) < (?, ?)"
+                arguments = [DatabaseDateFormatter.string(from: before.readAt), before.id.uuidString, limit]
+            } else {
+                condition = ""
+                arguments = [limit]
+            }
             let rows = try Row.fetchAll(
                 db,
                 sql: """
@@ -85,10 +95,11 @@ extension GRDBLibraryRepository {
                 LEFT JOIN chapters
                     ON chapters.id = reading_history.chapterId
                 \(BookQuery.progressJoin)
+                \(condition)
                 ORDER BY reading_history.readAt DESC, reading_history.id DESC
                 LIMIT ?
                 """,
-                arguments: [limit]
+                arguments: arguments
             )
             return rows.compactMap(ReadingHistoryItem.init(row:))
         }

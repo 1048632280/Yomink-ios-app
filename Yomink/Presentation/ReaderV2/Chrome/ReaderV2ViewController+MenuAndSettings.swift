@@ -143,13 +143,13 @@ extension ReaderV2ViewController {
         guard normalizedSettings != previousSettings else {
             if !autoReadController.isReading, !isPreparingAutoRead, !isRestoringAutoReadMode,
                activeTurnPageType != ReaderThemeManager.turnPageType(from: normalizedSettings),
-               let record = pendingModeRestoreRecord ?? recordForCurrentPage() {
+               let record = pendingModeRestoreRecord ?? recordForPageMode(normalizedSettings.pageMode) {
                 restoreEntryPageMode(record: record)
             }
             return
         }
 
-        let currentRecord = pendingModeRestoreRecord ?? recordForCurrentPage()
+        let currentRecord = pendingModeRestoreRecord ?? recordForPageMode(normalizedSettings.pageMode)
         if isRestoringAutoReadMode || pendingModeRestoreRecord != nil {
             beginOpenOperation()
             isRestoringAutoReadMode = false
@@ -186,8 +186,7 @@ extension ReaderV2ViewController {
             activeContainer?.updateWidgetVisibility(normalizedSettings.widgetVisibility)
             if let currentPageModel { updatePageStatus(currentPageModel) }
         }
-        let changesPageBounds = activeTurnPageType != .verticalContinuous
-            && previousLayout.contentRect(in: view.bounds) != layout.contentRect(in: view.bounds)
+        let changesPageBounds = previousLayout.contentRect(in: view.bounds) != layout.contentRect(in: view.bounds)
         if needsRepagination || changesPageBounds {
             pagination.prepareReflow(layout: previousLayout, size: lastPaginationSize)
             lastPaginationSize = currentPaginationSize() ?? .zero
@@ -232,11 +231,23 @@ extension ReaderV2ViewController {
         return completedAutoReadPage ?? scroll?.pendingRestoration ?? scroll?.topVisiblePageModel() ?? currentPageModel
     }
 
+    func recordForPageMode(_ mode: ReaderSettings.PageMode) -> ReaderRecord? {
+        // 书签或搜索可能指向页中。转入滚动时从屏幕上实际显示的页首开始，保留替换文本内的偏移。
+        guard mode == .scroll, activeContainer is ReaderPageContainer,
+              let page = currentPageModel, let result = pagination.cache[page.chapterIndex],
+              result.pages.indices.contains(page.pageIndex) else { return recordForCurrentPage() }
+        return record(for: makePageModel(chapterIndex: page.chapterIndex, pageIndex: page.pageIndex, result: result))
+    }
+
     func recordForCurrentPage() -> ReaderRecord? {
         guard let model = readingAnchor else {
             return pagination.openingRecord ?? pendingInitialRecord
         }
-        return ReaderRecord(
+        return record(for: model)
+    }
+
+    private func record(for model: ReaderPageModel) -> ReaderRecord {
+        ReaderRecord(
             chapterIndex: model.chapterIndex,
             progress: model.chapterProgress,
             originalByteOffset: model.originalByteOffset, replacementOffset: model.replacementOffset

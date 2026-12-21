@@ -129,12 +129,7 @@ final class AppDatabaseConstraintsTests: XCTestCase {
         let earlier = ReadingProgress(bookID: book.id, chapterID: nil, chapterOffset: 1, globalProgress: 0.1)
         let final = ReadingProgress(bookID: book.id, chapterID: nil, chapterOffset: 7, globalProgress: 0.7)
         old.save(earlier)
-        for _ in 0..<500 {
-            if await gate.entered { break }
-            try await Task.sleep(nanoseconds: 1_000_000)
-        }
-        let entered = await gate.entered
-        XCTAssertTrue(entered)
+        try await waitForReviewGate(gate)
         old.save(final)
         let reopening = Task {
             await ReaderProgressWriter.waitForPendingSave(repository: repository, bookID: book.id)
@@ -1242,6 +1237,56 @@ final class BookExportServiceTests: XCTestCase {
 }
 
 final class ReadingHistoryLimitTests: XCTestCase {
+    @MainActor
+    func testHistoryPagesThroughTiedDatesAndClearsUnloadedRows() async throws {
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let time = Date(timeIntervalSince1970: 123456.375)
+        for index in 0..<108 {
+            let book = try await insertBook(title: "足迹\(index)", contentHash: UUID().uuidString, repository: repository)
+            try await repository.markBookOpened(id: book.id, at: time)
+        }
+        let all = try await repository.fetchReadingHistory(limit: 200)
+        XCTAssertEqual(all.count, 108)
+        let reads = StartupSettingsReads()
+        let model = ReadingHistoryModel(repository: ModuleReviewRepository(base: repository, historyReads: reads))
+        await model.reload()
+        XCTAssertEqual(model.items, Array(all.prefix(50)))
+        let boundary = try XCTUnwrap(model.items.last)
+        model.delete(boundary)
+        await model.waitForPendingMutations()
+        let next = try await repository.fetchReadingHistory(limit: 50, before: boundary)
+        XCTAssertEqual(next, Array(all[50..<100]))
+        await reads.failNextRead()
+        await model.loadMore()
+        XCTAssertNotNil(model.loadError)
+        XCTAssertEqual(model.items, Array(all.prefix(49)))
+        await model.retry()
+        XCTAssertNil(model.loadError)
+        XCTAssertEqual(model.items.count, 99)
+        XCTAssertTrue(model.canLoadMore)
+        await model.loadMore()
+        XCTAssertFalse(model.canLoadMore)
+        XCTAssertEqual(model.items, all.filter { $0.id != boundary.id })
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let fresh = ReadingHistoryModel(repository: ModuleReviewRepository(base: repository, historyAppendGate: gate))
+        await fresh.reload()
+        XCTAssertTrue(fresh.canLoadMore)
+        let stalePage = Task { await fresh.loadMore() }
+        try await waitForReviewGate(gate)
+        await fresh.loadMore()
+        let requests = await gate.entries
+        XCTAssertEqual(requests, 1)
+        fresh.clear()
+        await fresh.waitForPendingMutations()
+        await gate.release()
+        await stalePage.value
+        XCTAssertTrue(fresh.items.isEmpty)
+        XCTAssertFalse(fresh.canLoadMore)
+        let remaining = try await repository.fetchReadingHistory(limit: 1)
+        XCTAssertTrue(remaining.isEmpty)
+    }
+
     func testOpeningBookReplacesAllItsOldHistoryAndInsertFailureRollsBack() async throws {
         let database = try AppDatabase.inMemory()
         let repository = GRDBLibraryRepository(database: database)

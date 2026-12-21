@@ -183,6 +183,7 @@ extension ReaderV2ViewController {
         // 相对翻页必须基于已提交的版式，不能抢占首屏、重排或绝对跳转。
         guard isViewVisible, isApplicationActive, !sessionEnded, !isPreparingAutoRead, !isReflowingAutoRead, !isRestoringAutoReadMode,
               pagination.openingRecord == nil, pendingInitialRecord == nil,
+              (activeContainer as? ReaderPageContainer)?.isTransitioning != true,
               let currentPageModel, let result = pagination.cache[currentPageModel.chapterIndex],
               result.pages.indices.contains(currentPageModel.pageIndex) else { return }
         if let scroll = activeContainer as? ReaderScrollContainer {
@@ -199,6 +200,12 @@ extension ReaderV2ViewController {
                 guard self.pagination.generation == generation, self.isViewVisible, self.isApplicationActive,
                       self.currentPageModel == currentPageModel,
                       (self.activeContainer as? ReaderPageContainer)?.isTransitioning != true, let target else { return }
+                if let curl = self.activeContainer as? ReaderPageCurlContainer {
+                    guard let page = self.makePageViewController(for: target) else { throw ReaderV2Error.pageUnavailable }
+                    self.clearTextSelection()
+                    curl.turnPage(to: page, direction: direction)
+                    return
+                }
                 try self.display(
                     pageModel: target,
                     direction: direction,

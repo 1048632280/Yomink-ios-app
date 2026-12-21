@@ -68,6 +68,7 @@ struct ModuleReviewRepository: LibraryRepository {
     var historyDeleteGate: ModuleReviewGate? = nil
     var historyReads: StartupSettingsReads? = nil
     var historyReadGate: ModuleReviewGate? = nil
+    var historyAppendGate: ModuleReviewGate? = nil
     var cancelsHistoryRead = false
     var historyClearGate: ModuleReviewGate? = nil
     var historyClearCalls: StartupSettingsReads? = nil
@@ -274,11 +275,13 @@ struct ModuleReviewRepository: LibraryRepository {
         try await base.saveReadingProgress(progress, openedAt: openedAt)
     }
 
-    func fetchReadingHistory(limit: Int) async throws -> [ReadingHistoryItem] {
+    func fetchReadingHistory(limit: Int, before: ReadingHistoryItem?) async throws -> [ReadingHistoryItem] {
         if let historyReadGate { await historyReadGate.wait() }
         if let historyReads { try await historyReads.read() }
         if cancelsHistoryRead { throw CancellationError() }
-        return try await base.fetchReadingHistory(limit: limit)
+        let items = try await base.fetchReadingHistory(limit: limit, before: before)
+        if before != nil, let historyAppendGate { await historyAppendGate.wait() }
+        return items
     }
 
     func deleteReadingHistory(bookID: UUID) async throws {

@@ -4,7 +4,6 @@ struct ReaderScrollSection {
     struct Row {
         let page: ReaderDivisionPage
         let model: ReaderPageModel
-        let fullProgress: Double
     }
 
     let chapterIndex: Int
@@ -39,6 +38,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
     private weak var prioritizedReturnGesture: UIGestureRecognizer?
 
     var onPageTurnCompleted: (@MainActor (ReaderPageModel) -> Void)?
+    var globalProgress: ((ReaderPageModel) -> Double)?
     var onLoadChapter: ((Int) -> Bool)?
     var onScrollBegan: (() -> Void)?
     var onManualScrollFinished: (() -> Void)?
@@ -247,10 +247,10 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
             let location = map.visibleIndex(forOriginalByteOffset: byteOffset, replacementOffset: pageModel.replacementOffset)
             let localIndex = min(max(location - range.location, 0), max(range.length - 1, 0))
             cell.layoutIfNeeded()
-            // 切片开头保留行顶定位；选区矩形带高亮扩边，不能拿它把视口推回上一切片。
-            if localIndex > 0, let textRect = cell.textView.textRects(for: NSRange(location: localIndex, length: 1)).first {
-                let tableRect = cell.textView.convert(textRect, to: tableView)
-                requested.y = max(rowOffset.y, tableRect.minY - tableView.adjustedContentInset.top)
+            // 切片开头直接对齐行顶，页中锚点使用 Core Text 的实际行顶，排除选区的高亮扩边。
+            if localIndex > 0, let lineTop = cell.textView.textLineTop(containingUTF16Index: localIndex) {
+                let top = cell.textView.convert(CGPoint(x: 0, y: lineTop), to: tableView).y
+                requested.y = max(rowOffset.y, top - tableView.adjustedContentInset.top)
             }
         }
         let finalOffset = clampedContentOffset(requested)
@@ -316,7 +316,8 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         pendingRestoration = nil
         onScrollBegan?()
         tableView.setContentOffset(target, animated: false)
-        notifyVisiblePageFromAutoRead()
+        tableView.layoutIfNeeded()
+        notifyVisiblePageIfNeeded(preferredPageModel: topVisiblePageModel(), allowsProgressChange: true)
         onManualScrollFinished?()
         loadChaptersNearViewport(towardStart: delta < 0)
     }
@@ -685,12 +686,11 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
             return
         }
 
-        let fullProgress = section.rows.first { $0.model.pageIndex == pageModel.pageIndex }?.fullProgress ?? 0
         chapterTitleLabel.text = section.title
         bottomWidgetView.updateContent(
             pageIndex: pageModel.pageIndex,
             pageCount: pageModel.pageCount,
-            fullProgress: fullProgress
+            fullProgress: globalProgress?(pageModel) ?? 0
         )
     }
 

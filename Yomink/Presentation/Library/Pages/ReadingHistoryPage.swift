@@ -29,7 +29,7 @@ struct ReadingHistoryPage: View {
                         Text("history.error.title").font(.headline)
                         Text(message).foregroundColor(.secondary)
                         if model.isLoading { ProgressView() }
-                        else { Button("common.retry") { Task { await model.reload() } } }
+                        else { Button("common.retry") { Task { await model.retry() } } }
                     }.padding().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -40,11 +40,12 @@ struct ReadingHistoryPage: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(message).foregroundColor(.secondary)
                             if model.isLoading { ProgressView() }
-                            else { Button("common.retry") { Task { await model.reload() } } }
+                            else { Button("common.retry") { Task { await model.retry() } } }
                         }.padding()
                     }
                     ReadingHistoryTable(items: model.items, isClearing: model.isClearing,
-                        onOpenBook: onOpenBook, onDelete: { model.delete($0) })
+                        onOpenBook: onOpenBook, onDelete: { model.delete($0) },
+                        onLoadMore: model.canLoadMore ? { Task { await model.loadMore() } } : nil)
                 }
                 if model.items.isEmpty && model.loadError == nil {
                     Text("history.empty.message").font(.subheadline).foregroundColor(.secondary)
@@ -91,7 +92,11 @@ final class ReadingHistoryModel: ObservableObject {
     @Published private(set) var isClearing = false
     var isMutating: Bool { isClearing || !deletingBookIDs.isEmpty }
     private let repository: any LibraryRepository
-    private var revision = 0
+    private static let pageSize = 50
+    @Published private(set) var hasMore = false
+    var canLoadMore: Bool { hasMore && !isLoading && !isMutating && loadError == nil }
+    private var failedAppend = false
+    private var failedDeletions = 0
     private var loadGeneration = 0
     private var pendingMutations = 0
     private var mutationTask: Task<Void, Never>?
@@ -100,21 +105,38 @@ final class ReadingHistoryModel: ObservableObject {
 
     func reload() async {
         guard pendingMutations == 0 else { return }
+        await load(before: nil, count: max(Self.pageSize, items.count))
+    }
+
+    func loadMore() async {
+        guard canLoadMore else { return }
+        await load(before: items.last, count: Self.pageSize)
+    }
+
+    func retry() async {
+        guard !isLoading, !isMutating else { return }
+        if failedAppend { await load(before: items.last, count: Self.pageSize) }
+        else { await reload() }
+    }
+
+    private func load(before: ReadingHistoryItem?, count: Int) async {
         loadGeneration += 1
         let generation = loadGeneration
-        let expectedRevision = revision
         isLoading = true
         defer { if generation == loadGeneration { isLoading = false } }
         do {
-            let loaded = try await repository.fetchReadingHistory(limit: 30)
+            let loaded = try await repository.fetchReadingHistory(limit: count + 1, before: before)
             try Task.checkCancellation()
-            guard revision == expectedRevision, generation == loadGeneration else { return }
-            items = loaded
+            guard generation == loadGeneration else { return }
+            hasMore = loaded.count > count
+            if before == nil { items = Array(loaded.prefix(count)) }
+            else { items.append(contentsOf: loaded.prefix(count)) }
             hasLoadedData = true
             loadError = nil
         } catch is CancellationError {
         } catch {
-            guard !Task.isCancelled, revision == expectedRevision, generation == loadGeneration else { return }
+            guard !Task.isCancelled, generation == loadGeneration else { return }
+            failedAppend = before != nil
             loadError = error.localizedDescription
         }
     }
@@ -133,20 +155,32 @@ final class ReadingHistoryModel: ObservableObject {
     }
 
     private func mutate(deleting bookID: UUID?) {
-        revision += 1
+        loadGeneration += 1
+        isLoading = false
         let previous = mutationTask
         pendingMutations += 1
         mutationTask = Task {
             await previous?.value
             do {
                 if let bookID { try await repository.deleteReadingHistory(bookID: bookID) }
-                else { try await repository.clearReadingHistory() }
+                else {
+                    try await repository.clearReadingHistory()
+                    items = []
+                    hasMore = false
+                    loadError = nil
+                    failedDeletions = 0
+                }
             } catch {
+                if bookID != nil { failedDeletions += 1 }
                 errorMessage = error.localizedDescription
             }
             pendingMutations -= 1
-            // 后续操作已经提交时不刷新旧结果，失败也不恢复过期的本地数组。
-            if pendingMutations == 0 { await reload() }
+            // 删除成功不重置滚动位置，失败时等整批写入完成再恢复已加载的范围。
+            if pendingMutations == 0, failedDeletions > 0 {
+                let count = max(Self.pageSize, items.count + failedDeletions)
+                failedDeletions = 0
+                await load(before: nil, count: count)
+            }
             if let bookID { deletingBookIDs.remove(bookID) }
             else { isClearing = false }
         }
@@ -161,9 +195,10 @@ private struct ReadingHistoryTable: UIViewControllerRepresentable {
     let isClearing: Bool
     let onOpenBook: (Book) -> Void
     let onDelete: (ReadingHistoryItem) -> Void
+    let onLoadMore: (() -> Void)?
     func makeUIViewController(context: Context) -> ReadingHistoryTableController { ReadingHistoryTableController() }
     func updateUIViewController(_ controller: ReadingHistoryTableController, context: Context) {
-        controller.render(items: items, isClearing: isClearing, onOpenBook: onOpenBook, onDelete: onDelete)
+        controller.render(items: items, isClearing: isClearing, onOpenBook: onOpenBook, onDelete: onDelete, onLoadMore: onLoadMore)
     }
 }
 
@@ -173,6 +208,7 @@ final class ReadingHistoryTableController: UITableViewController {
     private var isClearing = false
     private var onOpenBook: (Book) -> Void = { _ in }
     private var onDelete: (ReadingHistoryItem) -> Void = { _ in }
+    private var onLoadMore: (() -> Void)?
     init() { super.init(style: .plain) }
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -185,26 +221,44 @@ final class ReadingHistoryTableController: UITableViewController {
         tableView.tableFooterView = UIView()
     }
     func render(items next: [ReadingHistoryItem], isClearing: Bool,
-                onOpenBook: @escaping (Book) -> Void, onDelete: @escaping (ReadingHistoryItem) -> Void) {
+                onOpenBook: @escaping (Book) -> Void, onDelete: @escaping (ReadingHistoryItem) -> Void,
+                onLoadMore: (() -> Void)? = nil) {
         loadViewIfNeeded()
         self.isClearing = isClearing
         self.onOpenBook = onOpenBook
         self.onDelete = onDelete
-        guard items != next else { return }
-        let oldIDs = items.map(\.book.id)
-        let newIDs = next.map(\.book.id)
-        items = next
-        if oldIDs.isEmpty || newIDs.contains(where: { !oldIDs.contains($0) }) || oldIDs.filter({ newIDs.contains($0) }) != newIDs {
-            tableView.reloadData()
-        } else {
-            let deleted = oldIDs.enumerated().compactMap { newIDs.contains($0.element) ? nil : IndexPath(row: $0.offset, section: 0) }
-            if !deleted.isEmpty {
-                tableView.deleteRows(at: deleted, with: UIAccessibility.isReduceMotionEnabled ? .none : .automatic)
-            }
-            for cell in tableView.visibleCells {
-                if let path = tableView.indexPath(for: cell), items.indices.contains(path.row) { configure(cell, item: items[path.row]) }
+        self.onLoadMore = onLoadMore
+        // 翻页被删除打断时，底部的行可能一直可见，不会再收到 willDisplay。
+        defer {
+            if items.isEmpty || tableView.indexPathsForVisibleRows?.contains(where: { $0.row >= items.count - 5 }) == true {
+                requestNextPage()
             }
         }
+        guard items != next else { return }
+        let previous = items
+        items = next
+        if !previous.isEmpty, next.count > previous.count, next.starts(with: previous) {
+            let added = (previous.count..<next.count).map { IndexPath(row: $0, section: 0) }
+            tableView.insertRows(at: added, with: .none)
+            return
+        }
+        let retained = Set(next.map(\.book.id))
+        if next.count < previous.count, previous.filter({ retained.contains($0.book.id) }) == next {
+            let deleted = previous.indices.filter { !retained.contains(previous[$0].book.id) }
+            tableView.deleteRows(at: deleted.map { IndexPath(row: $0, section: 0) },
+                                 with: UIAccessibility.isReduceMotionEnabled ? .none : .automatic)
+        } else {
+            tableView.reloadData()
+        }
+    }
+    override func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        if indexPath.row >= items.count - 5 { requestNextPage() }
+    }
+    private func requestNextPage() {
+        // 同一批中多行可能同时进入可视区，只发出一次请求。
+        let request = onLoadMore
+        onLoadMore = nil
+        request?()
     }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { items.count }
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {

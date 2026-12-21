@@ -6,8 +6,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 @testable import Yomink
 
-class ReaderV2TestCase: XCTestCase {
-
+extension XCTestCase {
     @MainActor
     func waitForReviewGate(_ gate: ModuleReviewGate) async throws {
         for _ in 0..<500 {
@@ -18,7 +17,9 @@ class ReaderV2TestCase: XCTestCase {
         XCTFail("测试任务未进入预期检查点")
         throw NSError(domain: "ReviewGate", code: 1)
     }
+}
 
+class ReaderV2TestCase: XCTestCase {
     @MainActor
     func importNavigation(in root: UIViewController) -> UINavigationController? {
         if let navigation = root as? UINavigationController { return navigation }
@@ -290,7 +291,7 @@ class ReaderV2TestCase: XCTestCase {
             title: text,
             rows: [.init(page: ReaderDivisionPage(attributedText: attributed,
                 displayRange: NSRange(location: 0, length: attributed.length), usedHeight: height),
-                model: model, fullProgress: 0)]
+                model: model)]
         )
     }
 

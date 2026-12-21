@@ -7,8 +7,6 @@ final class ReaderScrollPageCell: UITableViewCell {
     private(set) var textView = TextReadView(frame: .zero)
     private(set) var pageModel: ReaderPageModel?
     private var layout = ReaderLayout.notchedPhone
-    private var textLeadingConstraint: NSLayoutConstraint?
-    private var textTrailingConstraint: NSLayoutConstraint?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -18,26 +16,15 @@ final class ReaderScrollPageCell: UITableViewCell {
         contentView.backgroundColor = .clear
         contentView.isOpaque = false
 
-        textView.translatesAutoresizingMaskIntoConstraints = false
         textView.usesBoundsAsContentRect = true
         contentView.addSubview(textView)
-        let textLeadingConstraint = textView.leadingAnchor.constraint(
-            equalTo: contentView.leadingAnchor,
-            constant: layout.leftMargin
-        )
-        let textTrailingConstraint = textView.trailingAnchor.constraint(
-            equalTo: contentView.trailingAnchor,
-            constant: -layout.rightMargin
-        )
-        self.textLeadingConstraint = textLeadingConstraint
-        self.textTrailingConstraint = textTrailingConstraint
+    }
 
-        NSLayoutConstraint.activate([
-            textView.topAnchor.constraint(equalTo: contentView.topAnchor),
-            textLeadingConstraint,
-            textTrailingConstraint,
-            textView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
-        ])
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let bounds = contentView.bounds
+        let rect = layout.contentRect(in: bounds)
+        textView.frame = CGRect(x: rect.minX, y: 0, width: rect.width, height: bounds.height)
     }
 
     @available(*, unavailable)
@@ -70,8 +57,7 @@ final class ReaderScrollPageCell: UITableViewCell {
 
     func updateMargins(_ layout: ReaderLayout) {
         self.layout = layout
-        textLeadingConstraint?.constant = layout.leftMargin
-        textTrailingConstraint?.constant = -layout.rightMargin
+        setNeedsLayout()
         textView.layout = layout
     }
 

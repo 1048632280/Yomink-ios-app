@@ -349,10 +349,14 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
                 self?.adjacentPageModel(from: pageModel, delta: delta)
             }
         }
-        container.onPageTurnCompleted = { [weak self] pageModel in
-            self?.pageTurnCompleted(to: pageModel)
+        container.onPageTurnCompleted = { [weak self, weak container] pageModel in
+            guard let self, let container, self.activeContainer?.viewController === container.viewController else { return }
+            self.pageTurnCompleted(to: pageModel)
         }
         if let scrollContainer = container as? ReaderScrollContainer {
+            scrollContainer.globalProgress = { [weak self] page in
+                self?.progressBridge?.readingProgress(from: page)?.globalProgress ?? 0
+            }
             scrollContainer.onLoadChapter = { [weak self] delta in
                 self?.loadScrollChapterIfNeeded(delta: delta) ?? false
             }

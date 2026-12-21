@@ -246,7 +246,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let attributed = NSAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: 18)])
         let section = ReaderScrollSection(chapterIndex: 0, title: "章节",
             rows: [.init(page: ReaderDivisionPage(attributedText: attributed,
-                displayRange: NSRange(location: 0, length: attributed.length), usedHeight: 4000), model: model, fullProgress: 0)],
+                displayRange: NSRange(location: 0, length: attributed.length), usedHeight: 4000), model: model)],
             positionMap: map, chapterByteLength: text.utf8.count)
         let container = ReaderScrollContainer()
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
@@ -279,7 +279,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
                 chapterProgress: 0, originalByteOffset: 0)
             return ReaderScrollSection(chapterIndex: index, title: "章节",
                 rows: [.init(page: ReaderDivisionPage(attributedText: attributed,
-                displayRange: NSRange(location: 0, length: attributed.length), usedHeight: index == 0 ? 240 : 2000), model: model, fullProgress: Double(index) / 2)],
+                displayRange: NSRange(location: 0, length: attributed.length), usedHeight: index == 0 ? 240 : 2000), model: model)],
                 positionMap: try ReaderTextFilter.identityFilteredText(for: text), chapterByteLength: text.utf8.count)
         }
         container.reload(sections: sections, layout: .phone, theme: .dark)
@@ -466,6 +466,34 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testFilterRuleColumnsStayEqualOnReuseAndTruncateIndependently() throws {
+        let cell = ReaderFilterRuleCell(style: .default, reuseIdentifier: "filterRule")
+        cell.frame = CGRect(x: 0, y: 0, width: 280, height: 44)
+        let long = String(repeating: "过滤文本", count: 50)
+        var width: CGFloat?
+        let examples: [(String, String?)] = [(long, "短"), ("短", long), (long, long), ("空", nil)]
+        for (source, replacement) in examples {
+            cell.configure(TextFilterRule(id: UUID(), bookID: UUID(), source: source, replacement: replacement, createdAt: Date()))
+            cell.layoutIfNeeded()
+            let labels = cell.contentView.subviews.compactMap { $0 as? UILabel }
+            let left = try XCTUnwrap(labels.first { $0.textAlignment == .left })
+            let right = try XCTUnwrap(labels.first { $0.textAlignment == .right })
+            XCTAssertEqual(left.text, source)
+            XCTAssertEqual(right.text, replacement)
+            XCTAssertGreaterThan(left.bounds.width, 0)
+            XCTAssertEqual(left.bounds.width, right.bounds.width, accuracy: 1)
+            XCTAssertEqual(right.frame.minX - left.frame.maxX, 12, accuracy: 1)
+            if let width { XCTAssertEqual(left.bounds.width, width, accuracy: 1) }
+            width = left.bounds.width
+            for label in [left, right] {
+                XCTAssertEqual(label.numberOfLines, 1)
+                XCTAssertEqual(label.lineBreakMode, .byTruncatingTail)
+                XCTAssertTrue(label.adjustsFontForContentSizeCategory)
+            }
+        }
+    }
+
+    @MainActor
     func testFilterDeletionUsesCapturedIdentityRejectsConcurrentActionsAndReportsFailure() async throws {
         for fails in [false, true] {
             let fixture = try makeFileBackedBookFixture()
@@ -491,7 +519,8 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
             XCTAssertNil(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: IndexPath(row: 99, section: 0)))
             let configuration = try XCTUnwrap(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: path))
             let action = try XCTUnwrap(configuration.actions.first)
-            XCTAssertEqual(action.style, .normal)
+            XCTAssertTrue(configuration.performsFirstActionWithFullSwipe)
+            XCTAssertEqual(action.style, .destructive)
             XCTAssertEqual(action.backgroundColor, UIColor.systemRed)
             var completions: [Bool] = []
             action.handler(action, UIView()) { completions.append($0) }
@@ -502,19 +531,19 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
             XCTAssertTrue(updates.isEmpty)
             XCTAssertTrue(controller.navigationItem.hidesBackButton)
             action.handler(action, UIView()) { completions.append($0) }
-            XCTAssertEqual(completions, [false])
+            XCTAssertEqual(completions, [true, false])
             XCTAssertNil(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: path))
             controller.tableView(table, didSelectRowAt: path)
             XCTAssertNil(controller.presentedViewController)
-            XCTAssertEqual(table.numberOfRows(inSection: 0), 2)
+            XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
             await gate.release()
-            try await waitForImportUI { completions.count == 2 }
+            try await waitForImportUI { !controller.navigationItem.hidesBackButton }
             XCTAssertFalse(controller.navigationItem.hidesBackButton)
             let attempts = await gate.entries
             XCTAssertEqual(attempts, 1)
             if fails {
                 try await waitForImportUI { controller.presentedViewController is UIAlertController }
-                XCTAssertEqual(completions.last, false)
+                XCTAssertEqual(completions, [true, false])
                 XCTAssertEqual(table.numberOfRows(inSection: 0), 2)
                 XCTAssertTrue(updates.isEmpty)
                 XCTAssertEqual((controller.presentedViewController as? UIAlertController)?.message,
@@ -525,7 +554,8 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
                 action.handler(action, UIView()) { XCTAssertFalse($0) }
                 let last = try XCTUnwrap(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: path)?.actions.first)
                 last.handler(last, UIView()) { XCTAssertTrue($0) }
-                try await waitForImportUI { table.numberOfRows(inSection: 0) == 0 }
+                XCTAssertEqual(table.numberOfRows(inSection: 0), 0)
+                try await waitForImportUI { !controller.navigationItem.hidesBackButton }
                 XCTAssertEqual(updates.last?.count, 0)
                 XCTAssertNotNil(table.backgroundView)
                 try await reopened.saveRule(nil, source: "新规则", replacement: nil)

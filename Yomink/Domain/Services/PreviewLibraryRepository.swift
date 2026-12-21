@@ -284,19 +284,19 @@ struct PreviewLibraryRepository: LibraryRepository {
 
     func saveReadingProgress(_ progress: ReadingProgress, openedAt: Date? = nil) async throws {}
 
-    func fetchReadingHistory(limit: Int) async throws -> [ReadingHistoryItem] {
-        guard limit > 0 else {
+    func fetchReadingHistory(limit: Int, before: ReadingHistoryItem? = nil) async throws -> [ReadingHistoryItem] {
+        guard limit > 0, before == nil else {
             return []
         }
 
         let books = try await fetchBooks(scope: .all, sortOrder: .lastReadAt)
         return books.prefix(limit).map { book in
             ReadingHistoryItem(
-                id: UUID(),
+                id: book.id,
                 book: book,
                 chapterTitle: NSLocalizedString("reader.preview.chapter.title", comment: ""),
                 offset: 0,
-                readAt: Date()
+                readAt: book.importedAt
             )
         }
     }

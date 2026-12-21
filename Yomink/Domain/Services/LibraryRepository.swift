@@ -162,7 +162,7 @@ protocol LibraryRepository: BookImportRepository, ReaderRepository, ShelfReposit
     func clearSearchHistory() async throws
     func renameTag(id: UUID, name: String) async throws
     func deleteTag(id: UUID) async throws
-    func fetchReadingHistory(limit: Int) async throws -> [ReadingHistoryItem]
+    func fetchReadingHistory(limit: Int, before: ReadingHistoryItem?) async throws -> [ReadingHistoryItem]
     func deleteReadingHistory(bookID: UUID) async throws
     func clearReadingHistory() async throws
     func fetchRandomPickerState() async throws -> RandomPickerState

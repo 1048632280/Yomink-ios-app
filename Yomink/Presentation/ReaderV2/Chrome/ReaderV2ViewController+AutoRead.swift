@@ -54,7 +54,7 @@ extension ReaderV2ViewController {
                 self.presentSettingsSaveErrorIfNeeded()
             }
             do {
-                guard let pageSize = self.currentPaginationSize(for: .verticalContinuous) else { throw ReaderV2Error.layoutUnavailable }
+                guard let pageSize = self.currentPaginationSize() else { throw ReaderV2Error.layoutUnavailable }
                 let chapterIndex = page.chapterIndex
                 let result = try await self.makeDivisionResult(forChapterAt: chapterIndex, pageSize: pageSize, returnsHeights: true)
                 try Task.checkCancellation()
@@ -210,7 +210,7 @@ extension ReaderV2ViewController {
             }
             do {
                 let target = ReaderThemeManager.turnPageType(from: self.readerSettings)
-                guard let size = self.currentPaginationSize(for: target) else { throw ReaderV2Error.layoutUnavailable }
+                guard let size = self.currentPaginationSize() else { throw ReaderV2Error.layoutUnavailable }
                 let result = try await self.makeDivisionResult(forChapterAt: record.chapterIndex, pageSize: size, returnsHeights: target == .verticalContinuous)
                 try Task.checkCancellation()
                 guard self.pagination.generation == generation else { return }
@@ -235,7 +235,7 @@ extension ReaderV2ViewController {
                 self.settingsPanelView.showActivePageMode(self.activeTurnPageType)
                 if self.pendingSettingsSaveError == nil, self.isViewVisible, self.isApplicationActive {
                     self.showError(error) { [weak self] in
-                        guard let self, !self.sessionEnded, let current = self.recordForCurrentPage() else { return }
+                        guard let self, !self.sessionEnded, let current = self.recordForPageMode(self.readerSettings.pageMode) else { return }
                         self.restoreEntryPageMode(record: current)
                     }
                 }

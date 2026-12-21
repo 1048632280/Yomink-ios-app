@@ -10,6 +10,7 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
     private(set) var isTransitioning = false
     private var needsAdjacentPageInvalidation = false
     private var pageTransitionGeneration = 0
+    private var pendingDisplay: (() -> Void)?
     private var pageTheme: ReaderTheme?
     private var widgetVisibility: ReaderSettings.WidgetVisibility?
     var makePageController: (@MainActor (ReaderPageModel) -> ReaderPageViewController?)?
@@ -27,10 +28,7 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
         self
     }
 
-    init(
-        transitionStyle: UIPageViewController.TransitionStyle = .scroll,
-        isDoubleSided: Bool = false
-    ) {
+    init(transitionStyle: UIPageViewController.TransitionStyle = .scroll) {
         pageViewController = UIPageViewController(
             transitionStyle: transitionStyle,
             navigationOrientation: .horizontal
@@ -38,7 +36,6 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
         super.init(nibName: nil, bundle: nil)
         pageViewController.dataSource = self
         pageViewController.delegate = self
-        pageViewController.isDoubleSided = isDoubleSided
     }
 
     @available(*, unavailable)
@@ -70,8 +67,15 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
         pageController: ReaderPageViewController,
         direction: ReaderPageTurnDirection
     ) {
+        if turnPageType == .pageCurl, isTransitioning {
+            // 绝对跳转和重排只保留最后一次，等卷页收尾后再交给 UIKit。
+            pendingDisplay = { [weak self] in
+                self?.display(pageModel: pageModel, pageController: pageController, direction: direction)
+            }
+            return
+        }
         synchronizeAppearance(of: pageController)
-        setCurrentPageModel(pageModel)
+        currentPageModel = pageModel
         let transition = beginPageTransition()
         pageViewController.setViewControllers(
             [pageController],
@@ -95,12 +99,19 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
     func finishPageTransition(generation: Int? = nil) -> Bool {
         guard generation == nil || generation == pageTransitionGeneration else { return false }
         isTransitioning = false
+        if let display = pendingDisplay {
+            pendingDisplay = nil
+            display()
+            return false
+        }
         if needsAdjacentPageInvalidation { invalidateAdjacentPages() }
         return true
     }
 
     // 预载完成后允许 UIKit 重查曾返回 nil 的邻页；转场中延后，避免打断手势。
     func invalidateAdjacentPages() {
+        // 单面卷页在手势开始时查询邻页，重装数据源会打断 UIKit 的卷边收尾。
+        guard turnPageType == .horizontalScroll else { return }
         needsAdjacentPageInvalidation = true
         guard !isTransitioning else { return }
         needsAdjacentPageInvalidation = false
@@ -165,15 +176,12 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
     }
 
     func currentPageController() -> ReaderPageViewController? {
-        contentPageController(in: pageViewController.viewControllers)
+        pageViewController.viewControllers?.first as? ReaderPageViewController
     }
 
-    func contentPageController(in viewControllers: [UIViewController]?) -> ReaderPageViewController? {
-        viewControllers?.first { $0 is ReaderPageViewController } as? ReaderPageViewController
-    }
-
-    func setCurrentPageModel(_ pageModel: ReaderPageModel?) {
-        currentPageModel = pageModel
+    func commitPageTurn(to model: ReaderPageModel) {
+        currentPageModel = model
+        onPageTurnCompleted?(model)
     }
 
     func readerSpineLocation(for _: UIInterfaceOrientation) -> UIPageViewController.SpineLocation {
@@ -201,13 +209,12 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
         defer { finishPageTransition() }
         pageViewController.viewControllers?.compactMap { $0 as? ReaderPageViewController }
             .forEach { synchronizeAppearance(of: $0) }
-        guard completed,
-              let pageController = contentPageController(in: pageViewController.viewControllers),
+        guard completed, pendingDisplay == nil,
+              let pageController = pageViewController.viewControllers?.first as? ReaderPageViewController,
               let pageModel = pageController.pageModel else {
             return
         }
-        setCurrentPageModel(pageModel)
-        onPageTurnCompleted?(pageModel)
+        commitPageTurn(to: pageModel)
     }
 
     func readerWillTransition(to pendingViewControllers: [UIViewController]) {

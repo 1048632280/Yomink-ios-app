@@ -6,6 +6,8 @@ class TextReadViewBase: UIView {
         let line: CTLine
         let stringRange: NSRange
         let drawingOrigin: CGPoint
+        let textTop: CGFloat
+        let textBottom: CGFloat
         let viewRect: CGRect
     }
 
@@ -115,12 +117,15 @@ class TextReadViewBase: UIView {
     func textLineStart(atOrBelow y: CGFloat) -> Int? {
         guard let range = selectableTextRange else { return nil }
         let lines = textLineInfos().filter { NSIntersectionRange($0.stringRange, range).length > 0 }
-        guard let line = lines.first(where: { $0.viewRect.maxY >= y }) ?? lines.last else { return nil }
+        guard let line = lines.first(where: { $0.textBottom >= y }) ?? lines.last else { return nil }
         return max(range.location, line.stringRange.location)
     }
 
+    func textLineTop(containingUTF16Index index: Int) -> CGFloat? {
+        textLineInfos().first { NSLocationInRange(index, $0.stringRange) }?.textTop
+    }
+
     func textLineRange(containingUTF16Index index: Int) -> NSRange? {
-        ensureFrameForCurrentLayout()
         return textLineInfos().first { NSLocationInRange(index, $0.stringRange) }?.stringRange
     }
 
@@ -489,6 +494,8 @@ class TextReadViewBase: UIView {
                 line: line,
                 stringRange: NSRange(location: lineRange.location, length: lineRange.length),
                 drawingOrigin: drawingOrigin,
+                textTop: bounds.height - drawingOrigin.y - ascent,
+                textBottom: bounds.height - drawingOrigin.y + descent,
                 viewRect: viewRect
             )
         }
