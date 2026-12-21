@@ -35,6 +35,38 @@ final class ReaderPaginationTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testReopeningBeforeFavoriteCommitUsesSavedStateForNextToggle() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: base)
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: base, favoriteGate: gate)
+        @MainActor func makeReader() -> ReaderV2ViewController {
+            ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: delayed,
+                                   onClose: {}, onStatusBarHiddenChange: { _ in })
+        }
+        let first = makeReader()
+        first.toggleFavorite()
+        try await waitForReviewGate(gate)
+        first.endSession()
+        let reopened = makeReader()
+        reopened.loadViewIfNeeded()
+        defer { reopened.endSession() }
+        XCTAssertFalse(reopened.menuView.favoriteButton.isEnabled)
+        await gate.release()
+        await reopened.favoriteTask?.value
+        XCTAssertTrue(reopened.book.isFavorite)
+        XCTAssertTrue(reopened.menuView.favoriteButton.isEnabled)
+        reopened.toggleFavorite()
+        await reopened.favoriteTask?.value
+        let persisted = try await base.fetchFavoriteDate(bookID: book.id)
+        XCTAssertNil(persisted)
+        XCTAssertFalse(reopened.book.isFavorite)
+    }
+
+    @MainActor
     func testShelfWaitsForFavoriteAfterReaderIsReleased() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
@@ -49,9 +81,10 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         try await waitForReviewGate(gate)
         reader?.endSession()
         reader = nil
-        let pending = Task { await repository.readerWrites.finishFavorite(bookID: book.id) }
+        let pending = Task { await repository.readerWrites.waitForFavorite(bookID: book.id) }
         await gate.release()
-        let error = await pending.value
+        await pending.value
+        let error = repository.readerWrites.takeFavoriteFailure(bookID: book.id)
         XCTAssertNil(error)
         let books = try await repository.fetchBooks(scope: .favorites, sortOrder: .importedAt)
         XCTAssertEqual(books.map(\.id), [book.id])

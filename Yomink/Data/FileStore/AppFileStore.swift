@@ -2,6 +2,30 @@ import Darwin
 import Foundation
 import OSLog
 
+// 等待数据库提交时也要保留书籍的操作权，不同书籍可以并行处理。
+actor BookFileOperations {
+    private var active: Set<UUID> = []
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func withAccess<T: Sendable>(
+        to ids: Set<UUID>, perform: @Sendable () async throws -> T
+    ) async throws -> T {
+        while !active.isDisjoint(with: ids) {
+            try Task.checkCancellation()
+            await withCheckedContinuation { waiters.append($0) }
+        }
+        try Task.checkCancellation()
+        active.formUnion(ids)
+        defer {
+            active.subtract(ids)
+            let pending = waiters
+            waiters.removeAll()
+            for waiter in pending { waiter.resume() }
+        }
+        return try await perform()
+    }
+}
+
 final class AppFileStore: @unchecked Sendable {
     private static let recoveryLogger = Logger(subsystem: "com.yomink.reader", category: "FileRecovery")
     enum StoreError: LocalizedError {
@@ -22,6 +46,7 @@ final class AppFileStore: @unchecked Sendable {
     }
 
     private let stagingLock = NSLock()
+    let bookOperations = BookFileOperations()
     let booksURL: URL
     let applicationSupportURL: URL
     let databaseURL: URL

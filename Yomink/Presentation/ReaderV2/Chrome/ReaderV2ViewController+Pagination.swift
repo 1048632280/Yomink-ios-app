@@ -306,13 +306,14 @@ extension ReaderV2ViewController {
         forChapterAt index: Int,
         pageSize: CGSize,
         returnsHeights: Bool,
+        rules: [TextFilterRule]? = nil,
         priority: TaskPriority = .userInitiated
     ) async throws -> ReaderDivisionResult {
         guard let chapterProvider,
               let chapter = chapterProvider.chapter(at: index) else {
             throw ReaderChapterProviderError.missingChapter
         }
-        let currentFilterRules = filterRules
+        let currentFilterRules = rules ?? filterRules
         let currentLayout = layout
         let currentTheme = theme
         let chapterTitle = chapter.title

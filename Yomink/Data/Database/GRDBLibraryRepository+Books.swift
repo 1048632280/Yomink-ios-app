@@ -253,6 +253,14 @@ extension GRDBLibraryRepository {
         }
     }
 
+    func fetchFavoriteDate(bookID: UUID) async throws -> Date? {
+        try await database.writer.read { db in
+            let value = try String.fetchOne(db, sql: "SELECT favoriteAt FROM books WHERE id = ?",
+                                            arguments: [bookID.uuidString])
+            return value.flatMap(DatabaseDateFormatter.date(from:))
+        }
+    }
+
     func setBookFavorite(id: UUID, isFavorite: Bool) async throws -> Book {
         let favoriteAt = isFavorite ? DatabaseDateFormatter.string(from: Date()) : nil
 

@@ -2,12 +2,13 @@ import UIKit
 
 @MainActor
 final class ReaderFilterRulesViewController: UITableViewController {
+    typealias ApplyRules = @MainActor ([TextFilterRule]) -> Void
     private let bookID: UUID
     private let repository: any ReaderRepository
     private let initialSource: String?
     // 页面按新到旧展示；交回阅读器时恢复旧到新的执行顺序。
     private var rules: [TextFilterRule]
-    private let onRulesChanged: ([TextFilterRule]) -> Void
+    private let prepareChange: @MainActor ([TextFilterRule]) async throws -> ApplyRules
     private var didShowInitialRuleEditor = false
     private var isSaving = false
 
@@ -16,13 +17,13 @@ final class ReaderFilterRulesViewController: UITableViewController {
         repository: any ReaderRepository,
         rules: [TextFilterRule],
         initialSource: String? = nil,
-        onRulesChanged: @escaping ([TextFilterRule]) -> Void
+        prepareChange: @escaping @MainActor ([TextFilterRule]) async throws -> ApplyRules
     ) {
         self.bookID = bookID
         self.repository = repository
         self.initialSource = initialSource?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.rules = Array(rules.reversed())
-        self.onRulesChanged = onRulesChanged
+        self.prepareChange = prepareChange
         super.init(style: .plain)
         navigationItem.largeTitleDisplayMode = .never
         title = NSLocalizedString("reader.filter.title", comment: "")
@@ -112,6 +113,8 @@ final class ReaderFilterRulesViewController: UITableViewController {
             Task {
                 defer { self.setSaving(false) }
                 do {
+                    let remaining = self.rules.reversed().filter { $0.id != ruleID }
+                    let apply = try await self.prepareChange(remaining)
                     try await self.repository.deleteFilterRule(id: ruleID)
                     guard let currentIndex = self.rules.firstIndex(where: { $0.id == ruleID }) else {
                         completion(false)
@@ -122,7 +125,7 @@ final class ReaderFilterRulesViewController: UITableViewController {
                     self.rules.remove(at: currentIndex)
                     self.tableView.deleteRows(at: [IndexPath(row: currentIndex, section: 0)], with: .automatic)
                     self.updateEmptyState()
-                    self.onRulesChanged(Array(self.rules.reversed()))
+                    apply(remaining)
                 } catch is CancellationError {
                     completion(false)
                 } catch {
@@ -180,10 +183,10 @@ final class ReaderFilterRulesViewController: UITableViewController {
                 return
             }
             let replacement = alert?.textFields?[safe: 1]?.text
-            if let rule {
-                self.updateRule(id: rule.id, source: source, replacement: replacement)
-            } else {
-                self.createRule(source: source, replacement: replacement)
+            Task {
+                do { try await self.saveRule(rule, source: source, replacement: replacement) }
+                catch is CancellationError { return }
+                catch { self.showError(error) }
             }
         })
         present(alert, animated: true) {
@@ -205,76 +208,44 @@ final class ReaderFilterRulesViewController: UITableViewController {
         showRuleEditor(rule: nil, initialSource: initialSource)
     }
 
-    private func createRule(source: String, replacement: String?) {
+    func saveRule(_ rule: TextFilterRule?, source: String, replacement: String?) async throws {
         let source = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isSaving, !source.isEmpty else {
-            return
-        }
-
+        let trimmed = replacement?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let replacement = trimmed.isEmpty ? nil : trimmed
+        guard !isSaving, !source.isEmpty else { return }
         setSaving(true)
-        Task { [weak self] in
-            guard let self else {
-                return
-            }
-            defer { self.setSaving(false) }
-            do {
-                let rule = try await repository.createFilterRule(
-                    bookID: bookID,
-                    source: source,
-                    replacement: replacement
-                )
-                await MainActor.run {
-                    self.rules.insert(rule, at: 0)
-                    self.tableView.insertRows(
-                        at: [IndexPath(row: 0, section: 0)],
-                        with: .automatic
-                    )
-                    self.updateEmptyState()
-                    self.onRulesChanged(Array(self.rules.reversed()))
-                }
-            } catch {
-                await MainActor.run {
-                    self.showError(error)
-                }
-            }
-        }
-    }
+        defer { setSaving(false) }
 
-    private func updateRule(id: UUID, source: String, replacement: String?) {
-        let source = source.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isSaving, !source.isEmpty else {
-            return
+        var candidates = rules
+        let index: Int
+        if let rule {
+            guard let row = candidates.firstIndex(where: { $0.id == rule.id }) else { return }
+            index = row
+            candidates[row].source = source
+            candidates[row].replacement = replacement
+        } else {
+            index = 0
+            candidates.insert(TextFilterRule(id: UUID(), bookID: bookID, source: source,
+                                             replacement: replacement, createdAt: Date()), at: 0)
         }
-
-        setSaving(true)
-        Task { [weak self] in
-            guard let self else {
-                return
-            }
-            defer { self.setSaving(false) }
-            do {
-                let rule = try await repository.updateFilterRule(
-                    id: id,
-                    source: source,
-                    replacement: replacement
-                )
-                await MainActor.run {
-                    guard let index = self.rules.firstIndex(where: { $0.id == id }) else {
-                        return
-                    }
-                    self.rules[index] = rule
-                    self.tableView.reloadRows(
-                        at: [IndexPath(row: index, section: 0)],
-                        with: .automatic
-                    )
-                    self.onRulesChanged(Array(self.rules.reversed()))
-                }
-            } catch {
-                await MainActor.run {
-                    self.showError(error)
-                }
-            }
+        // 先用候选规则排版，数据库提交成功后才更新列表和阅读器。
+        let apply = try await prepareChange(Array(candidates.reversed()))
+        if let rule {
+            rules[index] = try await repository.updateFilterRule(id: rule.id, source: source, replacement: replacement)
+        } else {
+            let saved = try await repository.createFilterRule(bookID: bookID, source: source, replacement: replacement)
+            rules.insert(saved, at: 0)
+            updateEmptyState()
         }
+        let path = IndexPath(row: index, section: 0)
+        if tableView.window == nil {
+            tableView.reloadData()
+        } else if rule == nil {
+            tableView.insertRows(at: [path], with: .automatic)
+        } else {
+            tableView.reloadRows(at: [path], with: .automatic)
+        }
+        apply(Array(rules.reversed()))
     }
 
     private func updateEmptyState() {
@@ -290,6 +261,12 @@ final class ReaderFilterRulesViewController: UITableViewController {
     }
 
     private func showError(_ error: Error) {
+        // 校验可能在编辑弹窗的关闭动画结束前返回。
+        if let editor = presentedViewController as? UIAlertController, editor.isBeingDismissed,
+           let transition = editor.transitionCoordinator,
+           transition.animate(alongsideTransition: nil, completion: { [weak self] _ in
+               self?.showError(error)
+           }) { return }
         guard presentedViewController == nil, viewIfLoaded?.window != nil else { return }
         let alert = UIAlertController(
             title: NSLocalizedString("reader.error.title", comment: ""),

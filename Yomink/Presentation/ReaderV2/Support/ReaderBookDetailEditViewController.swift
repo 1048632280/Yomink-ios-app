@@ -460,21 +460,28 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
             navigationChrome: .system,
             navigationActions: navigationActions
         )
-        let hostingController = UIHostingController(rootView: picker)
-        hostingController.title = NSLocalizedString("tags.select.title", comment: "")
-        hostingController.navigationItem.largeTitleDisplayMode = .never
-        hostingController.navigationItem.rightBarButtonItem = UIBarButtonItem(
+        // 导航项由 UIKit 页面持有，避免 SwiftUI 刷新工具栏时清掉完成和新建按钮。
+        let page = UIViewController()
+        let host = UIHostingController(rootView: picker)
+        page.addChild(host)
+        host.view.frame = page.view.bounds
+        host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        page.view.addSubview(host.view)
+        host.didMove(toParent: page)
+        page.title = NSLocalizedString("tags.select.title", comment: "")
+        page.navigationItem.largeTitleDisplayMode = .never
+        page.navigationItem.rightBarButtonItem = UIBarButtonItem(
             title: NSLocalizedString("common.new", comment: ""),
             style: .plain,
             target: navigationActions,
             action: #selector(BookTagPickerNavigationActions.createTagButtonTapped)
         )
-        navigationActions.createButton = hostingController.navigationItem.rightBarButtonItem
+        navigationActions.createButton = page.navigationItem.rightBarButtonItem
         // 独立的标签导航无法通过长按返回菜单越过编辑器，创建完成前也不允许关闭。
-        let navigation = UINavigationController(rootViewController: hostingController)
+        let navigation = UINavigationController(rootViewController: page)
         navigation.modalPresentationStyle = .fullScreen
         let done = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(finishPickingTags))
-        hostingController.navigationItem.leftBarButtonItem = done
+        page.navigationItem.leftBarButtonItem = done
         navigationActions.doneButton = done
         present(navigation, animated: true)
     }

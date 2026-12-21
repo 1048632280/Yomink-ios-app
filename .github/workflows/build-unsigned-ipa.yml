@@ -189,6 +189,15 @@ jobs:
             CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             "${TEST_BUILD_FLAGS[@]}"
 
+      - name: Upload failed test results
+        if: failure() && hashFiles('build/TestResults.xcresult/**') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: Yomink-test-results-${{ env.BUILD_LABEL }}-${{ matrix.configuration }}-attempt-${{ github.run_attempt }}
+          path: build/TestResults.xcresult
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Export UI regression screenshots
         if: always()
         run: |

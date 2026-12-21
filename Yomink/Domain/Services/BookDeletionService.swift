@@ -8,6 +8,19 @@ enum BookDeletionService {
         repository: any ShelfRepository
     ) async throws {
         guard !ids.isEmpty else { return }
+        try await fileStore.bookOperations.withAccess(to: ids) {
+            try await deleteStagedBooks(ids: ids, scope: scope, fileStore: fileStore, repository: repository)
+        }
+        // 空间回收独立于删书事务，不能阻塞后续正文操作。
+        await repository.databaseMaintenance?.request()
+    }
+
+    private static func deleteStagedBooks(
+        ids: Set<UUID>,
+        scope: LibraryScope,
+        fileStore: AppFileStore,
+        repository: any ShelfRepository
+    ) async throws {
         defer { fileStore.finishDeletionBatch() }
         var stagedFiles: [(id: UUID, url: URL)] = []
         do {
@@ -31,7 +44,5 @@ enum BookDeletionService {
         for entry in stagedFiles {
             try? fileStore.removeStagedBookFiles(entry.url)
         }
-        // 仅登记回收请求，整理失败不能回滚已提交的删除，也不等待数据库重建。
-        await repository.databaseMaintenance?.request()
     }
 }

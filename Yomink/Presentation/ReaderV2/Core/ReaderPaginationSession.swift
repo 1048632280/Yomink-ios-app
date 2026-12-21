@@ -33,10 +33,10 @@ final class ReaderPaginationSession {
     }
 
     // 同一会话只持有一本书、一套正文规则和一种有效版式。任一变化都使旧结果和在途任务失效。
-    func invalidateLayout() {
+    func invalidateLayout(replacingWith results: [Int: ReaderDivisionResult] = [:]) {
         beginOpen()
         failures.removeAll()
-        installLayout([:])
+        installLayout(results)
     }
 
     func installLayout(_ results: [Int: ReaderDivisionResult]) {

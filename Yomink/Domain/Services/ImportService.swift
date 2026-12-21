@@ -117,16 +117,24 @@ final class ImportService {
 
     private func handleDuplicate(_ book: Book, data: Data) async throws -> ImportResult {
         let store = fileStore
-        let restored = try await Self.runInBackground {
-            do { return try store.restoreBookContentIfNeeded(book, data: data) }
-            catch is CancellationError { throw CancellationError() }
-            catch AppFileStore.StoreError.cannotRestoreContent { throw ImportError.cannotRestore }
-            catch { throw ImportError.existingUnavailable }
+        let repository = libraryRepository
+        return try await store.bookOperations.withAccess(to: [book.id]) {
+            // 查重和恢复之间，原书可能已被删除，或同一内容已重新入库。
+            guard let hash = book.contentHash,
+                  let current = try await repository.findBook(contentHash: hash),
+                  current.id == book.id, current.sourcePath == book.sourcePath else {
+                throw ImportError.existingUnavailable
+            }
+            let restored = try await Self.runInBackground {
+                do { return try store.restoreBookContentIfNeeded(current, data: data) }
+                catch is CancellationError { throw CancellationError() }
+                catch AppFileStore.StoreError.cannotRestoreContent { throw ImportError.cannotRestore }
+                catch { throw ImportError.existingUnavailable }
+            }
+            guard restored else { return .duplicate(current) }
+            await repository.bookInsertions.publish()
+            return .restored(current)
         }
-        guard restored else { return .duplicate(book) }
-        // 恢复正文也会改变磁盘占用，复用书架的存储统计刷新。
-        await libraryRepository.bookInsertions.publish()
-        return .restored(book)
     }
 
     // 内外导入共用轻量预览：只验证文件访问，不能在显示表单前解码或分章。

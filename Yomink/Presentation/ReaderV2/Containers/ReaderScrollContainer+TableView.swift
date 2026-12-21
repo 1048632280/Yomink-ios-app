@@ -6,18 +6,25 @@ extension ReaderScrollContainer: UITableViewDataSource, UITableViewDelegate {
     }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        sections[section].rows.count
+        guard sections.indices.contains(section) else { return 0 }
+        return sections[section].rows.count
+    }
+
+    private func row(at path: IndexPath) -> ReaderScrollSection.Row? {
+        guard sections.indices.contains(path.section),
+              sections[path.section].rows.indices.contains(path.row) else { return nil }
+        return sections[path.section].rows[path.row]
     }
 
     func tableView(
         _ tableView: UITableView,
         cellForRowAt indexPath: IndexPath
     ) -> UITableViewCell {
+        guard let row = row(at: indexPath) else { return UITableViewCell() }
         let cell = tableView.dequeueReusableCell(
             withIdentifier: ReaderScrollPageCell.reuseIdentifier,
             for: indexPath
         ) as! ReaderScrollPageCell
-        let row = sections[indexPath.section].rows[indexPath.row]
         cell.configure(attributedText: row.page.attributedText, pageModel: row.model, layout: layout, theme: theme)
         return cell
     }
@@ -26,7 +33,8 @@ extension ReaderScrollContainer: UITableViewDataSource, UITableViewDelegate {
         _ tableView: UITableView,
         heightForRowAt indexPath: IndexPath
     ) -> CGFloat {
-        max(sections[indexPath.section].rows[indexPath.row].page.usedHeight, 1)
+        guard let row = row(at: indexPath) else { return 0 }
+        return max(row.page.usedHeight, 1)
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {

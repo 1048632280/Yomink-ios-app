@@ -76,7 +76,6 @@ struct BookTagPickerPage: View {
                     }
             } else {
                 pageContent
-                    .navigationBarBackButtonHidden(false)
             }
         }
         .task {

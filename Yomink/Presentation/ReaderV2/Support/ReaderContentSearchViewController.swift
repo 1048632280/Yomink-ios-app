@@ -193,7 +193,6 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         }
         keyword = initialKeyword
         searchBar.text = initialKeyword
-        resultHighlightKeyword = initialKeyword
         restartSearch()
     }
 
@@ -202,13 +201,21 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
     }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        resultSections[section].results.count
+        guard resultSections.indices.contains(section) else { return 0 }
+        return resultSections[section].results.count
+    }
+
+    private func result(at path: IndexPath) -> ReaderSearchResult? {
+        guard resultSections.indices.contains(path.section),
+              resultSections[path.section].results.indices.contains(path.row) else { return nil }
+        return resultSections[path.section].results[path.row]
     }
 
     func tableView(
         _ tableView: UITableView,
         cellForRowAt indexPath: IndexPath
     ) -> UITableViewCell {
+        guard let result = result(at: indexPath) else { return UITableViewCell() }
         let cell = tableView.dequeueReusableCell(
             withIdentifier: ReaderSearchResultCell.reuseIdentifier
         ) as? ReaderSearchResultCell
@@ -216,7 +223,6 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
                 style: .default,
                 reuseIdentifier: ReaderSearchResultCell.reuseIdentifier
             )
-        let result = resultSections[indexPath.section].results[indexPath.row]
         cell.configure(snippet: result.snippet, keyword: resultHighlightKeyword)
         cell.accessoryType = .none
         return cell
@@ -224,7 +230,9 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        let result = resultSections[indexPath.section].results[indexPath.row]
+        guard state != .idle, resultHighlightKeyword == keyword,
+              searchBar.searchTextField.markedTextRange == nil,
+              let result = result(at: indexPath) else { return }
         onSelect(ReaderContentTarget(chapterID: result.chapterID, offset: result.offset,
                                      replacementOffset: result.replacementOffset))
     }
@@ -358,20 +366,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         guard !isClearingSearchTextForCancel else {
             return
         }
-        guard searchBar.searchTextField.markedTextRange == nil else {
-            searchGeneration += 1
-            searchDebounceTask?.cancel()
-            searchTask?.cancel()
-            state = .idle
-            resetPull()
-            updateFooter()
-            return
-        }
-        if keyword.isEmpty {
-            restartSearch()
-        } else {
-            scheduleSearchRestart()
-        }
+        restartSearch(debounced: true)
     }
 
     func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
@@ -393,7 +388,8 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         updateSearchCancelButton(animated: true)
     }
 
-    private func restartSearch() {
+    private func restartSearch(debounced: Bool = false) {
+        // 输入变化立即撤下旧结果，只有启动新扫描需要防抖。
         searchGeneration += 1
         searchDebounceTask?.cancel()
         searchTask?.cancel()
@@ -401,41 +397,21 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         scannedChapterCache = nil
         nextScanPosition = .start
         state = .idle
-        resetPull()
+        resultHighlightKeyword = ""
         tableView.reloadData()
-        guard !keyword.isEmpty else {
-            resultHighlightKeyword = ""
-            state = .idle
-            updateFooter()
-            updateBackgroundView()
+        resetPull()
+        updateBackgroundView()
+        guard !keyword.isEmpty, searchBar.searchTextField.markedTextRange == nil else { return }
+        resultHighlightKeyword = keyword
+        guard debounced else {
+            loadNextBatch()
             return
         }
-        resultHighlightKeyword = keyword
-        loadNextBatch()
-    }
-
-    private func scheduleSearchRestart() {
-        searchGeneration += 1
-        searchDebounceTask?.cancel()
-        searchTask?.cancel()
-        state = .idle
-        resetPull()
-        let keyword = keyword
+        let generation = searchGeneration
         searchDebounceTask = Task { [weak self] in
-            do {
-                try await Task.sleep(nanoseconds: 250_000_000)
-                try Task.checkCancellation()
-                await MainActor.run {
-                    guard let self,
-                          self.keyword == keyword,
-                          self.searchBar.searchTextField.markedTextRange == nil
-                    else {
-                        return
-                    }
-                    self.restartSearch()
-                }
-            } catch {
-            }
+            do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return }
+            guard let self, self.searchGeneration == generation else { return }
+            self.loadNextBatch()
         }
     }
 

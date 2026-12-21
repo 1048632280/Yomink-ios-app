@@ -28,6 +28,7 @@ struct ReaderSystemAppearanceState {
 
 @MainActor
 final class ReaderSystemAppearanceController {
+    private static weak var idleTimerOwner: ReaderSystemAppearanceController?
     weak var hostViewController: UIViewController?
     var onStatusBarHiddenChange: (Bool) -> Void
     private(set) var state = ReaderSystemAppearanceState.initial
@@ -61,6 +62,9 @@ final class ReaderSystemAppearanceController {
         isAutoReadPanelVisible: Bool,
         isAutoReading: Bool
     ) {
+        if isViewVisible && (!state.isViewVisible || Self.idleTimerOwner == nil) {
+            Self.idleTimerOwner = self
+        }
         state = ReaderSystemAppearanceState(
             settings: settings,
             theme: theme,
@@ -90,7 +94,7 @@ final class ReaderSystemAppearanceController {
         lastStatusBarHost = nil
         deferredStatusBarState = nil
         state = .initial
-        UIApplication.shared.isIdleTimerDisabled = false
+        updateIdleTimer()
         notifyStatusBarHiddenIfNeeded(forceValue: false)
         refreshStatusBarPreferences()
     }
@@ -100,11 +104,18 @@ final class ReaderSystemAppearanceController {
             lastStatusBarHost?.setReaderStatusBarStyle(nil)
             lastStatusBarHost = nil
         }
-        UIApplication.shared.isIdleTimerDisabled = state.isViewVisible
-            && (state.settings.keepScreenAwake || state.isAutoReading)
+        updateIdleTimer()
         guard deferredStatusBarState == nil else { return }
         notifyStatusBarHiddenIfNeeded(forceValue: nil)
         refreshStatusBarPreferences()
+    }
+
+    private func updateIdleTimer() {
+        // 旧阅读页可能在下一本书打开后才释放，只有当前页面可以撤销常亮。
+        guard Self.idleTimerOwner === self else { return }
+        UIApplication.shared.isIdleTimerDisabled = state.isViewVisible
+            && (state.settings.keepScreenAwake || state.isAutoReading)
+        if !state.isViewVisible { Self.idleTimerOwner = nil }
     }
 
     static func shouldHideStatusBar(for state: ReaderSystemAppearanceState) -> Bool {

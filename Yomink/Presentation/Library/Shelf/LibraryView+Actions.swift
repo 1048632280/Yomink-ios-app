@@ -248,9 +248,10 @@ extension LibraryView {
         let session = readerNavigationSessionID
         Task {
             let repository = services.libraryRepository
-            let favoriteError = await repository.readerWrites.finishFavorite(bookID: id)
+            await repository.readerWrites.waitForFavorite(bookID: id)
             await ReaderProgressWriter.waitForCommittedProgress(repository: repository, bookID: id)
             guard readerNavigationSessionID == session, activeReaderBook == nil else { return }
+            let favoriteError = repository.readerWrites.takeFavoriteFailure(bookID: id)
             if let failure = repository.readerWrites.failedProgress[id] {
                 // 同时失败时只弹一次，重试仅处理未保存的进度。
                 readingSaveAlert = ReadingSaveAlert(bookTitle: book.title, failure: failure,

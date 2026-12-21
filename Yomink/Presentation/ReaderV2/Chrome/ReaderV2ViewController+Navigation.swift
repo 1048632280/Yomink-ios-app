@@ -85,17 +85,38 @@ extension ReaderV2ViewController {
             rules: filterRules,
             initialSource: initialSource
         ) { [weak self] rules in
-            self?.applyFilterRules(rules)
+            guard let self else { throw CancellationError() }
+            return try await self.prepareFilterRules(rules)
         }
         pushReaderPage(filterViewController)
     }
 
-    func applyFilterRules(_ rules: [TextFilterRule]) {
-        filterRules = rules
-        // 首屏失败只在用户改规则时重试，布局回调不能反复触发同一错误。
-        let record = recordForCurrentPage() ?? failedOpeningRecord
-        pagination.invalidateLayout()
-        if let record { open(record: record) }
+    func prepareFilterRules(_ rules: [TextFilterRule]) async throws -> ReaderFilterRulesViewController.ApplyRules {
+        guard !sessionEnded else { throw CancellationError() }
+        guard let record = recordForCurrentPage() ?? failedOpeningRecord,
+              let size = currentPaginationSize() else { throw ReaderV2Error.layoutUnavailable }
+        let generation = pagination.generation
+        let index = record.chapterIndex
+        var prepared: [Int: ReaderDivisionResult] = [:]
+        // 首屏本就无法排版时仍允许逐条删除错误规则，按原进度重试。
+        if failedOpeningRecord == nil || rules.count >= filterRules.count {
+            let result = try await makeDivisionResult(forChapterAt: index, pageSize: size,
+                                                      returnsHeights: activeTurnPageType == .verticalContinuous,
+                                                      rules: rules)
+            guard !result.pages.isEmpty else { throw ReaderV2Error.pageUnavailable }
+            prepared[index] = result
+        }
+        try Task.checkCancellation()
+        guard !sessionEnded else { throw CancellationError() }
+        guard generation == pagination.generation else { throw ReaderV2Error.layoutUnavailable }
+        return { [weak self, prepared] saved in
+            guard let self, !self.sessionEnded else { return }
+            let target = self.recordForCurrentPage() ?? self.failedOpeningRecord ?? record
+            let reuse = generation == self.pagination.generation && self.currentPaginationSize() == size
+            self.filterRules = saved
+            self.pagination.invalidateLayout(replacingWith: reuse ? prepared : [:])
+            self.open(record: target)
+        }
     }
 
     func showPageTouchAreas() {

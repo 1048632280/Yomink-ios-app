@@ -40,8 +40,11 @@ final class ReaderWriteQueue {
         return task
     }
 
-    func finishFavorite(bookID: UUID) async -> Error? {
+    func waitForFavorite(bookID: UUID) async {
         while let task = favorites[bookID]?.task { await task.value }
+    }
+
+    func takeFavoriteFailure(bookID: UUID) -> Error? {
         return favoriteFailures.removeValue(forKey: bookID)
     }
 

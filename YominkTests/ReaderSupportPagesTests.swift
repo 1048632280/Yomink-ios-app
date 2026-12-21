@@ -9,6 +9,63 @@ import UniformTypeIdentifiers
 final class ReaderSupportPagesTests: ReaderV2TestCase {
 
     @MainActor
+    func testChangedSearchKeywordImmediatelyRejectsStaleSelection() async throws {
+        let fixture = try makeSearchFixture(texts: ["旧词和新词"])
+        var selections: [ReaderContentTarget] = []
+        let controller = ReaderContentSearchViewController(book: fixture.book, fileStore: fixture.fileStore,
+            chapters: fixture.chapters, filterRules: [], initialKeyword: "旧词", onSelect: { selections.append($0) })
+        controller.loadViewIfNeeded()
+        let search = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UISearchBar }.first)
+        let table = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UITableView }.first)
+        let path = IndexPath(row: 0, section: 0)
+        try await waitForImportUI { table.numberOfSections == 1 }
+        search.text = "新词"
+        controller.searchBar(search, textDidChange: "新词")
+        XCTAssertEqual(table.numberOfSections, 0)
+        controller.tableView(table, didSelectRowAt: path)
+        XCTAssertTrue(selections.isEmpty)
+        try await waitForImportUI { table.numberOfSections == 1 }
+        controller.tableView(table, didSelectRowAt: path)
+        XCTAssertEqual(selections.map(\.offset), ["旧词和".utf8.count])
+    }
+
+    @MainActor
+    func testOversizedFilterChangeKeepsStoredRulesAndCurrentPagination() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .paged,
+            endingText: String(repeating: "甲", count: 3_000))
+        defer { window.isHidden = true; window.rootViewController = nil }
+        reader.open(record: ReaderRecord(chapterIndex: 1))
+        await reader.pagination.openTask?.value
+        let editor = ReaderFilterRulesViewController(bookID: reader.book.id,
+            repository: reader.repository, rules: []) { try await reader.prepareFilterRules($0) }
+        editor.loadViewIfNeeded()
+        editor.tableView.reloadData()
+        let replacement = String(repeating: "乙", count: 400)
+        for editing in [false, true] {
+            if editing {
+                try await editor.saveRule(nil, source: "甲", replacement: "丙")
+                await reader.pagination.openTask?.value
+                XCTAssertEqual(reader.filterRules.count, 1)
+            }
+            let saved = try await reader.repository.fetchFilterRules(bookID: reader.book.id)
+            let record = try XCTUnwrap(reader.recordForCurrentPage())
+            let generation = reader.pagination.generation
+            let page = try XCTUnwrap(reader.currentPageModel)
+            XCTAssertEqual(page.chapterIndex, 1)
+            do {
+                try await editor.saveRule(saved.first, source: "甲", replacement: replacement)
+                XCTFail("超限规则不能提交")
+            } catch ReaderTextFilter.FilterError.expandedTextTooLarge {}
+            let persisted = try await reader.repository.fetchFilterRules(bookID: reader.book.id)
+            XCTAssertEqual(persisted, saved)
+            XCTAssertEqual(reader.filterRules.map(\.id), saved.map(\.id))
+            XCTAssertEqual(reader.pagination.generation, generation)
+            XCTAssertEqual(reader.recordForCurrentPage(), record)
+            XCTAssertNotNil(reader.adjacentPageModel(from: page, delta: 1))
+        }
+    }
+
+    @MainActor
     func testClearingAndCancellingSearchRemoveResultsAndRestartAtFirstBatch() async throws {
         let fixture = try makeSearchFixture(texts: [String(repeating: "目标。", count: 45)])
         let controller = ReaderContentSearchViewController(
@@ -109,7 +166,8 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
             try await waitForImportUI { reader.presentedViewController?.isBeingPresented == false }
             reader.dismiss(animated: false)
         }
-        reader.applyFilterRules([])
+        let apply = try await reader.prepareFilterRules([])
+        apply([])
         await reader.pagination.openTask?.value
         XCTAssertEqual(reader.currentPageModel?.chapterIndex, 1)
         XCTAssertEqual(reader.currentPageModel?.originalByteOffset, 500)
@@ -424,7 +482,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
                 failedFilterDeletionID: fails ? second.id : nil)
             var updates: [[TextFilterRule]] = []
             let controller = ReaderFilterRulesViewController(bookID: book.id, repository: delayed,
-                rules: [first, second], onRulesChanged: { updates.append($0) })
+                rules: [first, second], prepareChange: { _ in { updates.append($0) } })
             let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
             window.rootViewController = controller
             window.makeKeyAndVisible()

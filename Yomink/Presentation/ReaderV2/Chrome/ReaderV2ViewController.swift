@@ -178,6 +178,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         view.backgroundColor = theme.backgroundColor
         configureContainer(for: activeTurnPageType)
         configureMenu()
+        refreshFavorite()
         configureSettingsPanel()
         configureAutoReadPanel()
         configureAutoReadController()
@@ -210,6 +211,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        presentFavoriteFailureIfNeeded()
         rememberReaderNavigation()
         DispatchQueue.main.async { [weak self] in self?.presentSettingsSaveErrorIfNeeded() }
         // 返回真正完成后再收回底层菜单；取消侧滑不会进入这里，菜单保持原来的展开状态。
@@ -302,6 +304,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         saveProgressImmediately()
         sessionEnded = true
         isViewVisible = false
+        updateSystemAppearance()
         saveTask?.cancel()
         showLoading(false)
         settingsModel?.onSaveFailure = nil

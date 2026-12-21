@@ -76,6 +76,7 @@ struct ModuleReviewRepository: LibraryRepository {
     var importInsertGate: ModuleReviewGate? = nil
     var gatedImportFileName: String? = nil
     var missingHashGate: ModuleReviewGate? = nil
+    var duplicateLookupGate: ModuleReviewGate? = nil
 
     var databaseMaintenance: DatabaseMaintenance? { base.databaseMaintenance }
     var bookInsertions: BookInsertions { base.bookInsertions }
@@ -121,7 +122,9 @@ struct ModuleReviewRepository: LibraryRepository {
     }
 
     func findBook(contentHash: String) async throws -> Book? {
-        return try await base.findBook(contentHash: contentHash)
+        let book = try await base.findBook(contentHash: contentHash)
+        if book != nil { await duplicateLookupGate?.wait() }
+        return book
     }
 
     func searchBooks(keyword: String, sortOrder: LibrarySettings.SortOrder) async throws -> [Book] {
@@ -203,6 +206,10 @@ struct ModuleReviewRepository: LibraryRepository {
 
     func setBookPinned(id: UUID, isPinned: Bool) async throws {
         try await base.setBookPinned(id: id, isPinned: isPinned)
+    }
+
+    func fetchFavoriteDate(bookID: UUID) async throws -> Date? {
+        try await base.fetchFavoriteDate(bookID: bookID)
     }
 
     func setBookFavorite(id: UUID, isFavorite: Bool) async throws -> Book {

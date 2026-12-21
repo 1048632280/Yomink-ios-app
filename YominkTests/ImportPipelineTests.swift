@@ -7,6 +7,33 @@ import UniformTypeIdentifiers
 @testable import Yomink
 
 final class ImportPipelineTests: ReaderV2TestCase {
+    @MainActor
+    func testDuplicateLookupCannotRestoreBookAfterDeletionCommits() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let store = fixture.fileStore
+        let source = store.contentURL(for: fixture.book.id)
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: store, libraryRepository: base).importFixture(from: source)
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: base, duplicateLookupGate: gate)
+        let service = ImportService(fileStore: store, libraryRepository: delayed)
+        var restorations = 0
+        let observer = base.bookInsertions.committed.sink { _ in restorations += 1 }
+        defer { observer.cancel() }
+        let task = Task { try await service.importBookCheckingDuplicate(from: source) }
+        try await waitForReviewGate(gate)
+        try await BookDeletionService.deleteBooks(ids: [book.id], scope: .all, fileStore: store, repository: base)
+        await gate.release()
+        do {
+            _ = try await task.value
+            XCTFail("不能使用已删除书籍的查重结果")
+        } catch ImportService.ImportError.existingUnavailable {}
+        let books = try await base.fetchBooks(scope: .all, sortOrder: .importedAt)
+        XCTAssertTrue(books.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.bookDirectoryURL(for: book.id).path))
+        XCTAssertEqual(restorations, 0)
+    }
 
     @MainActor
     func testDocumentPickerResetsDrawerAfterPresentationCompletion() throws {

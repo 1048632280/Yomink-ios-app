@@ -135,6 +135,10 @@ struct PreviewLibraryRepository: LibraryRepository {
 
     func setBookPinned(id: UUID, isPinned: Bool) async throws {}
 
+    func fetchFavoriteDate(bookID: UUID) async throws -> Date? {
+        try await fetchBooks(scope: .all, sortOrder: .lastReadAt).first { $0.id == bookID }?.favoriteAt
+    }
+
     func setBookFavorite(id: UUID, isFavorite: Bool) async throws -> Book {
         var book = try await fetchBooks(scope: .all, sortOrder: .lastReadAt)
             .first { $0.id == id } ?? Book(

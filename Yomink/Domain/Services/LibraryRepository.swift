@@ -103,6 +103,7 @@ protocol BookFavoriteRepository: Sendable {
 }
 
 protocol ReaderRepository: ReadingRepository, BookDetailsRepository, BookFavoriteRepository {
+    func fetchFavoriteDate(bookID: UUID) async throws -> Date?
     func fetchChapters(bookID: UUID) async throws -> [Chapter]
     func fetchBookmarks(bookID: UUID) async throws -> [Bookmark]
     func createBookmark(

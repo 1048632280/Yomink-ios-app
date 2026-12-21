@@ -93,6 +93,37 @@ extension ReaderV2ViewController {
         }
     }
 
+    // 书架传入的快照可能早于上次收藏提交，单独刷新按钮，不阻塞首屏排版。
+    func refreshFavorite() {
+        guard !sessionEnded, favoriteTask == nil else { return }
+        let repository = repository
+        let bookID = book.id
+        menuView.setFavoriteButtonEnabled(false)
+        favoriteTask = Task { [weak self] in
+            await repository.readerWrites.waitForFavorite(bookID: bookID)
+            guard let self, !self.sessionEnded else { return }
+            defer {
+                self.favoriteTask = nil
+                self.menuView.setFavoriteButtonEnabled(true)
+            }
+            do {
+                let date = try await repository.fetchFavoriteDate(bookID: bookID)
+                guard !self.sessionEnded else { return }
+                self.book.favoriteAt = date
+                self.updateFavoriteState()
+                self.presentFavoriteFailureIfNeeded()
+            } catch {
+                if !self.sessionEnded { self.showError(error) }
+            }
+        }
+    }
+
+    func presentFavoriteFailureIfNeeded() {
+        guard !sessionEnded, isViewVisible, viewIfLoaded?.window != nil, presentedViewController == nil,
+              let error = repository.readerWrites.takeFavoriteFailure(bookID: book.id) else { return }
+        showError(error)
+    }
+
     func toggleFavorite() {
         guard !sessionEnded, favoriteTask == nil else { return }
         let previous = book.favoriteAt

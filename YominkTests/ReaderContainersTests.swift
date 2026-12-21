@@ -609,6 +609,25 @@ final class ReaderContainersTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testScrollClearingSectionsRejectsOldRowDuringInsetUpdate() {
+        let container = ReaderScrollContainer()
+        container.loadViewIfNeeded()
+        container.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let page = readerV2PageModel(pageIndex: 0, pageCount: 1)
+        let section = readerV2ScrollSection(chapterIndex: 0, model: page, height: 1200)
+        container.reload(sections: [section], layout: .phone, theme: .standard)
+        container.view.layoutIfNeeded()
+        let path = IndexPath(row: 0, section: 0)
+        let table = container.tableView
+        XCTAssertEqual(container.tableView(table, heightForRowAt: path), 1200)
+        container.reload(sections: [], layout: .notchedPhone, theme: .dark)
+        container.view.layoutIfNeeded()
+        XCTAssertEqual(table.numberOfSections, 0)
+        XCTAssertEqual(container.tableView(table, numberOfRowsInSection: 0), 0)
+        XCTAssertEqual(container.tableView(table, heightForRowAt: path), 0)
+    }
+
+    @MainActor
     func testScrollInsetsMatchBodyMarginsAndStillProtectWidgetsOutsideThem() {
         let container = ReaderScrollContainer()
         container.loadViewIfNeeded()

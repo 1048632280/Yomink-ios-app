@@ -75,7 +75,6 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         suppressScrollCallbackDepth += 1
         defer { suppressScrollCallbackDepth -= 1 }
 
-        self.sections = sections
         self.layout = layout
         self.theme = theme
         self.widgetVisibility = widgetVisibility
@@ -85,9 +84,11 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         bottomOverlayView.apply(theme: theme)
         tableView.backgroundColor = .clear
         tableView.layer.mask = nil
+        // 修改边距可能让表格同步查询行高，先将新数据和表格的分区同步。
+        self.sections = sections
+        tableView.reloadData()
         updateWidgetAppearance()
         updateTableInsets()
-        tableView.reloadData()
         tableView.layoutIfNeeded()
 
         updateCurrentWidgetContent()

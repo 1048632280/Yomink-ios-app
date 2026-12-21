@@ -9,6 +9,28 @@ import UniformTypeIdentifiers
 final class ReaderChromeSettingsTests: ReaderV2TestCase {
 
     @MainActor
+    func testOldReaderCannotReleaseNewReadersIdleTimer() {
+        let previous = UIApplication.shared.isIdleTimerDisabled
+        defer { UIApplication.shared.isIdleTimerDisabled = previous }
+        let old = ReaderSystemAppearanceController()
+        let current = ReaderSystemAppearanceController()
+        for autoRead in [false, true] {
+            var settings = ReaderSettings.default
+            settings.keepScreenAwake = !autoRead
+            for controller in [old, current] {
+                controller.update(settings: settings, theme: .dark, isViewVisible: true,
+                    isTopBarVisible: false, isSettingsPanelVisible: false,
+                    isAutoReadPanelVisible: false, isAutoReading: autoRead)
+            }
+            old.reset()
+            old.refresh()
+            XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled)
+            current.reset()
+            XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
+        }
+    }
+
+    @MainActor
     func testLoadingReaderCannotEditDefaultPreferences() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
@@ -85,14 +107,17 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
         container.updateBookTitle("修改后的书名")
         XCTAssertEqual(page.chapterTitleLabel.text, "修改后的书名")
         let original = reader.chapters[0].title
-        reader.applyFilterRules([TextFilterRule(id: UUID(), bookID: reader.book.id, source: "开始",
-                                                replacement: "序曲", createdAt: Date())])
+        let rules = [TextFilterRule(id: UUID(), bookID: reader.book.id, source: "开始",
+                                    replacement: "序曲", createdAt: Date())]
+        let apply = try await reader.prepareFilterRules(rules)
+        apply(rules)
         XCTAssertEqual(reader.displayedChapters[0].title, "第一章 序曲")
         await reader.pagination.openTask?.value
         XCTAssertEqual(reader.pagination.cache[0]?.positionMap.chapterTitle, "第一章 序曲")
         XCTAssertEqual(reader.chapterTitle(at: 0), "第一章 序曲")
         XCTAssertEqual(reader.chapters[0].title, original)
-        reader.applyFilterRules([])
+        let clear = try await reader.prepareFilterRules([])
+        clear([])
         await reader.pagination.openTask?.value
         XCTAssertEqual(reader.chapterTitle(at: 0), original)
         XCTAssertEqual(reader.pagination.cache[0]?.positionMap.chapterTitle, original)

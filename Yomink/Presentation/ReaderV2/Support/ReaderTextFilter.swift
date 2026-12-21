@@ -43,7 +43,7 @@ struct FilteredReaderText: Sendable {
     func replacementOffset(atDisplayUTF16Index index: Int) -> Int {
         let offsets = originalByteOffsetsByUTF16Index
         guard index > 0, index < offsets.count - 1, offsets[index] == offsets[index - 1],
-              Range(NSRange(location: index, length: 0), in: displayText) != nil else { return 0 }
+              (displayText as NSString).rangeOfComposedCharacterSequence(at: index).location == index else { return 0 }
         return index - lowerBound(of: offsets[index])
     }
 
@@ -59,7 +59,7 @@ struct FilteredReaderText: Sendable {
         guard replacementOffset > 0, replacementOffset <= last - start else { return start }
         let index = start + replacementOffset
         guard offsets[index] == offset,
-              Range(NSRange(location: index, length: 0), in: displayText) != nil else { return start }
+              (displayText as NSString).rangeOfComposedCharacterSequence(at: index).location == index else { return start }
         return index
     }
 }
