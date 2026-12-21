@@ -1966,6 +1966,9 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
                 controller.view.layoutIfNeeded()
                 let scrolls = descendants(of: controller.view).compactMap { $0 as? UIScrollView }
                 XCTAssertTrue(scrolls.contains { $0.bounds.height > 0 && $0.contentSize.height > 0 }, "\(name)-\(variant)没有列表内容")
+                if name == "reading_statistics" {
+                    XCTAssertTrue(scrolls.allSatisfy { $0.refreshControl == nil }, "阅读统计页不应提供下拉刷新")
+                }
                 let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
                 let screenshot = renderer.image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
                 let attachment = XCTAttachment(image: screenshot)

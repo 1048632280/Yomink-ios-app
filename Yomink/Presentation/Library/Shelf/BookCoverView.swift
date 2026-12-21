@@ -127,8 +127,6 @@ final class LandscapeOrnamentView: UIView {
             func draw(_ part: LandscapeArtwork.Ink, at position: CGPoint = .zero) {
                 if count == strokes.count {
                     let stroke = CAShapeLayer()
-                    stroke.lineCap = .round
-                    stroke.lineJoin = .round
                     layer.addSublayer(stroke)
                     strokes.append(stroke)
                 }
@@ -137,12 +135,12 @@ final class LandscapeOrnamentView: UIView {
                 stroke.bounds = part.bounds
                 stroke.position = CGPoint(x: position.x + part.bounds.midX, y: position.y + bounds.midY + part.bounds.midY)
                 stroke.opacity = part.opacity
-                stroke.lineWidth = part.lineWidth
                 count += 1
             }
             for part in scene.layers { draw(part) }
             if let light = artwork.light { draw(light, at: scene.light) }
             if artwork.hasBirds { draw(LandscapeArtwork.birds, at: scene.flock) }
+            draw(LandscapeArtwork.seam)
             draw(LandscapeArtwork.spine)
             while strokes.count > count { strokes.removeLast().removeFromSuperlayer() }
         }
@@ -156,9 +154,6 @@ final class LandscapeOrnamentView: UIView {
 
     private func updateInk() {
         let color = ink.resolvedColor(with: traitCollection).cgColor
-        for stroke in strokes {
-            stroke.fillColor = stroke.lineWidth == 0 ? color : nil
-            stroke.strokeColor = stroke.lineWidth > 0 ? color : nil
-        }
+        for stroke in strokes { stroke.fillColor = color }
     }
 }

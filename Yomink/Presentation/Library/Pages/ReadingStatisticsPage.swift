@@ -50,14 +50,13 @@ struct ReadingStatisticsPage: View {
         .navigationTitle("statistics.title")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
-        .refreshable { await load() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
             Task { await load() }
         }
     }
 
     private func ranking(_ books: [ReadingStatistics.RankedBook]) -> some View {
-        Section {
+        Section("statistics.ranking") {
             ForEach(books.indices, id: \.self) { index in
                 let book = books[index]
                 HStack(spacing: 10) {
@@ -80,14 +79,6 @@ struct ReadingStatisticsPage: View {
                 .accessibilityElement(children: .combine)
                 .libraryGroupedRow()
             }
-        } header: {
-            HStack {
-                Text("statistics.ranking")
-                Spacer()
-                Text("statistics.ranking.duration")
-            }
-        } footer: {
-            Text("statistics.ranking.notes")
         }
     }
 

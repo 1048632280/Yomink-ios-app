@@ -455,8 +455,6 @@
 "statistics.seven" = "7 天";
 "statistics.thirty" = "30 天";
 "statistics.ranking" = "书籍排行";
-"statistics.ranking.duration" = "累计阅读时长";
-"statistics.ranking.notes" = "删除书籍后将从排行移除，已记录的时长仍计入总量。";
 "statistics.empty" = "还没有阅读统计";
 "statistics.empty.notes" = "可在「设置 → 数据与存储 → 阅读统计」开启记录。历史足迹不会换算成时长。";
 "statistics.clear" = "清空阅读统计";
