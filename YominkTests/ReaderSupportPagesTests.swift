@@ -466,6 +466,33 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testSelectedFilterTextStartsEditingReplacementWithoutFocusingSourceFirst() async throws {
+        let controller = ReaderFilterRulesViewController(bookID: UUID(), repository: PreviewLibraryRepository(),
+            rules: [], initialSource: "  已选文字  ") { _ in { _ in } }
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let focus = FilterEditorFocus()
+        NotificationCenter.default.addObserver(focus, selector: #selector(FilterEditorFocus.didBeginEditing(_:)),
+            name: UITextField.textDidBeginEditingNotification, object: nil)
+        defer {
+            NotificationCenter.default.removeObserver(focus)
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        try await waitForImportUI {
+            guard let fields = (controller.presentedViewController as? UIAlertController)?.textFields else { return false }
+            return fields.first?.isEnabled == true && fields.last?.isFirstResponder == true
+        }
+        let alert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
+        let source = try XCTUnwrap(alert.textFields?.first)
+        let replacement = try XCTUnwrap(alert.textFields?.last)
+        XCTAssertEqual(source.text, "已选文字")
+        XCTAssertTrue(focus.first === replacement)
+        XCTAssertTrue(source.becomeFirstResponder(), "带入的原文仍可点击修改")
+    }
+
+    @MainActor
     func testFilterRuleColumnsStayEqualOnReuseAndTruncateIndependently() throws {
         let cell = ReaderFilterRuleCell(style: .default, reuseIdentifier: "filterRule")
         cell.frame = CGRect(x: 0, y: 0, width: 280, height: 44)
@@ -525,7 +552,11 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
             XCTAssertEqual(action.style, .destructive)
             XCTAssertEqual(action.backgroundColor, UIColor.systemRed)
             var completions: [Bool] = []
-            action.handler(action, UIView()) { completions.append($0) }
+            action.handler(action, UIView()) { success in
+                XCTAssertEqual(table.numberOfRows(inSection: 0), 1, "结束侧滑前应已同步删行")
+                completions.append(success)
+            }
+            XCTAssertEqual(completions, [true], "侧滑不等待规则写入")
             try await waitForReviewGate(gate)
             let reopened = ReaderFilterRulesViewController(bookID: book.id, repository: delayed,
                 rules: [first, second], prepareChange: { _ in { updates.append($0) } })
@@ -600,6 +631,8 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let action = try XCTUnwrap(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: path)?.actions.first)
         action.handler(action, UIView()) { XCTAssertTrue($0) }
         try await waitForReviewGate(gate)
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 0)
+        XCTAssertNil(table.backgroundView, "删除还未写入时不提前显示空状态")
         XCTAssertEqual(controller.navigationItem.leftBarButtonItem?.isEnabled, true)
         XCTAssertFalse(navigation.isModalInPresentation)
         navigation.dismiss(animated: false)
@@ -1874,5 +1907,14 @@ private final class BookEditorNavigationTestDelegate: NSObject, UINavigationCont
     }
     func navigationControllerPreferredInterfaceOrientationForPresentation(_ navigationController: UINavigationController) -> UIInterfaceOrientation {
         .portrait
+    }
+}
+
+@MainActor
+private final class FilterEditorFocus: NSObject {
+    private(set) weak var first: UITextField?
+
+    @objc func didBeginEditing(_ notification: Notification) {
+        if first == nil { first = notification.object as? UITextField }
     }
 }

@@ -276,18 +276,12 @@ final class ReadingHistoryTableController: UITableViewController {
     override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
         guard !isClearing, items.indices.contains(indexPath.row) else { return nil }
         let item = items[indexPath.row]
-        let action = UIContextualAction(style: .destructive, title: NSLocalizedString("library.delete", comment: "")) { [weak self] _, _, completion in
-            guard let self, !isClearing, let row = items.firstIndex(where: { $0.book.id == item.book.id }) else { completion(false); return }
-            // 先同步表快照和模型，整次删除只在这里向左滑出；桥接刷新不再二次折叠。
+        return tableView.swipeDeleteConfiguration { [weak self] in
+            guard let self, !isClearing, let row = items.firstIndex(where: { $0.book.id == item.book.id }) else { return nil }
             items.remove(at: row)
             onDelete(item)
-            tableView.deleteRows(at: [IndexPath(row: row, section: 0)], with: UIAccessibility.isReduceMotionEnabled ? .none : .left)
-            completion(true)
+            return IndexPath(row: row, section: 0)
         }
-        action.backgroundColor = .systemRed
-        let configuration = UISwipeActionsConfiguration(actions: [action])
-        configuration.performsFirstActionWithFullSwipe = true
-        return configuration
     }
     private static let dateFormatter: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()

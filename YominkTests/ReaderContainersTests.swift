@@ -340,6 +340,30 @@ final class ReaderContainersTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testCurlBackDrawsMirroredTextAtFullContrast() throws {
+        let front = readerV2PageController(pageModel: readerV2PageModel(pageIndex: 0, pageCount: 2))
+        let next = readerV2PageController(pageModel: readerV2PageModel(pageIndex: 1, pageCount: 2))
+        front.apply(theme: ReaderTheme(contentColor: .black, headerColor: .black, backgroundColor: .white))
+        let back = ReaderPageCurlBackViewController(front: front, following: next)
+        let paper = try XCTUnwrap(back.view)
+        let width = 320, height = 240
+        paper.frame = CGRect(x: 0, y: 0, width: width, height: height)
+        paper.setNeedsLayout()
+        paper.layoutIfNeeded()
+        // 白纸黑字，原始短文本在左半边，镜像后只有右半边应有深色笔画。
+        var pixels = [UInt8](repeating: 255, count: width * height)
+        try pixels.withUnsafeMutableBytes { bytes in
+            let context = try XCTUnwrap(CGContext(data: bytes.baseAddress, width: width, height: height,
+                bitsPerComponent: 8, bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGImageAlphaInfo.none.rawValue))
+            paper.layer.render(in: context)
+        }
+        let darkest = try XCTUnwrap(pixels.min())
+        XCTAssertLessThan(darkest, 64)
+        XCTAssertFalse(pixels.indices.contains { $0 % width < width / 2 && pixels[$0] < 128 })
+    }
+
+    @MainActor
     func testCurlBookBoundariesAndDisabledSystemTaps() async throws {
         let container = ReaderPageCurlContainer()
         container.loadViewIfNeeded()

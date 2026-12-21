@@ -102,18 +102,11 @@ final class ReaderFilterRulesViewController: UITableViewController {
     ) -> UISwipeActionsConfiguration? {
         guard !isSaving, indexPath.section == 0, rules.indices.contains(indexPath.row) else { return nil }
         let ruleID = rules[indexPath.row].id
-        let action = UIContextualAction(style: .destructive, title: NSLocalizedString("library.delete", comment: "")) { [weak self] _, _, completion in
-            guard let self, !isSaving, let row = rules.firstIndex(where: { $0.id == ruleID }) else {
-                completion(false)
-                return
-            }
+        return tableView.swipeDeleteConfiguration { [weak self] in
+            guard let self, !isSaving, let row = rules.firstIndex(where: { $0.id == ruleID }) else { return nil }
             setSaving(true)
             let original = rules
             rules.remove(at: row)
-            tableView.deleteRows(at: [IndexPath(row: row, section: 0)], with: UIAccessibility.isReduceMotionEnabled ? .none : .left)
-            updateEmptyState()
-            completion(true)
-
             Task {
                 defer { self.setSaving(false) }
                 // 先让整行随手势滑出，试排或写入失败时按最新快照恢复。
@@ -134,11 +127,8 @@ final class ReaderFilterRulesViewController: UITableViewController {
                     if !(error is CancellationError) { self.showError(error) }
                 }
             }
+            return IndexPath(row: row, section: 0)
         }
-        action.backgroundColor = .systemRed
-        let configuration = UISwipeActionsConfiguration(actions: [action])
-        configuration.performsFirstActionWithFullSwipe = true
-        return configuration
     }
 
     private func setSaving(_ saving: Bool) {
@@ -150,9 +140,10 @@ final class ReaderFilterRulesViewController: UITableViewController {
 
     // 试排、写入和应用共用同一份最新规则，旧页面只按规则 ID 定位操作目标。
     private func displayRules(_ latest: [TextFilterRule]) {
-        guard !rules.reversed().elementsEqual(latest) else { return }
-        rules = Array(latest.reversed())
-        tableView.reloadData()
+        if !rules.reversed().elementsEqual(latest) {
+            rules = Array(latest.reversed())
+            tableView.reloadData()
+        }
         updateEmptyState()
     }
 
@@ -164,11 +155,7 @@ final class ReaderFilterRulesViewController: UITableViewController {
         showRuleEditor(rule: nil)
     }
 
-    private func showRuleEditor(rule: TextFilterRule?) {
-        showRuleEditor(rule: rule, initialSource: nil)
-    }
-
-    private func showRuleEditor(rule: TextFilterRule?, initialSource: String?) {
+    private func showRuleEditor(rule: TextFilterRule?, initialSource: String? = nil) {
         guard !isSaving, presentedViewController == nil else { return }
         let alert = UIAlertController(
             title: NSLocalizedString(
@@ -200,13 +187,21 @@ final class ReaderFilterRulesViewController: UITableViewController {
                 catch { self.showError(error) }
             }
         })
-        present(alert, animated: true) {
-            if initialSource != nil {
-                DispatchQueue.main.async {
-                    alert.textFields?[safe: 1]?.becomeFirstResponder()
-                }
-            }
+        guard initialSource != nil, let source = alert.textFields?.first,
+              let replacement = alert.textFields?[safe: 1] else {
+            present(alert, animated: true)
+            return
         }
+
+        // 从正文带入原文时，让系统跳过第一个输入框。弹窗入场后仍可手动修改原文。
+        source.isEnabled = false
+        present(alert, animated: true) {
+            if !replacement.isFirstResponder { replacement.becomeFirstResponder() }
+            source.isEnabled = true
+        }
+        alert.transitionCoordinator?.animate(alongsideTransition: { _ in
+            if replacement.window != nil, !replacement.isFirstResponder { replacement.becomeFirstResponder() }
+        }, completion: nil)
     }
 
     private func showInitialRuleEditorIfNeeded() {
@@ -262,12 +257,13 @@ final class ReaderFilterRulesViewController: UITableViewController {
 
     private func updateEmptyState() {
         if rules.isEmpty {
+            guard tableView.backgroundView == nil else { return }
             let label = UILabel()
             label.text = NSLocalizedString("reader.filter.empty", comment: "")
             label.textColor = .secondaryLabel
             label.textAlignment = .center
             tableView.backgroundView = label
-        } else {
+        } else if tableView.backgroundView != nil {
             tableView.backgroundView = nil
         }
     }

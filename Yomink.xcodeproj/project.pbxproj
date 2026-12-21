@@ -147,6 +147,7 @@
 		901E3383F40040B2A781AED4 /* ReaderPaginationSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86BB69E246EE46B4A03B0997 /* ReaderPaginationSession.swift */; };
 		56FB3E4164E44D139E0D16BB /* ChapterTextReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07E36674BFB4537A83A55EE /* ChapterTextReader.swift */; };
 		C0DE90000000000000000101 /* SearchFieldStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE90000000000000000100 /* SearchFieldStyle.swift */; };
+		C0DE90000000000000000111 /* UITableView+SwipeDelete.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE90000000000000000110 /* UITableView+SwipeDelete.swift */; };
 		C0DE22000000000000000101 /* ReaderLayoutFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE22000000000000000100 /* ReaderLayoutFixtures.swift */; };
 /* End PBXBuildFile section */
 
@@ -293,6 +294,7 @@
 		86BB69E246EE46B4A03B0997 /* ReaderPaginationSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/ReaderPaginationSession.swift; sourceTree = "<group>"; };
 		B07E36674BFB4537A83A55EE /* ChapterTextReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChapterTextReader.swift; sourceTree = "<group>"; };
 		C0DE90000000000000000100 /* SearchFieldStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchFieldStyle.swift; sourceTree = "<group>"; };
+		C0DE90000000000000000110 /* UITableView+SwipeDelete.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UITableView+SwipeDelete.swift"; sourceTree = "<group>"; };
 		C0DE22000000000000000100 /* ReaderLayoutFixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderLayoutFixtures.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -492,6 +494,7 @@
 			isa = PBXGroup;
 			children = (
 				C0DE90000000000000000100 /* SearchFieldStyle.swift */,
+				C0DE90000000000000000110 /* UITableView+SwipeDelete.swift */,
 				8FB2D5F9BD82487B86A5DD00 /* Library */,
 				B35D6604399146939859A500 /* Sidebars */,
 				C0DE60000000000000000000 /* ReaderV2 */,
@@ -786,6 +789,7 @@
 				425E0A9FEABAD17ECB29DFDB /* BookShelfListController.swift in Sources */,
 				C0DE20000000000000001501 /* GlobalBookSearchView.swift in Sources */,
 				C0DE90000000000000000101 /* SearchFieldStyle.swift in Sources */,
+				C0DE90000000000000000111 /* UITableView+SwipeDelete.swift in Sources */,
 				C0DE20000000000000001601 /* ReadingProgressFormatter.swift in Sources */,
 				C0DE20000000000000001701 /* StorageUsageSupport.swift in Sources */,
 				C0DE20000000000000001801 /* StorageManagementComponents.swift in Sources */,

@@ -134,7 +134,7 @@ final class ReaderPageCurlBackViewController: UIViewController {
         override func draw(_ rect: CGRect) {
             guard let textFrame, let context = UIGraphicsGetCurrentContext() else { return }
             context.saveGState()
-            context.setAlpha(0.2)
+            // 与正面共用原始字色和排版，卷曲时的明暗变化交给 UIKit。
             context.textMatrix = .identity
             context.translateBy(x: bounds.width, y: bounds.height)
             context.scaleBy(x: -1, y: -1)
