@@ -74,6 +74,7 @@ class BookShelfListController: UITableViewController {
     private var renderedBooks: [Book] = []
     private var renderedContext: String?
     private var isApplyingBooks = false
+    private let touchObserver = BookShelfTouchObserver(target: nil, action: nil)
     private var isInteracting: Bool { tableView.isDragging || tableView.isTracking || tableView.isDecelerating || isSwiping }
 
     init() { super.init(style: .plain) }
@@ -105,6 +106,9 @@ class BookShelfListController: UITableViewController {
         press.delaysTouchesEnded = false
         selectionPress = press
         tableView.addGestureRecognizer(press)
+        touchObserver.cancelsTouchesInView = false
+        touchObserver.delaysTouchesEnded = false
+        tableView.addGestureRecognizer(touchObserver)
     }
 
     func render(_ next: BookShelfList) {
@@ -137,7 +141,12 @@ class BookShelfListController: UITableViewController {
         guard let next = model, !isApplyingBooks,
               renderedBooks != next.books || renderedContext != next.positionContext else { return }
         let isSameContext = renderedContext == next.positionContext
-        guard !isSameContext || !isInteracting else { return }
+        if isSameContext && isInteracting {
+            if tableView.isTracking {
+                touchObserver.onFinish = { [weak self] in self?.scheduleBookUpdate() }
+            }
+            return
+        }
         let update = ShelfBookUpdate(previous: renderedBooks, lookup: booksByID, next: next.books)
         let animates = renderedContext != nil && !update.isInsertion && !UIAccessibility.isReduceMotionEnabled
         booksByID = update.lookup

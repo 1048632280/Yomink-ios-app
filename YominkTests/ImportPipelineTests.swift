@@ -938,6 +938,15 @@ final class ImportPipelineTests: ReaderV2TestCase {
         XCTAssertTrue(text.contains("无权限"))
     }
 
+    func testBatchReportsRestorationSeparatelyFromNewBooksAndDuplicates() {
+        let summary = ImportBatchSummary(totalCount: 1, importedCount: 0, duplicateCount: 0, restoredCount: 1, failures: [])
+        let outcome = LibraryBatchImportOutcome(summary: summary)
+        let restored = String(format: NSLocalizedString("import.batch.result.restored", comment: ""), 1)
+        XCTAssertTrue(outcome.compactMessage.contains(restored))
+        XCTAssertTrue(outcome.summaryMessage.contains(restored))
+        XCTAssertFalse(outcome.hasWarning)
+    }
+
     func testEmptyBatchOnlyShowsStandardSummary() {
         let empty = ImportBatchSummary(totalCount: 0, importedCount: 0, duplicateCount: 0, failures: [])
         let summary = String(format: NSLocalizedString("import.batch.result.summary", comment: ""), 0, 0, 0, 0)

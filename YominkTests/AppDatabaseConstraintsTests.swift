@@ -171,6 +171,95 @@ final class AppDatabaseConstraintsTests: XCTestCase {
         XCTAssertNil(after.latestBook)
     }
 
+    func testReplacementOffsetsMigrateExistingRowsAndRejectNegativeValues() async throws {
+        let writer = try DatabaseQueue()
+        let migrator = AppDatabase.makeMigrator()
+        try migrator.migrate(writer, upTo: "v11_chapter_references_and_latest_history")
+        try await writer.write { db in
+            try db.execute(sql: """
+                INSERT INTO books (id, title, fileName, fileSize, importedAt, sourcePath)
+                    VALUES ('book', '原书', 'a.txt', 10, '2026', 'a.txt');
+                INSERT INTO reading_progress (bookId, chapterOffset, updatedAt) VALUES ('book', 2, '2026');
+                INSERT INTO bookmarks (id, bookId, offset, preview, createdAt) VALUES ('mark', 'book', 3, '正文', '2026');
+                """)
+        }
+        try migrator.migrate(writer)
+        try await writer.write { db in
+            XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT chapterOffset FROM reading_progress"), 2)
+            XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT offset FROM bookmarks"), 3)
+            for table in ["reading_progress", "bookmarks"] {
+                XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT replacementOffset FROM \(table)"), 0)
+                try db.execute(sql: "UPDATE \(table) SET replacementOffset = 17")
+                XCTAssertThrowsError(try db.execute(sql: "UPDATE \(table) SET replacementOffset = -1"))
+                XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT replacementOffset FROM \(table)"), 17)
+            }
+            try db.execute(sql: "DELETE FROM reading_progress")
+            XCTAssertThrowsError(try db.execute(sql: """
+                INSERT INTO reading_progress (bookId, replacementOffset, updatedAt) VALUES ('book', -1, '2026')
+                """))
+            XCTAssertThrowsError(try db.execute(sql: """
+                INSERT INTO bookmarks (id, bookId, offset, replacementOffset, preview, createdAt)
+                    VALUES ('other', 'book', 0, -1, '另一处', '2026')
+                """))
+        }
+    }
+
+    func testUnicodeNameMigrationKeepsExistingIDsAndBookRelations() async throws {
+        let writer = try DatabaseQueue()
+        let migrator = AppDatabase.makeMigrator()
+        try migrator.migrate(writer, upTo: "v12_reader_replacement_offsets")
+        try await writer.write { db in
+            try db.execute(sql: """
+                INSERT INTO book_groups (id, name, sortOrder, createdAt) VALUES
+                    ('a', 'Été', 0, '2026'), ('b', 'été', 1, '2026'), ('c', 'Été (2)', 2, '2026');
+                INSERT INTO tags (id, name, createdAt) SELECT id, name, createdAt FROM book_groups ORDER BY sortOrder;
+                INSERT INTO books (id, title, fileName, fileSize, importedAt, groupId, sourcePath)
+                    VALUES ('book', '书', 'a.txt', 1, '2026', 'b', 'a.txt');
+                INSERT INTO book_tags (bookId, tagId, createdAt) VALUES ('book', 'b', '2026');
+                """)
+        }
+        try migrator.migrate(writer)
+        try await writer.write { db in
+            for table in ["tags", "book_groups"] {
+                XCTAssertEqual(try String.fetchAll(db, sql: "SELECT name FROM \(table) ORDER BY id"),
+                               ["Été", "été (3)", "Été (2)"])
+                XCTAssertThrowsError(try db.execute(sql: "UPDATE \(table) SET name = ? WHERE id = 'b'",
+                                                    arguments: ["E\u{301}te\u{301}"]))
+            }
+            XCTAssertEqual(try String.fetchOne(db, sql: "SELECT groupId FROM books WHERE id = 'book'"), "b")
+            XCTAssertEqual(try String.fetchOne(db, sql: "SELECT tagId FROM book_tags WHERE bookId = 'book'"), "b")
+            XCTAssertTrue(try Row.fetchAll(db, sql: "PRAGMA foreign_key_check").isEmpty)
+        }
+    }
+
+    func testTagsAndGroupsCompareCanonicalUnicodeWithoutIgnoringAccents() async throws {
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let tag = try await repository.createTag(name: "Été").tag
+        let group = try await repository.createGroup(name: "Été")
+        let otherTag = try await repository.createTag(name: "Ete").tag
+        let otherGroup = try await repository.createGroup(name: "Ete")
+        for name in ["été", "E\u{301}te\u{301}"] {
+            let duplicate = try await repository.createTag(name: name)
+            XCTAssertFalse(duplicate.created)
+            XCTAssertEqual(duplicate.tag.id, tag.id)
+            XCTAssertEqual(duplicate.tag.name, "Été")
+            do {
+                _ = try await repository.createGroup(name: name)
+                XCTFail("分组不能重复创建")
+            } catch LibraryRepositoryError.duplicateGroupName {}
+            do {
+                try await repository.renameGroup(id: otherGroup.id, name: name)
+                XCTFail("分组不能改为同名")
+            } catch LibraryRepositoryError.duplicateGroupName {}
+            do {
+                try await repository.renameTag(id: otherTag.id, name: name)
+                XCTFail("标签不能改为同名")
+            } catch LibraryRepositoryError.duplicateTagName {}
+        }
+        try await repository.renameTag(id: tag.id, name: "été")
+        try await repository.renameGroup(id: group.id, name: "été")
+    }
+
     func testUnchangedTagsDoNotRewriteAndOnlyNameConflictsAreHandled() async throws {
         let database = try AppDatabase.inMemory()
         let repo = GRDBLibraryRepository(database: database)
@@ -1525,14 +1614,14 @@ final class ImportServiceDuplicateTests: XCTestCase {
         switch firstResult {
         case let .imported(book):
             importedBook = book
-        case .duplicate:
+        case .duplicate, .restored:
             XCTFail("First import should create a book")
             return
         }
 
         let secondResult = try await importService.importBookCheckingDuplicate(from: sourceURL)
         switch secondResult {
-        case .imported:
+        case .imported, .restored:
             XCTFail("Second import should be detected as duplicate")
         case let .duplicate(book):
             XCTAssertEqual(book.id, importedBook.id)
@@ -1549,6 +1638,83 @@ final class ImportServiceDuplicateTests: XCTestCase {
 
         XCTAssertEqual(books.count, 1)
         XCTAssertEqual(bookDirectories.count, 1)
+    }
+
+    func testReimportRestoresMissingAndTruncatedContentWithoutReplacingMetadata() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try AppFileStore.preview(rootURL: root)
+        let repository = GRDBLibraryRepository(database: try AppDatabase(fileStore: store))
+        let service = ImportService(fileStore: store, libraryRepository: repository)
+        let folder = root.appendingPathComponent("输入", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let source = folder.appendingPathComponent("原书.txt")
+        let content = Data("第一章 相遇\n这是原书正文。".utf8)
+        try (Data([0xEF, 0xBB, 0xBF]) + content).write(to: source)
+        let book = try await service.importFixture(from: source)
+        let chapters = try await repository.fetchChapters(bookID: book.id)
+        let chapter = try XCTUnwrap(chapters.first)
+        let mark = try await repository.createBookmark(bookID: book.id, chapterID: chapter.id, offset: 3, preview: "相遇")
+        let progress = ReadingProgress(bookID: book.id, chapterID: chapter.id, chapterOffset: 3, globalProgress: 0.1)
+        try await repository.saveReadingProgress(progress)
+        let tag = try await repository.createTag(name: "收藏").tag
+        _ = try await repository.updateBookDetails(id: book.id, title: "保留的书名", author: "作者", intro: nil, tagIDs: [tag.id])
+
+        let url = store.contentURL(for: book.id)
+        try FileManager.default.removeItem(at: url)
+        guard case let .restored(restored) = try await service.importBookCheckingDuplicate(from: source) else {
+            return XCTFail("缺失的正文应原位恢复")
+        }
+        XCTAssertEqual(restored.id, book.id)
+        XCTAssertEqual(restored.title, "保留的书名")
+        XCTAssertEqual(try Data(contentsOf: url), content)
+        try content.prefix(7).write(to: url)
+        let summary = try await service.importBooks(in: folder)
+        XCTAssertEqual(summary.restoredCount, 1)
+        XCTAssertEqual(summary.importedCount + summary.duplicateCount + summary.failedCount, 0)
+        XCTAssertEqual(try Data(contentsOf: url), content)
+        try FileManager.default.removeItem(at: store.bookDirectoryURL(for: book.id))
+        guard case .restored = try await service.importBookCheckingDuplicate(from: source) else {
+            return XCTFail("整本目录缺失时也应恢复")
+        }
+        XCTAssertEqual(try Data(contentsOf: url), content)
+        let books = try await repository.fetchBooks(scope: .all, sortOrder: .importedAt)
+        let marks = try await repository.fetchBookmarks(bookID: book.id)
+        let saved = try await repository.fetchReadingProgress(bookID: book.id)
+        let tags = try await repository.fetchTags(bookID: book.id)
+        let savedChapters = try await repository.fetchChapters(bookID: book.id)
+        XCTAssertEqual(books.map(\.id), [book.id])
+        XCTAssertEqual(marks.map(\.id), [mark.id])
+        XCTAssertEqual(saved, progress)
+        XCTAssertEqual(tags.map(\.id), [tag.id])
+        XCTAssertEqual(savedChapters.map(\.id), chapters.map(\.id))
+    }
+
+    func testReimportDoesNotOverwriteUnrelatedContentOrRestoreAStagedDeletion() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try AppFileStore.preview(rootURL: root)
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: store, libraryRepository: repository)
+        let source = root.appendingPathComponent("原书.txt")
+        try Data("第一章 原书\n旧的正文".utf8).write(to: source)
+        let book = try await service.importFixture(from: source)
+        let url = store.contentURL(for: book.id)
+        let other = Data("不同".utf8)
+        try other.write(to: url)
+        do {
+            _ = try await service.importBookCheckingDuplicate(from: source)
+            XCTFail("不同正文不能按截断文件覆盖")
+        } catch ImportService.ImportError.existingUnavailable {}
+        XCTAssertEqual(try Data(contentsOf: url), other)
+        let staged = try XCTUnwrap(store.stageBookFilesForDeletion(id: book.id))
+        do {
+            _ = try await service.importBookCheckingDuplicate(from: source)
+            XCTFail("删书过程中不能新建原目录")
+        } catch ImportService.ImportError.existingUnavailable {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        try store.restoreStagedBookFiles(staged, id: book.id)
+        XCTAssertEqual(try Data(contentsOf: url), other)
     }
 
     func testImportCanTargetGroup() async throws {
@@ -1576,7 +1742,7 @@ final class ImportServiceDuplicateTests: XCTestCase {
         switch result {
         case let .imported(book):
             importedBook = book
-        case .duplicate:
+        case .duplicate, .restored:
             XCTFail("First import should create a book")
             return
         }
@@ -1616,12 +1782,14 @@ final class ImportServiceDuplicateTests: XCTestCase {
         let first = try await firstResult
         let second = try await secondResult
         let results = [first, second]
-        let importedCount = results.filter { result in
-            if case .imported = result {
-                return true
-            }
-            return false
-        }.count
+        let importedIDs = results.compactMap { result -> UUID? in
+            if case let .imported(book) = result { return book.id }
+            return nil
+        }
+        let duplicateIDs = results.compactMap { result -> UUID? in
+            if case let .duplicate(book) = result { return book.id }
+            return nil
+        }
 
         let books = try await repository.fetchBooks(scope: .all, sortOrder: .importedAt)
         let bookDirectories = try FileManager.default.contentsOfDirectory(
@@ -1632,8 +1800,9 @@ final class ImportServiceDuplicateTests: XCTestCase {
             return values?.isDirectory == true && url.lastPathComponent != ".deleting"
         }
 
-        XCTAssertGreaterThanOrEqual(importedCount, 1)
         XCTAssertEqual(books.count, 1)
+        XCTAssertEqual(importedIDs, books.map(\.id))
+        XCTAssertEqual(duplicateIDs, books.map(\.id))
         XCTAssertEqual(bookDirectories.count, 1)
     }
 
@@ -2056,7 +2225,11 @@ final class ImportServiceDuplicateTests: XCTestCase {
         async let single = service.importBookCheckingDuplicate(from: source)
         let (summary, result) = try await (batch, single)
         let singleImported: Int
-        switch result { case .imported: singleImported = 1; case .duplicate: singleImported = 0 }
+        switch result {
+        case .imported: singleImported = 1
+        case .duplicate: singleImported = 0
+        case .restored: return XCTFail("新建的书库没有需要修复的旧书")
+        }
         XCTAssertEqual(summary.importedCount + singleImported, 1)
         XCTAssertEqual(summary.importedCount + summary.duplicateCount, 1)
         XCTAssertEqual(summary.failedCount, 0)
@@ -2147,6 +2320,26 @@ final class ImportServiceDuplicateTests: XCTestCase {
         } catch let error as ImportService.ImportError {
             XCTAssertEqual(error, .cannotReadFile)
         }
+    }
+
+    func testBatchFailuresDistinguishSubdirectoriesAndUseLogicalCloudNames() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try AppFileStore.preview(rootURL: root)
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: store, libraryRepository: repository)
+        let folder = root.appendingPathComponent("书库", isDirectory: true)
+        for name in ["甲", "乙"] {
+            let child = folder.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+            try Data().write(to: child.appendingPathComponent("正文.txt"))
+            let cloud = child.appendingPathComponent(".正文.txt.icloud")
+            XCTAssertEqual(ImportService.batchDisplayPath(for: cloud, in: folder), "\(name)/正文.txt")
+        }
+        let summary = try await service.importBooks(in: folder)
+        XCTAssertEqual(summary.failedCount, 2)
+        XCTAssertEqual(Set(summary.failures.map(\.fileName)), ["甲/正文.txt", "乙/正文.txt"])
+        XCTAssertEqual(Set(summary.failures.map(\.errorDescription)).count, 1)
     }
 
     func testBatchImportImportsTextFilesAndReportsFailures() async throws {

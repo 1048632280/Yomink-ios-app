@@ -7,6 +7,7 @@ struct GRDBLibraryRepository: LibraryRepository {
     var databaseMaintenance: DatabaseMaintenance? { database.maintenance }
     var bookInsertions: BookInsertions { database.bookInsertions }
     var readerWrites: ReaderWriteQueue { database.readerWrites }
+    var pickerWrites: RandomPickerWrites { database.pickerWrites }
     private static let settingsLogger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "Yomink",
         category: "AppSettings"

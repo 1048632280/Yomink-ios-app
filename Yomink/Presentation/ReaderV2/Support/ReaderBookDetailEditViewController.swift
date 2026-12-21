@@ -16,7 +16,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
     private var introHeightConstraint: NSLayoutConstraint!
     private var isSaving = false
     private var availableTagNames: [UUID: String] = [:]
-    private var selectedTagIDs: Set<UUID> = []
+    private let tagSelection = BookTagSelection()
     private var hasLoadedTags = false
     private var isLoadingTags = false
     private var originalTagIDs: Set<UUID> = []
@@ -76,7 +76,9 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
         }
         // 入场前完成简介高度与滚动状态，避免首帧先露出末尾再回到顶部。
         UIView.performWithoutAnimation { view.layoutIfNeeded() }
-        if !hasLoadedTags, isViewLoaded {
+        if hasLoadedTags {
+            updateTagsButtonTitle()
+        } else if isViewLoaded {
             loadTags()
         }
     }
@@ -119,7 +121,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
         return (titleTextField.text ?? "") != book.title
             || (authorTextField.text ?? "") != (book.author ?? "")
             || introTextView.text != (book.intro ?? "")
-            || (hasLoadedTags && selectedTagIDs != originalTagIDs)
+            || (hasLoadedTags && tagSelection.ids != originalTagIDs)
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -451,20 +453,12 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
         guard !isSaving else { return }
         guard hasLoadedTags else { loadTags(); return }
         let navigationActions = BookTagPickerNavigationActions()
-        let picker = ReaderBookTagPickerHostView(
+        let picker = BookTagPickerPage(
             repository: repository,
-            initialSelectedTagIDs: selectedTagIDs,
-            navigationActions: navigationActions,
-            onSelectionChanged: { [weak self] nextValue in
-                guard let self else {
-                    return
-                }
-                self.selectedTagIDs = nextValue
-                self.updateTagsButtonTitle()
-            },
-            onCatalogChanged: { [weak self] in
-                self?.loadAvailableTags()
-            }
+            selection: tagSelection,
+            onCatalogChanged: { [weak self] tag in self?.availableTagNames[tag.id] = tag.name },
+            navigationChrome: .system,
+            navigationActions: navigationActions
         )
         let hostingController = UIHostingController(rootView: picker)
         hostingController.title = NSLocalizedString("tags.select.title", comment: "")
@@ -476,11 +470,22 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
             action: #selector(BookTagPickerNavigationActions.createTagButtonTapped)
         )
         navigationActions.createButton = hostingController.navigationItem.rightBarButtonItem
-        navigationController?.pushViewController(hostingController, animated: true)
+        // 独立的标签导航无法通过长按返回菜单越过编辑器，创建完成前也不允许关闭。
+        let navigation = UINavigationController(rootViewController: hostingController)
+        navigation.modalPresentationStyle = .fullScreen
+        let done = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(finishPickingTags))
+        hostingController.navigationItem.leftBarButtonItem = done
+        navigationActions.doneButton = done
+        present(navigation, animated: true)
+    }
+
+    @objc private func finishPickingTags() {
+        guard !tagSelection.isSaving else { return }
+        dismiss(animated: true)
     }
 
     @objc private func saveButtonTapped() {
-        guard hasLoadedTags, !isSaving else { return }
+        guard hasLoadedTags, !isSaving, let selected = tagSelection.submissionIDs else { return }
         // 先提交输入法中仍在组合的文字，再读取并校验本次保存的字段。
         view.endEditing(true)
         let title = titleTextField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -489,7 +494,7 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
         updateSaveButton()
         let author = authorTextField.text
         let intro = introTextView.text
-        let tagIDs = selectedTagIDs == originalTagIDs ? nil : selectedTagIDs
+        let tagIDs = selected == originalTagIDs ? nil : selected
 
         Task { [weak self] in
             guard let self else {
@@ -562,8 +567,8 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
                     for tag in bookTags {
                         self.availableTagNames[tag.id] = tag.name
                     }
-                    self.selectedTagIDs = Set(bookTags.map(\.id))
-                    self.originalTagIDs = self.selectedTagIDs
+                    self.tagSelection.ids = Set(bookTags.map(\.id))
+                    self.originalTagIDs = self.tagSelection.ids
                     self.isLoadingTags = false
                     self.hasLoadedTags = true
                     self.tagsButton.isEnabled = true
@@ -582,39 +587,15 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
         }
     }
 
-    private func loadAvailableTags() {
-        let repository = repository
-        Task { [weak self] in
-            do {
-                let usages = try await repository.fetchTagsWithUsage()
-                await MainActor.run {
-                    guard let self else {
-                        return
-                    }
-                    self.availableTagNames = Dictionary(
-                        uniqueKeysWithValues: usages.map { usage in
-                            (usage.id, usage.tag.name)
-                        }
-                    )
-                    self.updateTagsButtonTitle()
-                }
-            } catch {
-                await MainActor.run {
-                    self?.showError(error)
-                }
-            }
-        }
-    }
-
     private func updateTagsButtonTitle() {
         let title: String
-        let names = selectedTagIDs.compactMap { availableTagNames[$0] }.sorted {
+        let names = tagSelection.ids.compactMap { availableTagNames[$0] }.sorted {
             $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
         }
-        if selectedTagIDs.isEmpty {
+        if tagSelection.ids.isEmpty {
             title = NSLocalizedString("tags.none", comment: "")
         } else if names.isEmpty {
-            title = String(format: NSLocalizedString("tags.selected.count", comment: ""), selectedTagIDs.count)
+            title = String(format: NSLocalizedString("tags.selected.count", comment: ""), tagSelection.ids.count)
         } else {
             let visibleNames = names.prefix(3).joined(separator: ", ")
             title = names.count <= 3 ? visibleNames : String(
@@ -637,44 +618,5 @@ final class ReaderBookDetailEditViewController: UIViewController, UITextViewDele
             alert.addAction(UIAlertAction(title: NSLocalizedString("common.ok", comment: ""), style: .default))
         }
         present(alert, animated: true)
-    }
-}
-
-private struct ReaderBookTagPickerHostView: View {
-    let repository: any BookDetailsRepository
-    let navigationActions: BookTagPickerNavigationActions
-    let onSelectionChanged: (Set<UUID>) -> Void
-    let onCatalogChanged: () -> Void
-
-    @State private var selectedTagIDs: Set<UUID>
-
-    init(
-        repository: any BookDetailsRepository,
-        initialSelectedTagIDs: Set<UUID>,
-        navigationActions: BookTagPickerNavigationActions,
-        onSelectionChanged: @escaping (Set<UUID>) -> Void,
-        onCatalogChanged: @escaping () -> Void
-    ) {
-        self.repository = repository
-        self.navigationActions = navigationActions
-        self.onSelectionChanged = onSelectionChanged
-        self.onCatalogChanged = onCatalogChanged
-        _selectedTagIDs = State(initialValue: initialSelectedTagIDs)
-    }
-
-    var body: some View {
-        BookTagPickerPage(
-            repository: repository,
-            selectedTagIDs: $selectedTagIDs,
-            onCatalogChanged: onCatalogChanged,
-            navigationChrome: .system,
-            navigationActions: navigationActions
-        )
-        .onChange(of: selectedTagIDs) { nextValue in
-            onSelectionChanged(nextValue)
-        }
-        .onDisappear {
-            onSelectionChanged(selectedTagIDs)
-        }
     }
 }

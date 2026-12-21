@@ -111,6 +111,12 @@ final class ReaderV2MenuView: UIView {
         return containsInteractiveContent(at: point)
     }
 
+    func setPreferencesReady(_ ready: Bool) {
+        for button in [settingsButton, darkModeButton, moreContentFilterButton, morePageTouchAreasButton] {
+            button.isEnabled = ready
+        }
+    }
+
     func configure(bookTitle: String) {
         titleLabel.text = bookTitle
     }

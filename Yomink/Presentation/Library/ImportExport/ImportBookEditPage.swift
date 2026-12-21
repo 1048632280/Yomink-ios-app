@@ -14,7 +14,7 @@ struct ImportBookEditPage: View {
     @State private var title: String
     @State private var author: String
     @State private var intro: String
-    @State private var selectedTagIDs: Set<UUID> = []
+    @StateObject private var tagSelection = BookTagSelection()
     @State private var isImporting = false
     @State private var activeAlert: ImportEditAlert?
     @State private var activeField: ImportField?
@@ -59,15 +59,23 @@ struct ImportBookEditPage: View {
                 Button("import.action") {
                     startImport()
                 }
-                .disabled(isImporting)
+                .disabled(isImporting || tagSelection.isSaving)
             }
+        }
+        .onChange(of: tagSelection.errorMessage) { message in
+            guard activeField != .tags, let message else { return }
+            tagSelection.errorMessage = nil
+            activeAlert = .error(message)
         }
         .alert(item: $activeAlert) { alert in
             switch alert {
-            case let .duplicate(book):
-                return Alert(title: Text("import.duplicate.title"), message: Text("import.duplicate.message"),
+            case let .existing(book, restored):
+                return Alert(title: restored ? Text("import.restored.title") : Text("import.duplicate.title"),
+                    message: restored ? Text("import.restored.message") : Text("import.duplicate.message"),
                     primaryButton: .default(Text("import.duplicate.openExisting")) { onOpenExistingBook(book) },
-                    secondaryButton: .cancel(Text("import.duplicate.cancel")))
+                    secondaryButton: .cancel(restored ? Text("common.done") : Text("import.duplicate.cancel")) {
+                        if restored { onImported() }
+                    })
             case let .error(message):
                 return Alert(title: Text("import.error.title"), message: Text(verbatim: message),
                     dismissButton: .default(Text("common.ok")))
@@ -92,6 +100,7 @@ struct ImportBookEditPage: View {
                 metadataButton(.author, title: "import.field.author", value: author)
                 metadataButton(.intro, title: "import.field.intro", value: intro)
                 metadataButton(.tags, title: "tags.field.title", value: selectedTagsSummary)
+                    .disabled(tagSelection.isSaving)
             }
         }
         .background {
@@ -105,7 +114,7 @@ struct ImportBookEditPage: View {
                 ImportMetadataFieldEditor(title: "import.field.intro", text: $intro)
             } label: { EmptyView() }
             NavigationLink(tag: ImportField.tags, selection: $activeField) {
-                BookTagPickerPage(repository: repository, selectedTagIDs: $selectedTagIDs)
+                BookTagPickerPage(repository: repository, selection: tagSelection)
             } label: { EmptyView() }
         }
     }
@@ -140,12 +149,11 @@ struct ImportBookEditPage: View {
     }
 
     private func startImport() {
-        guard !isImporting else {
+        guard !isImporting, let tagIDsToApply = tagSelection.submissionIDs else {
             return
         }
 
         isImporting = true
-        let tagIDsToApply = selectedTagIDs
         let metadata = ImportBookMetadata(
             title: title,
             author: author,
@@ -161,7 +169,12 @@ struct ImportBookEditPage: View {
                 case let .duplicate(existingBook):
                     try Task.checkCancellation()
                     isImporting = false
-                    activeAlert = .duplicate(existingBook)
+                    activeAlert = .existing(existingBook, restored: false)
+                case let .restored(book):
+                    onCommitted()
+                    try Task.checkCancellation()
+                    isImporting = false
+                    activeAlert = .existing(book, restored: true)
                 case .imported:
                     // 事务已经落库。即使页面刚离场，书架也应收到提交事件，只有导航需要检查取消。
                     onCommitted()
@@ -187,13 +200,13 @@ struct ImportBookEditPage: View {
     }
 
     private var selectedTagsSummary: String {
-        guard !selectedTagIDs.isEmpty else {
+        guard !tagSelection.ids.isEmpty else {
             return ""
         }
 
         return String(
             format: NSLocalizedString("tags.selected.count", comment: ""),
-            selectedTagIDs.count
+            tagSelection.ids.count
         )
     }
 }
@@ -201,11 +214,11 @@ struct ImportBookEditPage: View {
 private enum ImportField: Hashable { case title, author, intro, tags }
 
 private enum ImportEditAlert: Identifiable {
-    case duplicate(Book)
+    case existing(Book, restored: Bool)
     case error(String)
     var id: String {
         switch self {
-        case let .duplicate(book): return "duplicate-" + book.id.uuidString
+        case let .existing(book, restored): return (restored ? "restored-" : "duplicate-") + book.id.uuidString
         case let .error(message): return "error-" + message
         }
     }

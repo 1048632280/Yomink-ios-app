@@ -141,7 +141,8 @@ extension ReadingProgress {
             bookID: bookID,
             chapterID: chapterIDString.flatMap(UUID.init(uuidString:)),
             chapterOffset: row["chapterOffset"],
-            globalProgress: row["globalProgress"]
+            globalProgress: row["globalProgress"],
+            replacementOffset: row["replacementOffset"]
         )
     }
 }
@@ -166,6 +167,7 @@ extension Bookmark {
             bookID: bookID,
             chapterID: chapterIDString.flatMap(UUID.init(uuidString:)),
             offset: row["offset"],
+            replacementOffset: row["replacementOffset"],
             preview: row["preview"],
             createdAt: createdAt
         )

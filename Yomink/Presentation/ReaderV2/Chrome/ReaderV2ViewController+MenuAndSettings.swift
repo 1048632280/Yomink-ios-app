@@ -66,6 +66,7 @@ extension ReaderV2ViewController {
 
     func configureSettingsPanel() {
         settingsPanelView.translatesAutoresizingMaskIntoConstraints = false
+        settingsPanelView.onClose = { [weak self] in self?.closeReaderMenuOverlays(animated: true) }
         settingsPanelView.onChange = { [weak self] settings in
             self?.applyReaderSettings(settings)
         }
@@ -74,7 +75,8 @@ extension ReaderV2ViewController {
             settingsPanelView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             settingsPanelView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             settingsPanelView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            settingsPanelView.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor)
+            // 横屏与大字号下也保留点按收起区域。
+            settingsPanelView.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor, constant: 44)
         ])
         settingsPanelView.setSettings(readerSettings)
         settingsPanelView.applyMenuStyle()
@@ -102,8 +104,21 @@ extension ReaderV2ViewController {
         autoReadPanelView.applyMenuStyle()
     }
 
+    func resolvedReaderLayout() -> ReaderLayout {
+        // 全屏宿主忽略安全区时，仍需避开窗口的缺口和底部指示条。
+        var insets = view.safeAreaInsets
+        if let window = view.window {
+            insets.top = max(insets.top, window.safeAreaInsets.top)
+            insets.bottom = max(insets.bottom, window.safeAreaInsets.bottom)
+            insets.left = max(insets.left, window.safeAreaInsets.left)
+            insets.right = max(insets.right, window.safeAreaInsets.right)
+        }
+        return ReaderPageWidgetLayout.resolved(layout: ReaderThemeManager.layout(from: readerSettings),
+            size: view.bounds.size, safeArea: insets, visibility: readerSettings.widgetVisibility)
+    }
+
     func refreshSettingsProjection(previous: ReaderSettings? = nil) {
-        layout = ReaderThemeManager.layout(from: readerSettings)
+        layout = resolvedReaderLayout()
         if previous?.theme != readerSettings.theme {
             theme = ReaderThemeManager.theme(from: readerSettings)
             if readerSettings.theme != .dark { lastLightTheme = readerSettings.theme }
@@ -170,7 +185,10 @@ extension ReaderV2ViewController {
             activeContainer?.updateWidgetVisibility(normalizedSettings.widgetVisibility)
             if let currentPageModel { updatePageStatus(currentPageModel) }
         }
-        if needsRepagination {
+        let changesPageBounds = activeTurnPageType != .verticalContinuous
+            && previousLayout.contentRect(in: view.bounds) != layout.contentRect(in: view.bounds)
+        if needsRepagination || changesPageBounds {
+            lastPaginationSize = currentPaginationSize() ?? .zero
             reopenCurrentPageAfterSettingsChange(record: currentRecord)
         } else if layout != previousLayout {
             activeContainer?.updateWidgetLayout(layout)
@@ -220,7 +238,7 @@ extension ReaderV2ViewController {
         return ReaderRecord(
             chapterIndex: model.chapterIndex,
             progress: model.chapterProgress,
-            originalByteOffset: model.originalByteOffset
+            originalByteOffset: model.originalByteOffset, replacementOffset: model.replacementOffset
         )
     }
 
@@ -298,14 +316,19 @@ extension ReaderV2ViewController {
     }
 
     func updateBookmarkState(model: ReaderPageModel, progress: ReadingProgress) {
-        let lineRange = (activeContainer as? ReaderScrollContainer)?.topVisibleOriginalByteRange(for: model)
+        let lineRange = (activeContainer as? ReaderScrollContainer)?.topVisibleDisplayRange(for: model)
         currentBookmark = bookmarks.lazy.filter { [self] bookmark in
             guard bookmark.chapterID == progress.chapterID else { return false }
             if activeTurnPageType == .verticalContinuous {
-                return bookmark.offset == Int(progress.chapterOffset) || lineRange?.contains(bookmark.offset) == true
+                if bookmark.offset == Int(progress.chapterOffset), bookmark.replacementOffset == progress.replacementOffset {
+                    return true
+                }
+                guard let lineRange, let map = pagination.cache[model.chapterIndex]?.positionMap else { return false }
+                return lineRange.contains(map.visibleIndex(forOriginalByteOffset: bookmark.offset,
+                                                            replacementOffset: bookmark.replacementOffset))
             }
             guard let result = pagination.cache[model.chapterIndex] else { return false }
-            return result.containsBookmark(offset: bookmark.offset, onPage: model.pageIndex)
+            return result.containsBookmark(offset: bookmark.offset, replacementOffset: bookmark.replacementOffset, onPage: model.pageIndex)
         }.min { abs($0.offset - Int(progress.chapterOffset)) < abs($1.offset - Int(progress.chapterOffset)) }
         menuView.updateBookmark(isBookmarked: currentBookmark != nil)
     }
@@ -315,7 +338,8 @@ extension ReaderV2ViewController {
               result.pages.indices.contains(model.pageIndex) else {
             return NSLocalizedString("reader.bookmark.preview.empty", comment: "")
         }
-        let preview = result.bookmarkPreview(pageIndex: model.pageIndex, originalByteOffset: model.originalByteOffset)
+        let preview = result.bookmarkPreview(pageIndex: model.pageIndex, originalByteOffset: model.originalByteOffset,
+                                             replacementOffset: model.replacementOffset)
         return preview.isEmpty
             ? NSLocalizedString("reader.bookmark.preview.empty", comment: "")
             : preview
@@ -363,6 +387,7 @@ extension ReaderV2ViewController {
             animated: true
         )
         setAutoReadPanelVisible(false, animated: true)
+        settingsPanelView.showActivePageMode(activeTurnPageType)
         settingsPanelView.setPanelVisible(true, animated: true)
         updateSystemAppearance()
     }

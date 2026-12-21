@@ -212,6 +212,40 @@ final class LibraryShelfTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testListAndGridApplyPendingInsertionWhenTouchEndsWithoutDragging() async throws {
+        let list = ShelfInteractionTestListController()
+        let grid = ShelfInteractionTestGridController()
+        let first = makeBookFixture().book
+        let second = makeBookFixture().book
+        func render(_ books: [Book]) {
+            list.render(BookShelfList(books: books, isSelecting: false, selectedIDs: [], isBusy: false,
+                allowsSelection: true, isFavorites: false, rowContent: { AnyView(Text($0.title)) },
+                onOpen: { _ in }, onToggleSelection: { _ in }, onBeginSelection: { _ in },
+                onDelete: { _ in }, onPin: { _ in }, positionContext: "all"))
+            grid.render(BookShelfGrid(books: books, positionContext: "all"))
+        }
+        render([first])
+        let table = try XCTUnwrap(list.tableView as? ShelfInteractionTestTable)
+        let collection = try XCTUnwrap(grid.collectionView as? ShelfGridInteractionTestCollection)
+        let listTouch = try XCTUnwrap(table.gestureRecognizers?.compactMap { $0 as? BookShelfTouchObserver }.first)
+        let gridTouch = try XCTUnwrap(collection.gestureRecognizers?.compactMap { $0 as? BookShelfTouchObserver }.first)
+        try await waitForImportUI { table.numberOfRows(inSection: 0) == 1 && collection.numberOfItems(inSection: 0) == 1 }
+        table.simulatesTracking = true
+        collection.simulatesTracking = true
+        render([second, first])
+        // 初次快照的完成回调也会唤醒更新，先确认这批插入确实在等待触摸结束。
+        try await waitForImportUI { listTouch.onFinish != nil && gridTouch.onFinish != nil }
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
+        XCTAssertEqual(collection.numberOfItems(inSection: 0), 1)
+        // 仅模拟触摸复位，不再发出滚动、减速结束或重新渲染信号。
+        table.simulatesTracking = false
+        collection.simulatesTracking = false
+        listTouch.reset()
+        gridTouch.reset()
+        try await waitForImportUI { table.numberOfRows(inSection: 0) == 2 && collection.numberOfItems(inSection: 0) == 2 }
+    }
+
+    @MainActor
     func testShelfUpdatesWaitForDraggingDecelerationAndSwipeAndKeepNewestContext() async throws {
         let first = makeBookFixture().book
         let second = Book(id: UUID(), title: "第二本", author: nil, intro: nil, fileName: "second.txt",
@@ -1027,6 +1061,8 @@ private final class ShelfInteractionTestGridController: BookShelfGridController 
 
 @MainActor
 private final class ShelfInteractionTestTable: UITableView {
+    var simulatesTracking = false
+    override var isTracking: Bool { simulatesTracking || super.isTracking }
     var simulatesDragging = false
     var simulatesDecelerating = false
     override var isDragging: Bool { simulatesDragging || super.isDragging }

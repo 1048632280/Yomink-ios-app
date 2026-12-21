@@ -51,6 +51,7 @@ struct ImportBatchSummary: Equatable, Sendable {
     var totalCount: Int
     var importedCount: Int
     var duplicateCount: Int
+    var restoredCount: Int = 0
     var failures: [ImportBatchFailure]
     // 目录枚举错误不代表单本失败，未知的子项数也不计入总书数。
     var scanFailures: [ImportBatchFailure] = []
@@ -91,6 +92,7 @@ actor ImportBatchCheckpoint {
             switch result {
             case .imported: summary.importedCount += 1
             case .duplicate: summary.duplicateCount += 1
+            case .restored: summary.restoredCount += 1
             }
         }
         if let failure { summary.failures.append(failure) }

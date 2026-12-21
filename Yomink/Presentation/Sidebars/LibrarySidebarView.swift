@@ -79,24 +79,29 @@ struct LibrarySidebarView: View {
     }
 
     private var displayControls: some View {
-        VStack(spacing: 0) {
+        let nextSort = settings.sortOrder.toggleTarget
+        let nextMode = settings.viewMode.toggleTarget
+        let sortTitle = nextSort.sidebarTitle(for: selectedScope)
+        return VStack(spacing: 0) {
             Button {
-                toggleSortOrder()
+                var next = settings
+                next.sortOrder = nextSort
+                onSettingsChanged(next)
             } label: {
-                SidebarItemRow(
-                    localizedTitle: sortOrderSidebarTitle
-                )
+                SidebarItemRow(localizedTitle: sortTitle)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(Text("sidebar.sort.switchTo \(Text(sortTitle))"))
 
             Button {
-                toggleViewMode()
+                var next = settings
+                next.viewMode = nextMode
+                onSettingsChanged(next)
             } label: {
-                SidebarItemRow(
-                    localizedTitle: settings.viewMode.toggleTargetTitle
-                )
+                SidebarItemRow(localizedTitle: nextMode.modeTitle)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(Text("sidebar.view.switchTo \(Text(nextMode.modeTitle))"))
         }
         .background(SidebarStyle.background, ignoresSafeAreaEdges: [])
     }
@@ -116,28 +121,8 @@ struct LibrarySidebarView: View {
             .frame(height: SidebarStyle.groupHeaderHeight)
     }
 
-    private var sortOrderSidebarTitle: LocalizedStringKey {
-        if selectedScope == .favorites,
-           settings.sortOrder == .importedAt {
-            return "library.sort.favoriteAt"
-        }
-        return settings.sortOrder.sidebarTitle
-    }
-
     private func title(_ name: String, count: Int) -> String {
         String(format: NSLocalizedString("sidebar.groupWithCount", comment: ""), name, count)
-    }
-
-    private func toggleViewMode() {
-        var next = settings
-        next.viewMode = settings.viewMode == .list ? .grid : .list
-        onSettingsChanged(next)
-    }
-
-    private func toggleSortOrder() {
-        var next = settings
-        next.sortOrder = settings.sortOrder == .lastReadAt ? .importedAt : .lastReadAt
-        onSettingsChanged(next)
     }
 }
 
@@ -213,13 +198,10 @@ extension LibrarySettings.SortOrder {
         }
     }
 
-    var sidebarTitle: LocalizedStringKey {
-        switch self {
-        case .importedAt:
-            return "library.sort.importedAt"
-        case .lastReadAt:
-            return "library.sort.lastReadAt"
-        }
+    var toggleTarget: Self { self == .lastReadAt ? .importedAt : .lastReadAt }
+
+    func sidebarTitle(for scope: LibraryScope) -> LocalizedStringKey {
+        scope == .favorites && self == .importedAt ? "library.sort.favoriteAt" : localizedTitle
     }
 }
 
@@ -233,12 +215,9 @@ extension LibrarySettings.ViewMode {
         }
     }
 
-    var toggleTargetTitle: LocalizedStringKey {
-        switch self {
-        case .list:
-            return "settings.viewMode.gridMode"
-        case .grid:
-            return "settings.viewMode.listMode"
-        }
+    var toggleTarget: Self { self == .list ? .grid : .list }
+
+    var modeTitle: LocalizedStringKey {
+        self == .list ? "settings.viewMode.listMode" : "settings.viewMode.gridMode"
     }
 }

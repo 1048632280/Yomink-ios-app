@@ -4,6 +4,7 @@ struct PreviewLibraryRepository: LibraryRepository {
     var databaseMaintenance: DatabaseMaintenance? { nil }
     let bookInsertions = BookInsertions()
     let readerWrites = ReaderWriteQueue()
+    let pickerWrites = RandomPickerWrites()
 
     func fetchGroupCounts() async throws -> LibraryCounts { LibraryCounts(ungrouped: 1) }
 
@@ -208,6 +209,7 @@ struct PreviewLibraryRepository: LibraryRepository {
         bookID: UUID,
         chapterID: UUID?,
         offset: Int,
+        replacementOffset: Int = 0,
         preview: String
     ) async throws -> Bookmark {
         Bookmark(
@@ -215,6 +217,7 @@ struct PreviewLibraryRepository: LibraryRepository {
             bookID: bookID,
             chapterID: chapterID,
             offset: offset,
+            replacementOffset: replacementOffset,
             preview: preview,
             createdAt: Date()
         )

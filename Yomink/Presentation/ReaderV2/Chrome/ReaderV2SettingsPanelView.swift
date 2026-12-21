@@ -47,6 +47,23 @@ final class ReaderV2SettingsPanelView: UIView {
     private var isAnimatingPanel = false
 
     var onChange: ((ReaderSettings) -> Void)?
+    var onClose: (() -> Void)?
+
+    override func accessibilityPerformEscape() -> Bool {
+        guard isPanelVisible, let onClose else { return false }
+        onClose()
+        return true
+    }
+
+    func showActivePageMode(_ type: ReaderTurnPageType) {
+        let mode: ReaderSettings.PageMode
+        switch type {
+        case .horizontalScroll: mode = .paged
+        case .verticalContinuous: mode = .scroll
+        case .pageCurl: mode = .curl
+        }
+        pageModeControl.selectedSegmentIndex = ReaderSettings.PageMode.allCases.firstIndex(of: mode) ?? 0
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)

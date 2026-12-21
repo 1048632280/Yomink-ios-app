@@ -1,10 +1,28 @@
 import Foundation
 import SwiftUI
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 enum BookShelfInteraction {
     static let selectionPressDuration: TimeInterval = 0.3
     static let reorderAnimation = Animation.easeInOut(duration: 0.32)
+}
+
+/// 原地抬手不会触发拖动结束。仅观察触摸结束和取消，不识别手势或干涉系统点击。
+final class BookShelfTouchObserver: UIGestureRecognizer {
+    var onFinish: (() -> Void)?
+
+    override func canPrevent(_ other: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
+
+    override func reset() {
+        super.reset()
+        onFinish?()
+        onFinish = nil
+    }
 }
 
 /// 自定义多选长按不等待系统上下文菜单的长按失败；滚动平移仍可正常取消本识别器。

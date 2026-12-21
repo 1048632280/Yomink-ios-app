@@ -3,7 +3,7 @@ import Foundation
 struct ReaderRecordBridge: Sendable {
     let chapters: [Chapter]
 
-    func record(chapterID: UUID, offset: Int) -> ReaderRecord? {
+    func record(chapterID: UUID, offset: Int, replacementOffset: Int = 0) -> ReaderRecord? {
         guard let index = chapters.firstIndex(where: { $0.id == chapterID }) else {
             return nil
         }
@@ -13,12 +13,12 @@ struct ReaderRecordBridge: Sendable {
                 offset: offset,
                 byteLength: chapters[index].byteLength
             ),
-            originalByteOffset: offset
+            originalByteOffset: offset, replacementOffset: replacementOffset
         )
     }
 
     func record(from target: ReaderContentTarget) -> ReaderRecord? {
-        record(chapterID: target.chapterID, offset: target.offset)
+        record(chapterID: target.chapterID, offset: target.offset, replacementOffset: target.replacementOffset)
     }
 
     private static func progress(offset: Int, byteLength: Int) -> Double {

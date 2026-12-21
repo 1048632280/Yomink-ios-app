@@ -2,6 +2,13 @@ import UIKit
 
 extension ReaderV2ViewController {
 
+    private func applyBookmarkChange(_ change: ReaderBookmarkChange) {
+        guard !sessionEnded else { return }
+        if case .failed(let error) = change { showError(error); return }
+        bookmarks = change.applying(to: bookmarks)
+        updateBookmarkState()
+    }
+
     func showContents() {
         guard chapters.isEmpty == false else {
             return
@@ -9,13 +16,10 @@ extension ReaderV2ViewController {
         let listViewController = ReaderContentsViewController(
             bookID: book.id,
             repository: repository,
-            chapters: chapters,
+            chapters: displayedChapters,
             selectedChapterIndex: selectedChapterIndex(),
             initialBookmarks: bookmarks,
-            onBookmarksChanged: { [weak self] bookmarks in
-                self?.bookmarks = bookmarks
-                self?.updateBookmarkState()
-            }
+            onBookmarksChanged: { [weak self] change in self?.applyBookmarkChange(change) }
         ) { [weak self] target in
             guard let self else {
                 return
@@ -51,7 +55,7 @@ extension ReaderV2ViewController {
         let detailViewController = ReaderBookDetailViewController(
             book: book,
             repository: repository,
-            chapters: chapters,
+            chapters: displayedChapters,
             selectedChapterIndex: selectedChapterIndex(),
             initialBookmarks: bookmarks,
             onBookUpdated: { [weak self] updatedBook in
@@ -60,11 +64,9 @@ extension ReaderV2ViewController {
                 }
                 self.book = updatedBook
                 self.menuView.configure(bookTitle: updatedBook.title)
+                (self.activeContainer as? ReaderPageContainer)?.updateBookTitle(updatedBook.title)
             },
-            onBookmarksChanged: { [weak self] bookmarks in
-                self?.bookmarks = bookmarks
-                self?.updateBookmarkState()
-            },
+            onBookmarksChanged: { [weak self] change in self?.applyBookmarkChange(change) },
             onSelectCatalogTarget: { [weak self] target in
                 guard let self else {
                     return
@@ -76,6 +78,7 @@ extension ReaderV2ViewController {
     }
 
     func showFilterRules(initialSource: String?) {
+        guard settingsModel != nil, !sessionEnded else { return }
         let filterViewController = ReaderFilterRulesViewController(
             bookID: book.id,
             repository: repository,
@@ -96,6 +99,8 @@ extension ReaderV2ViewController {
     }
 
     func showPageTouchAreas() {
+        guard settingsModel != nil, !sessionEnded else { return }
+        let originalMap = readerSettings.touchAreaMap
         let viewController = ReaderPageTouchAreasViewController(settings: readerSettings,
             onStatusBarHiddenChange: { [weak self] hidden in
                 guard let self else { return }
@@ -105,7 +110,10 @@ extension ReaderV2ViewController {
                 setNeedsStatusBarAppearanceUpdate()
                 navigationController?.setNeedsStatusBarAppearanceUpdate()
             }, onSave: { [weak self] settings in
-                self?.applyReaderSettings(settings)
+                guard let self, settings.touchAreaMap != originalMap else { return }
+                var next = self.readerSettings
+                next.touchAreaMap = settings.touchAreaMap
+                self.applyReaderSettings(next)
             })
         pushReaderPage(viewController)
     }

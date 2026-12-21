@@ -5,12 +5,15 @@ final class ImportService {
     enum ImportResult: Sendable {
         case imported(Book)
         case duplicate(Book)
+        case restored(Book)
     }
 
     enum ImportError: LocalizedError, Equatable {
         case unsupportedFileType
         case cannotReadFile
         case cannotWriteUTF8Content
+        case existingUnavailable
+        case cannotRestore
         case emptyContent
         case downloadTimedOut
 
@@ -22,6 +25,10 @@ final class ImportService {
                 return NSLocalizedString("import.error.cannotReadFile", comment: "")
             case .cannotWriteUTF8Content:
                 return NSLocalizedString("import.error.cannotWriteUTF8Content", comment: "")
+            case .existingUnavailable:
+                return NSLocalizedString("import.error.existingUnavailable", comment: "")
+            case .cannotRestore:
+                return NSLocalizedString("import.error.cannotRestore", comment: "")
             case .emptyContent:
                 return NSLocalizedString("import.error.emptyContent", comment: "")
             case .downloadTimedOut:
@@ -69,7 +76,7 @@ final class ImportService {
         let decoded = try await readSource(sourceURL, alreadyAvailable: alreadyAvailable)
         try Task.checkCancellation()
         if let existing = try await contentHashIndex.existingBook(for: decoded.hash) {
-            return .duplicate(existing)
+            return try await handleDuplicate(existing, data: decoded.content.utf8Data)
         }
         let fileStore = fileStore
         let indexer = chapterIndexer
@@ -104,8 +111,22 @@ final class ImportService {
             committed = true
             return .imported(book)
         } catch LibraryRepositoryError.duplicateBookContent(let existing) {
-            return .duplicate(existing)
+            return try await handleDuplicate(existing, data: decoded.content.utf8Data)
         }
+    }
+
+    private func handleDuplicate(_ book: Book, data: Data) async throws -> ImportResult {
+        let store = fileStore
+        let restored = try await Self.runInBackground {
+            do { return try store.restoreBookContentIfNeeded(book, data: data) }
+            catch is CancellationError { throw CancellationError() }
+            catch AppFileStore.StoreError.cannotRestoreContent { throw ImportError.cannotRestore }
+            catch { throw ImportError.existingUnavailable }
+        }
+        guard restored else { return .duplicate(book) }
+        // 恢复正文也会改变磁盘占用，复用书架的存储统计刷新。
+        await libraryRepository.bookInsertions.publish()
+        return .restored(book)
     }
 
     // 内外导入共用轻量预览：只验证文件访问，不能在显示表单前解码或分章。
@@ -167,9 +188,10 @@ final class ImportService {
             try await downloads.download(urls[index])
         }, importFile: { index, preparationFailure in
             let sourceURL = Self.readableSourceURL(urls[index])
+            let displayPath = Self.batchDisplayPath(for: urls[index], in: directoryURL)
             var result: ImportResult?
             var failure = preparationFailure.map {
-                ImportBatchFailure(fileName: Self.sourceFileName(from: sourceURL), errorDescription: $0)
+                ImportBatchFailure(fileName: displayPath, errorDescription: $0)
             }
             if failure == nil {
                 do {
@@ -183,7 +205,7 @@ final class ImportService {
                     throw CancellationError()
                 } catch {
                     try Task.checkCancellation()
-                    failure = ImportBatchFailure(fileName: Self.sourceFileName(from: sourceURL), errorDescription: error.localizedDescription)
+                    failure = ImportBatchFailure(fileName: displayPath, errorDescription: error.localizedDescription)
                 }
             }
             // 单本事务成功后先按文件标识记账，后续取消不能抹掉已提交的结果。
@@ -226,8 +248,7 @@ final class ImportService {
                     return false
                 }
                 // 目录枚举和属性读取可能对同一项重复报错，按相对路径只报告一次。
-                let name = components.starts(with: root)
-                    ? components.dropFirst(root.count).joined(separator: "/") : url.lastPathComponent
+                let name = Self.batchDisplayPath(for: url, in: directoryURL)
                 if failedPaths.insert(name).inserted {
                     failures.append(ImportBatchFailure(fileName: name, errorDescription: error.localizedDescription))
                 }
@@ -392,15 +413,16 @@ final class ImportService {
         return title.isEmpty ? NSLocalizedString("book.untitled", comment: "") : title
     }
 
+    static func batchDisplayPath(for url: URL, in directory: URL) -> String {
+        let source = readableSourceURL(url)
+        let root = directory.standardizedFileURL.pathComponents
+        let path = source.standardizedFileURL.pathComponents
+        guard path.count > root.count, path.starts(with: root) else { return source.lastPathComponent }
+        return path.dropFirst(root.count).joined(separator: "/")
+    }
+
     private static func sourceFileName(from url: URL) -> String {
-        var fileName = url.lastPathComponent
-        if url.pathExtension.lowercased() == "icloud" {
-            fileName = url.deletingPathExtension().lastPathComponent
-            if fileName.hasPrefix(".") {
-                fileName.removeFirst()
-            }
-        }
-        return fileName
+        readableSourceURL(url).lastPathComponent
     }
 
     static func generatedIntro(from text: String, chapter: ImportedChapterDraft) -> String? {

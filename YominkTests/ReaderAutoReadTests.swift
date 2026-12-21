@@ -332,6 +332,8 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
         XCTAssertEqual(savedOffset, Int64(expected), "恢复失败后拖动和后台保存不能再被旧恢复锚点阻断")
         XCTAssertTrue(reader.children.contains { $0 is ReaderScrollContainer }, "回前台不能自动跳回失败前的陈旧位置")
         let settings = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? ReaderV2SettingsPanelView }.first)
+        XCTAssertEqual(settings.pageModeControl.selectedSegmentIndex,
+                       try XCTUnwrap(ReaderSettings.PageMode.allCases.firstIndex(of: .scroll)))
         settings.pageModeControl.selectedSegmentIndex = try XCTUnwrap(ReaderSettings.PageMode.allCases.firstIndex(of: .paged))
         settings.pageModeControl.sendActions(for: .valueChanged)
         try await waitForImportUI {
@@ -410,6 +412,8 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
         scroll.notifyVisiblePageFromAutoRead()
         _ = scroll.onLoadChapter?(1)
         try await waitForImportUI { reader.pagination.failures[next] != nil }
+        XCTAssertFalse(reader.isApplicationActive)
+        XCTAssertTrue(reader.autoReadController.isPausedForBackground)
         XCTAssertNil(reader.presentedViewController, "后台失败不能弹出阅读错误框")
         XCTAssertTrue(reader.isAutoReading, "后台只记录错误，前台触底再停止")
         NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)

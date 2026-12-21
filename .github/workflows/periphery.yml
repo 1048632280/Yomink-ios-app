@@ -76,6 +76,7 @@ jobs:
             -project Yomink.xcodeproj \
             -scheme Yomink \
             -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
+            -onlyUsePackageVersionsFromResolvedFile \
             -configuration Debug \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath build/PeripheryDerivedData \

@@ -8,7 +8,7 @@ final class ReaderBookDetailViewController: UIViewController {
     private let chapters: [Chapter]
     private let selectedChapterIndex: Int
     private let onBookUpdated: (Book) -> Void
-    private let onBookmarksChanged: ([Bookmark]) -> Void
+    private let onBookmarksChanged: (ReaderBookmarkChange) -> Void
     private var bookmarks: [Bookmark]?
     private let onSelectCatalogTarget: (ReaderContentTarget) -> Void
     private let scrollView = UIScrollView()
@@ -25,7 +25,7 @@ final class ReaderBookDetailViewController: UIViewController {
         selectedChapterIndex: Int,
         initialBookmarks: [Bookmark]? = nil,
         onBookUpdated: @escaping (Book) -> Void,
-        onBookmarksChanged: @escaping ([Bookmark]) -> Void,
+        onBookmarksChanged: @escaping (ReaderBookmarkChange) -> Void,
         onSelectCatalogTarget: @escaping (ReaderContentTarget) -> Void
     ) {
         self.book = book
@@ -351,9 +351,9 @@ final class ReaderBookDetailViewController: UIViewController {
             chapters: chapters,
             selectedChapterIndex: selectedChapterIndex,
             initialBookmarks: bookmarks,
-            onBookmarksChanged: { [weak self] next in
-                self?.bookmarks = next
-                self?.onBookmarksChanged(next)
+            onBookmarksChanged: { [weak self, onBookmarksChanged] change in
+                if let self { self.bookmarks = change.applying(to: self.bookmarks ?? []) }
+                onBookmarksChanged(change)
             },
             onSelect: onSelectCatalogTarget
         )

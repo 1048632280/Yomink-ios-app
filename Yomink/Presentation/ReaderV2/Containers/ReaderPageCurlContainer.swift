@@ -53,6 +53,11 @@ final class ReaderPageCurlContainer: ReaderPageContainer {
         if colorChanged { invalidateBackPageImages() }
     }
 
+    override func updateBookTitle(_ title: String) {
+        super.updateBookTitle(title)
+        invalidateBackPageImages()
+    }
+
     override func updateWidgetLayout(_ layout: ReaderLayout) {
         super.updateWidgetLayout(layout)
         invalidateBackPageImages()

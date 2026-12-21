@@ -2,10 +2,28 @@ import Foundation
 import SwiftUI
 import UIKit
 
+/// 导入表单和详情编辑器各自持有选择状态，标签页返回后，创建结果仍写回原来的表单。
+@MainActor
+final class BookTagSelection: ObservableObject {
+    @Published var ids: Set<UUID> = []
+    @Published var isSaving = false
+    @Published var nameDraft = ""
+    @Published var errorMessage: String?
+
+    var submissionIDs: Set<UUID>? { isSaving ? nil : ids }
+}
+
+@MainActor
 final class BookTagPickerNavigationActions: NSObject {
     var beginCreatingTag: (() -> Void)?
     weak var createButton: UIBarButtonItem?
-    var isSaving = false { didSet { createButton?.isEnabled = !isSaving } }
+    weak var doneButton: UIBarButtonItem?
+    var isSaving = false {
+        didSet {
+            createButton?.isEnabled = !isSaving
+            doneButton?.isEnabled = !isSaving
+        }
+    }
 
     @objc func createTagButtonTapped() {
         guard !isSaving else { return }
@@ -20,27 +38,24 @@ enum BookTagPickerNavigationChrome: Equatable {
 
 struct BookTagPickerPage: View {
     let repository: any BookDetailsRepository
-    @Binding var selectedTagIDs: Set<UUID>
-    let onCatalogChanged: () -> Void
+    @ObservedObject var selection: BookTagSelection
+    let onCatalogChanged: (BookTag) -> Void
     let navigationChrome: BookTagPickerNavigationChrome
     let navigationActions: BookTagPickerNavigationActions?
 
     @StateObject private var catalog = TagCatalogModel()
     @State private var tagNameEditorPresented = false
     @State private var tagNameEditorID = UUID()
-    @State private var tagNameDraft = ""
-    @State private var errorMessage: String?
-    @State private var isSaving = false
 
     init(
         repository: any BookDetailsRepository,
-        selectedTagIDs: Binding<Set<UUID>>,
-        onCatalogChanged: @escaping () -> Void = {},
+        selection: BookTagSelection,
+        onCatalogChanged: @escaping (BookTag) -> Void = { _ in },
         navigationChrome: BookTagPickerNavigationChrome = .dedicated,
         navigationActions: BookTagPickerNavigationActions? = nil
     ) {
         self.repository = repository
-        _selectedTagIDs = selectedTagIDs
+        self.selection = selection
         self.onCatalogChanged = onCatalogChanged
         self.navigationChrome = navigationChrome
         self.navigationActions = navigationActions
@@ -56,7 +71,7 @@ struct BookTagPickerPage: View {
                         ToolbarItem(placement: .navigationBarTrailing) {
                             Button("common.new") {
                                 beginCreatingTag()
-                            }.disabled(isSaving)
+                            }.disabled(selection.isSaving)
                         }
                     }
             } else {
@@ -72,26 +87,21 @@ struct BookTagPickerPage: View {
                 beginCreatingTag()
             }
         }
-        .onChange(of: isSaving) { navigationActions?.isSaving = $0 }
         .onDisappear {
             navigationActions?.beginCreatingTag = nil
         }
         .alert(
             "tags.error.title",
             isPresented: Binding(
-                get: { errorMessage != nil },
-                set: { isPresented in
-                    if !isPresented {
-                        errorMessage = nil
-                    }
-                }
+                get: { selection.errorMessage != nil },
+                set: { if !$0 { selection.errorMessage = nil } }
             )
         ) {
             Button("common.ok", role: .cancel) {
-                errorMessage = nil
+                selection.errorMessage = nil
             }
         } message: {
-            Text(errorMessage ?? "")
+            Text(selection.errorMessage ?? "")
         }
     }
 
@@ -117,7 +127,7 @@ struct BookTagPickerPage: View {
                         } else {
                             ForEach(catalog.usages) { usage in
                                 Button { toggleTag(usage.tag) } label: {
-                                    BookTagSelectionRow(usage: usage, isSelected: selectedTagIDs.contains(usage.id))
+                                    BookTagSelectionRow(usage: usage, isSelected: selection.ids.contains(usage.id))
                                 }
                                 .buttonStyle(.plain)
                                 .libraryGroupedRow()
@@ -129,7 +139,7 @@ struct BookTagPickerPage: View {
 
             if tagNameEditorPresented {
                 LibraryTextPrompt(
-                    titleKey: "tags.new", messageKey: "tags.name.message", text: $tagNameDraft,
+                    titleKey: "tags.new", messageKey: "tags.name.message", text: $selection.nameDraft,
                     placeholder: NSLocalizedString("tags.name.placeholder", comment: ""),
                     confirmAction: createTag, cancelAction: cancelCreatingTag
                 )
@@ -140,47 +150,53 @@ struct BookTagPickerPage: View {
     }
 
     private func toggleTag(_ tag: BookTag) {
-        if selectedTagIDs.contains(tag.id) {
-            selectedTagIDs.remove(tag.id)
+        if selection.ids.contains(tag.id) {
+            selection.ids.remove(tag.id)
         } else {
-            selectedTagIDs.insert(tag.id)
+            selection.ids.insert(tag.id)
         }
     }
 
     @MainActor
     private func reloadTags() async {
-        await catalog.reload(repository: repository) { errorMessage = $0 }
+        await catalog.reload(repository: repository) { selection.errorMessage = $0 }
     }
 
     private func beginCreatingTag() {
-        guard !isSaving else { return }
-        tagNameDraft = ""
+        guard !selection.isSaving else { return }
         // 即使快速关闭再打开被 SwiftUI 合并，也必须创建新的输入会话。
         tagNameEditorID = UUID()
         tagNameEditorPresented = true
     }
 
     private func cancelCreatingTag() {
-        tagNameDraft = ""
         tagNameEditorPresented = false
+        // 确认后输入框也会关闭；仅在真正取消或写入成功后清空草稿。
+        if !selection.isSaving { selection.nameDraft = "" }
     }
 
     private func createTag() {
-        guard !isSaving else { return }
-        let name = tagNameDraft
-        isSaving = true
+        guard !selection.isSaving else { return }
+        let selection = selection
+        let catalog = catalog
+        let name = selection.nameDraft
+        selection.isSaving = true
         navigationActions?.isSaving = true
         Task {
-            defer { isSaving = false; navigationActions?.isSaving = false }
+            defer {
+                selection.isSaving = false
+                navigationActions?.isSaving = false
+            }
             do {
                 let result = try await repository.createTag(name: name)
-                selectedTagIDs.insert(result.tag.id)
+                selection.ids.insert(result.tag.id)
+                selection.nameDraft = ""
                 if result.created || !catalog.usages.contains(where: { $0.id == result.tag.id }) {
-                    await reloadTags()
-                    onCatalogChanged()
+                    await catalog.reload(repository: repository) { selection.errorMessage = $0 }
+                    onCatalogChanged(result.tag)
                 }
             } catch {
-                errorMessage = error.localizedDescription
+                selection.errorMessage = error.localizedDescription
             }
         }
     }

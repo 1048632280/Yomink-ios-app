@@ -24,7 +24,7 @@ extension GRDBLibraryRepository {
             guard let row = try Row.fetchOne(
                 db,
                 sql: """
-                SELECT bookId, chapterId, chapterOffset, globalProgress
+                SELECT bookId, chapterId, chapterOffset, globalProgress, replacementOffset
                 FROM reading_progress
                 WHERE bookId = ?
                 """,
@@ -41,14 +41,15 @@ extension GRDBLibraryRepository {
             let bookID = progress.bookID.uuidString
             let chapterID = progress.chapterID?.uuidString
             try db.execute(sql: """
-                INSERT INTO reading_progress (bookId, chapterId, chapterOffset, globalProgress, updatedAt)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO reading_progress (bookId, chapterId, chapterOffset, globalProgress, replacementOffset, updatedAt)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(bookId) DO UPDATE SET
                     chapterId = excluded.chapterId,
                     chapterOffset = excluded.chapterOffset,
+                    replacementOffset = excluded.replacementOffset,
                     globalProgress = excluded.globalProgress,
                     updatedAt = excluded.updatedAt
-                """, arguments: [bookID, chapterID, progress.chapterOffset, progress.globalProgress,
+                """, arguments: [bookID, chapterID, progress.chapterOffset, progress.globalProgress, progress.replacementOffset,
                                  DatabaseDateFormatter.string(from: Date())])
             guard let openedAt else { return }
             let date = DatabaseDateFormatter.string(from: openedAt)

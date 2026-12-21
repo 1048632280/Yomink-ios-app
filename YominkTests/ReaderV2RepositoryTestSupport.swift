@@ -80,6 +80,7 @@ struct ModuleReviewRepository: LibraryRepository {
     var databaseMaintenance: DatabaseMaintenance? { base.databaseMaintenance }
     var bookInsertions: BookInsertions { base.bookInsertions }
     var readerWrites: ReaderWriteQueue { base.readerWrites }
+    var pickerWrites: RandomPickerWrites { base.pickerWrites }
 
     func fetchGroupCounts() async throws -> LibraryCounts {
         try await groupReadAttempts?.read()
@@ -224,8 +225,8 @@ struct ModuleReviewRepository: LibraryRepository {
         return try await base.fetchBookmarks(bookID: bookID)
     }
 
-    func createBookmark(bookID: UUID, chapterID: UUID?, offset: Int, preview: String) async throws -> Bookmark {
-        return try await base.createBookmark(bookID: bookID, chapterID: chapterID, offset: offset, preview: preview)
+    func createBookmark(bookID: UUID, chapterID: UUID?, offset: Int, replacementOffset: Int, preview: String) async throws -> Bookmark {
+        return try await base.createBookmark(bookID: bookID, chapterID: chapterID, offset: offset, replacementOffset: replacementOffset, preview: preview)
     }
 
     func deleteBookmark(id: UUID) async throws {
@@ -383,7 +384,7 @@ extension ImportService {
         targetGroupID: UUID? = nil, tagIDs: Set<UUID> = []
     ) async throws -> Book {
         switch try await importBookCheckingDuplicate(from: url, metadata: metadata, targetGroupID: targetGroupID, tagIDs: tagIDs) {
-        case .imported(let book): return book
+        case .imported(let book), .restored(let book): return book
         case .duplicate(let book): throw LibraryRepositoryError.duplicateBookContent(book)
         }
     }

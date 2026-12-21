@@ -56,11 +56,6 @@ final class ReaderTextSelectionController: NSObject, UIGestureRecognizerDelegate
 
     func selectedTextForSearch() -> String {
         trimmedSelectedText()
-            .replacingOccurrences(
-                of: #"\s+"#,
-                with: " ",
-                options: .regularExpression
-            )
     }
 
     func selectedTextForFilter() -> String {

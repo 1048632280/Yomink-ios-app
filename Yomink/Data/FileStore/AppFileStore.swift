@@ -7,6 +7,7 @@ final class AppFileStore: @unchecked Sendable {
     enum StoreError: LocalizedError {
         case missingSystemDirectory(FileManager.SearchPathDirectory)
         case invalidRelativePath(String)
+        case cannotRestoreContent
 
         var errorDescription: String? {
             switch self {
@@ -14,6 +15,8 @@ final class AppFileStore: @unchecked Sendable {
                 return "Missing system directory: \(directory)"
             case let .invalidRelativePath(path):
                 return "Invalid relative path: \(path)"
+            case .cannotRestoreContent:
+                return NSLocalizedString("import.error.cannotRestore", comment: "")
             }
         }
     }
@@ -87,6 +90,54 @@ final class AppFileStore: @unchecked Sendable {
     func contentURL(for bookID: UUID) -> URL {
         bookDirectoryURL(for: bookID)
             .appendingPathComponent("content.txt", isDirectory: false)
+    }
+
+    // 来源已命中书库的正文哈希。与删书暂存互斥，只允许恢复缺失文件或原文的严格前缀。
+    func restoreBookContentIfNeeded(_ book: Book, data: Data) throws -> Bool {
+        stagingLock.lock()
+        defer { stagingLock.unlock() }
+        let manager = FileManager.default
+        let directory = bookDirectoryURL(for: book.id)
+        let content = contentURL(for: book.id)
+        guard try relativePath(for: content) == book.sourcePath else {
+            throw StoreError.invalidRelativePath(book.sourcePath)
+        }
+        func fileType(at url: URL) throws -> FileAttributeType? {
+            do {
+                let attributes = try manager.attributesOfItem(atPath: url.path)
+                guard let type = attributes[.type] as? FileAttributeType else { throw CocoaError(.fileReadUnknown) }
+                return type
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                return nil
+            }
+        }
+        let directoryType = try fileType(at: directory)
+        if let directoryType {
+            guard directoryType == .typeDirectory else { throw CocoaError(.fileReadCorruptFile) }
+            if let type = try fileType(at: content) {
+                guard type == .typeRegular else { throw CocoaError(.fileReadCorruptFile) }
+                let saved = try Data(contentsOf: content, options: .mappedIfSafe)
+                if saved == data { return false }
+                guard saved.count < data.count, data.prefix(saved.count) == saved else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+            }
+        } else if hasStagedBookDeletions {
+            let staged = try manager.contentsOfDirectory(at: deletionStagingURL(), includingPropertiesForKeys: nil)
+            guard !staged.contains(where: { Self.bookID(fromStagedDeletionURL: $0) == book.id }) else {
+                throw CocoaError(.fileReadUnknown)
+            }
+        }
+        guard Int64(data.count) == book.fileSize else { throw CocoaError(.fileReadCorruptFile) }
+        try Task.checkCancellation()
+        do {
+            if directoryType == nil { try manager.createDirectory(at: directory, withIntermediateDirectories: false) }
+            try data.write(to: content, options: .atomic)
+            return true
+        } catch {
+            if directoryType == nil { _ = rmdir(directory.path) }
+            throw StoreError.cannotRestoreContent
+        }
     }
 
     private var pendingImportsURL: URL {

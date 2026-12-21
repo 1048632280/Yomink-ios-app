@@ -125,8 +125,12 @@ class TextReadViewBase: UIView {
     }
 
     func insertionIndex(at point: CGPoint) -> Int? {
+        // 排版矩形以左下角为原点，触点和逐行命中矩形都使用 UIKit 坐标。
+        let content = activeContentRect
+        let hitBounds = CGRect(x: content.minX, y: bounds.height - content.maxY,
+                               width: content.width, height: content.height)
         guard let selectableRange = selectableTextRange,
-              activeContentRect.insetBy(dx: -8, dy: -8).contains(point) else {
+              hitBounds.insetBy(dx: -8, dy: -8).contains(point) else {
             return nil
         }
 

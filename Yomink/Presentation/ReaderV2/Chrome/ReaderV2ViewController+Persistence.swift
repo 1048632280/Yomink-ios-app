@@ -78,7 +78,8 @@ extension ReaderV2ViewController {
                     self?.bookmarks.removeAll { $0.id == removing.id }
                 } else {
                     let bookmark = try await repository.createBookmark(
-                        bookID: bookID, chapterID: chapterID, offset: Int(progress.chapterOffset), preview: preview
+                        bookID: bookID, chapterID: chapterID, offset: Int(progress.chapterOffset),
+                        replacementOffset: progress.replacementOffset, preview: preview
                     )
                     guard let self else { return }
                     self.bookmarks.removeAll { $0.id == bookmark.id }
@@ -102,7 +103,7 @@ extension ReaderV2ViewController {
 
         let repository = repository
         let bookID = book.id
-        favoriteTask = Task { [weak self] in
+        favoriteTask = repository.readerWrites.saveFavorite(bookID: bookID) { [weak self] in
             defer {
                 self?.favoriteTask = nil
                 if let self, !self.sessionEnded {
@@ -114,11 +115,13 @@ extension ReaderV2ViewController {
                 let updated = try await repository.setBookFavorite(id: bookID, isFavorite: shouldFavorite)
                 // 收藏写入期间可能从详情页更新书名或简介，仅合并本次操作拥有的字段。
                 self?.book.favoriteAt = updated.favoriteAt
+                return nil
             } catch {
                 self?.book.favoriteAt = previous
-                guard !(error is CancellationError), let self, !self.sessionEnded else { return }
+                guard let self, !self.sessionEnded else { return error }
                 readerV2Logger.error("ReaderV2 favorite update failed: \(error.localizedDescription, privacy: .public)")
                 self.showError(error)
+                return nil
             }
         }
     }

@@ -6,6 +6,21 @@ private let readerContentsLogger = Logger(
     category: "ReaderContents"
 )
 
+// 删除只按已提交的 ID 通知外层，不用目录的旧快照覆盖离场后新增的书签。
+enum ReaderBookmarkChange {
+    case loaded([Bookmark])
+    case deleted(UUID)
+    case failed(Error)
+
+    func applying(to current: [Bookmark]) -> [Bookmark] {
+        switch self {
+        case .loaded(let bookmarks): return bookmarks
+        case .deleted(let id): return current.filter { $0.id != id }
+        case .failed: return current
+        }
+    }
+}
+
 @MainActor
 final class ReaderContentsViewController: UIViewController, UITableViewDataSource, UITableViewDelegate, UISearchBarDelegate {
     private enum Mode: Int, CaseIterable {
@@ -72,7 +87,7 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
     private let chapters: [Chapter]
     private let selectedChapterIndex: Int
     private let chapterByID: [UUID: Chapter]
-    private let onBookmarksChanged: ([Bookmark]) -> Void
+    private let onBookmarksChanged: (ReaderBookmarkChange) -> Void
     private let onSelect: (ReaderContentTarget) -> Void
     private let tableView = UITableView(frame: .zero, style: .plain)
     private let searchContainerView = UIView()
@@ -122,7 +137,7 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
         chapters: [Chapter],
         selectedChapterIndex: Int,
         initialBookmarks: [Bookmark]? = nil,
-        onBookmarksChanged: @escaping ([Bookmark]) -> Void,
+        onBookmarksChanged: @escaping (ReaderBookmarkChange) -> Void,
         onSelect: @escaping (ReaderContentTarget) -> Void
     ) {
         self.bookID = bookID
@@ -324,7 +339,7 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
                 self.bookmarkLoadError = nil
                 if self.currentMode == .bookmarks { self.tableView.reloadData() }
                 self.updateBackgroundView()
-                self.onBookmarksChanged(loaded)
+                self.onBookmarksChanged(.loaded(loaded))
             } catch is CancellationError {
             } catch {
                 guard let self else { return }
@@ -349,34 +364,39 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
               !pendingBookmarkDeletions.contains(bookmark.id) else { completion(false); return }
         pendingBookmarkDeletions.insert(bookmark.id)
         bookmarkRevision += 1
-        bookmarks.remove(at: index)
-        // 显式更新对应行，不再在动作完成前整表刷新。
-        tableView.deleteRows(at: [IndexPath(row: index, section: 0)], with: .automatic)
+        if tableView.window == nil {
+            bookmarks.remove(at: index)
+            tableView.reloadData()
+        } else {
+            tableView.performBatchUpdates {
+                self.bookmarks.remove(at: index)
+                self.tableView.deleteRows(at: [IndexPath(row: index, section: 0)], with: .automatic)
+            }
+        }
         completion(true)
         updateBackgroundView()
-        onBookmarksChanged(bookmarks)
         let repository = repository
+        let notify = onBookmarksChanged
         Task { [weak self] in
             do {
                 try await repository.deleteBookmark(id: bookmark.id)
+                notify(.deleted(bookmark.id))
                 guard let self else { return }
                 self.pendingBookmarkDeletions.remove(bookmark.id)
                 self.reloadBookmarksIfNeeded()
             } catch {
-                guard let self else { return }
+                guard let self else { notify(.failed(error)); return }
                 self.pendingBookmarkDeletions.remove(bookmark.id)
                 self.bookmarkRevision += 1
                 if !self.bookmarks.contains(where: { $0.id == bookmark.id }) {
                     let restoredIndex = self.bookmarks.firstIndex { $0.createdAt < bookmark.createdAt } ?? self.bookmarks.count
                     self.bookmarks.insert(bookmark, at: restoredIndex)
-                    if self.currentMode == .bookmarks {
-                        self.tableView.insertRows(at: [IndexPath(row: restoredIndex, section: 0)], with: .automatic)
-                    }
+                    if self.currentMode == .bookmarks { self.tableView.reloadData() }
                 }
                 self.updateBackgroundView()
-                self.onBookmarksChanged(self.bookmarks)
                 self.reloadBookmarksIfNeeded()
-                self.showError(error)
+                if self.viewIfLoaded?.window != nil { self.showError(error) }
+                else { notify(.failed(error)) }
             }
         }
     }
@@ -576,7 +596,7 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
                 showMissingBookmarkChapterAlert()
                 return
             }
-            onSelect(ReaderContentTarget(chapterID: chapterID, offset: bookmark.offset))
+            onSelect(ReaderContentTarget(chapterID: chapterID, offset: bookmark.offset, replacementOffset: bookmark.replacementOffset))
         }
     }
 

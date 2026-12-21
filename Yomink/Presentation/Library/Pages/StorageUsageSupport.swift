@@ -386,7 +386,7 @@ struct StorageBookUsage: Identifiable, Equatable, Sendable {
     }
 
     var isUnread: Bool {
-        progressPercentage <= 0.0001
+        lastReadAt == nil
     }
 }
 

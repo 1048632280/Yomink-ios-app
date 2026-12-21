@@ -2,6 +2,21 @@ import Combine
 import SwiftUI
 import UIKit
 
+struct ReadingSaveAlert: Identifiable {
+    let bookTitle: String
+    let failure: ReaderWriteQueue.FailedProgress
+    let favoriteError: String?
+    var id: UUID { failure.id }
+
+    var message: String {
+        let progress = String(format: NSLocalizedString("reader.progress.saveFailed.message", comment: ""),
+                              bookTitle, failure.message)
+        guard let favoriteError else { return progress }
+        let favorite = NSLocalizedString("library.favorite.error.title", comment: "")
+        return "\(progress)\n\n\(favorite) · \(favoriteError)"
+    }
+}
+
 struct LibraryView: View {
     @EnvironmentObject var environment: AppEnvironment
     @Environment(\.accessibilityReduceMotion) var reduceMotion
@@ -9,6 +24,7 @@ struct LibraryView: View {
     @StateObject var viewModel = LibraryViewModel()
     @State var activeDrawer: LibraryDrawerSide?
     @State var activeReaderBook: Book?
+    @State var readingSaveAlert: ReadingSaveAlert?
     @State var isImportPickerPresented = false
     @State var isBatchImportPickerPresented = false
     @State var isDrawerOpen = false
@@ -120,6 +136,11 @@ struct LibraryView: View {
             viewModel.clearImportPreview()
             closeDrawer()
             requestNavigation(.external(route))
+        }
+        .alert(item: $readingSaveAlert) { alert in
+            Alert(title: Text("reader.progress.saveFailed"), message: Text(verbatim: alert.message),
+                  primaryButton: .default(Text("reader.progress.retry")) { retryReadingProgress(alert) },
+                  secondaryButton: .cancel(Text("common.cancel")))
         }
         .alert(
             viewModel.importErrorTitle,

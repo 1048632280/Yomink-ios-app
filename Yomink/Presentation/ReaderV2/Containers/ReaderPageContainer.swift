@@ -119,6 +119,10 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
         preparedPages.allObjects.forEach { $0.apply(theme: theme) }
     }
 
+    func updateBookTitle(_ title: String) {
+        preparedPages.allObjects.forEach { $0.updateBookTitle(title) }
+    }
+
     func updateWidgetLayout(_ layout: ReaderLayout) {
         preparedPages.allObjects.forEach { $0.updateWidgetLayout(layout) }
     }

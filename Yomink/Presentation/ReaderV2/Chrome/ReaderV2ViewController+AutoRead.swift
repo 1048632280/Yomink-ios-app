@@ -172,7 +172,7 @@ extension ReaderV2ViewController {
         if interruptedRecord == nil { saveProgressImmediately(pageModel: finalPage) }
         let finalRecord = finalPage.map {
             ReaderRecord(chapterIndex: $0.chapterIndex, progress: $0.chapterProgress,
-                         originalByteOffset: $0.originalByteOffset)
+                         originalByteOffset: $0.originalByteOffset, replacementOffset: $0.replacementOffset)
         }
         if restoresEntryPageMode, let entry = autoReadEntryPageMode, entry != .scroll,
            let record = finalRecord ?? interruptedRecord ?? recordForCurrentPage() {
@@ -213,6 +213,7 @@ extension ReaderV2ViewController {
                 guard !result.pages.isEmpty else { throw ReaderV2Error.pageUnavailable }
                 let model = self.pageModel(from: record, chapterIndex: record.chapterIndex, result: result)
                 try self.installPreparedContainer(model: model, results: [record.chapterIndex: result], turnPageType: target)
+                self.settingsPanelView.setSettings(self.readerSettings)
                 self.isRestoringAutoReadMode = false
                 self.pendingModeRestoreRecord = nil
                 self.autoReadEntryPageMode = nil
@@ -224,8 +225,13 @@ extension ReaderV2ViewController {
                 self.isRestoringAutoReadMode = false
                 self.pendingModeRestoreRecord = nil
                 self.autoReadEntryPageMode = nil
+                // 保留用户偏好，面板先显示实际容器。重试时重新读取当前位置。
+                self.settingsPanelView.showActivePageMode(self.activeTurnPageType)
                 if self.pendingSettingsSaveError == nil, self.isViewVisible, self.isApplicationActive {
-                    self.showError(error)
+                    self.showError(error) { [weak self] in
+                        guard let self, !self.sessionEnded, let current = self.recordForCurrentPage() else { return }
+                        self.restoreEntryPageMode(record: current)
+                    }
                 }
             }
         }

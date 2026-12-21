@@ -78,9 +78,20 @@ final class ReaderPageViewController: UIViewController {
         updateTheme(headerColor: theme.headerColor)
     }
 
+    func updateBookTitle(_ title: String) {
+        bookTitle = title
+        guard isViewLoaded, let pageModel else { return }
+        chapterTitleLabel.text = ReaderPageWidgetLayout.headerTitle(
+            bookTitle: title, chapterTitle: chapterTitle, pageIndex: pageModel.pageIndex
+        )
+    }
+
     func updateWidgetLayout(_ layout: ReaderLayout) {
         self.layout = layout
-        if isViewLoaded { view.setNeedsLayout() }
+        if isViewLoaded {
+            textView.layout = layout
+            view.setNeedsLayout()
+        }
     }
 
     func updateWidgetVisibility(_ visibility: ReaderSettings.WidgetVisibility) {
@@ -202,6 +213,29 @@ final class ReaderPageViewController: UIViewController {
 enum ReaderPageWidgetLayout {
     static let height: CGFloat = 14
     static let font = UIFont.systemFont(ofSize: 12)
+
+    static func resolved(layout: ReaderLayout, size: CGSize, safeArea: UIEdgeInsets,
+                         visibility: ReaderSettings.WidgetVisibility) -> ReaderLayout {
+        var result = layout
+        result.leftMargin = max(layout.leftMargin, safeArea.left)
+        result.rightMargin = max(layout.rightMargin, safeArea.right)
+        result.widgetTitleTop = max(layout.widgetTitleTop, safeArea.top)
+        result.widgetBottom = max(layout.widgetBottom, safeArea.bottom)
+        result.widgetTitleLeft = max(layout.widgetTitleLeft, safeArea.left, safeArea.right)
+        result.widgetLeft = max(layout.widgetLeft, safeArea.left)
+        result.widgetRight = max(layout.widgetRight, safeArea.right)
+        result.topMargin = max(layout.topMargin, safeArea.top)
+        result.bottomMargin = max(layout.bottomMargin, safeArea.bottom)
+        // 仅为可见挂件预留空间，分页与滚动使用同一内容边界。
+        if visibility.chapterTitle {
+            result.topMargin = max(result.topMargin, titleFrame(screenSize: size, layout: result).maxY)
+        }
+        if visibility.time || visibility.batteryIcon || visibility.batteryPercentage
+            || visibility.chapterPageProgress || visibility.globalProgress {
+            result.bottomMargin = max(result.bottomMargin, size.height - bottomFrame(screenSize: size, layout: result).minY)
+        }
+        return result
+    }
 
     static func headerTitle(
         bookTitle: String,

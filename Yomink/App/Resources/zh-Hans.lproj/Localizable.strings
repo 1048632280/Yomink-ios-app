@@ -8,6 +8,8 @@
 "library.sort.lastReadAt" = "最近阅读";
 "library.sort.importedAt" = "导入时间";
 "library.sort.favoriteAt" = "收藏时间";
+"sidebar.sort.switchTo %@" = "改按%@排序";
+"sidebar.view.switchTo %@" = "切换为%@";
 "library.selection.exit" = "退出多选";
 "library.selection.count" = "已选 %d 本";
 "library.selection.invert" = "反选";
@@ -299,6 +301,9 @@
 "reader.touchAreas.bindTitle" = "绑定动作";
 "reader.touchAreas.saveAndExit" = "保存并退出";
 "reader.error.title" = "操作失败";
+"reader.progress.saveFailed" = "阅读进度未保存";
+"reader.progress.retry" = "重试保存进度";
+"reader.progress.saveFailed.message" = "《%@》的最新位置还未写入书库。%@";
 "reader.error.bookNotFound" = "没有找到可阅读的章节。";
 "reader.error.invalidUTF8Content" = "书籍正文无法按 UTF-8 解码。";
 "reader.error.incompleteContent" = "书籍正文不完整，请检查原文件。";
@@ -329,6 +334,11 @@
 "import.batch.scanIncomplete" = "文件夹扫描不完整";
 "import.batch.result.summary" = "共找到 %d 本 TXT，成功导入 %d 本，重复跳过 %d 本，失败 %d 本。";
 "import.batch.result.failures" = "失败文件：";
+"import.error.existingUnavailable" = "书库中的正文暂时无法核验，请稍后重试。原文件未更改。";
+"import.error.cannotRestore" = "无法修复书库中的正文，请检查存储空间后重试。";
+"import.restored.title" = "书库正文已修复";
+"import.restored.message" = "已用这份 TXT 恢复原书正文，保留了书籍信息、书签和阅读进度。";
+"import.batch.result.restored" = "修复 %d 本";
 "import.error.title" = "导入失败";
 "import.error.unsupportedFileType" = "请选择 TXT 文本文件。";
 "import.error.unsupportedEncoding" = "暂不支持该文件的编码";

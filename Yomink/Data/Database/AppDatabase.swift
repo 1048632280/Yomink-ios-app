@@ -8,6 +8,7 @@ final class AppDatabase: @unchecked Sendable {
     let bookInsertions = BookInsertions()
     let readerWrites = ReaderWriteQueue()
     let maintenance: DatabaseMaintenance?
+    let pickerWrites = RandomPickerWrites()
     private let fileStore: AppFileStore?
 
     convenience init(fileStore: AppFileStore) throws {
@@ -615,6 +616,46 @@ final class AppDatabase: @unchecked Sendable {
                 DROP TRIGGER reading_history_bounds_insert;
                 DROP TRIGGER reading_history_bounds_update;
                 """)
+        }
+
+        migrator.registerMigration("v12_reader_replacement_offsets") { db in
+            // SQLite 3.37 关闭双引号字符串时，ADD COLUMN 携带 CHECK 会失败。用触发器约束替换文本内的偏移。
+            for table in ["reading_progress", "bookmarks"] {
+                try db.execute(sql: """
+                    ALTER TABLE \(table) ADD COLUMN replacementOffset INTEGER NOT NULL DEFAULT 0;
+                    CREATE TRIGGER \(table)_replacement_insert BEFORE INSERT ON \(table)
+                    WHEN NEW.replacementOffset < 0 BEGIN
+                        SELECT RAISE(ABORT, 'invalid replacement offset');
+                    END;
+                    CREATE TRIGGER \(table)_replacement_update BEFORE UPDATE OF replacementOffset ON \(table)
+                    WHEN NEW.replacementOffset < 0 BEGIN
+                        SELECT RAISE(ABORT, 'invalid replacement offset');
+                    END;
+                    """)
+            }
+        }
+
+        migrator.registerMigration("v13_unicode_library_names") { db in
+            // GRDB 的大小写比较也识别组合字符。旧库的同名项按写入顺序加序号，保留 ID 和所有关联。
+            try db.execute(sql: "DROP INDEX tags_name_unique_index")
+            for table in ["tags", "book_groups"] {
+                let duplicates = try Row.fetchAll(db, sql: """
+                    SELECT id, name FROM \(table)
+                    WHERE rowid NOT IN (SELECT MIN(rowid) FROM \(table) GROUP BY name COLLATE swiftCaseInsensitiveCompare)
+                    ORDER BY rowid
+                    """)
+                for row in duplicates {
+                    let id: String = row["id"]
+                    let name: String = row["name"]
+                    var number = 2
+                    while try Row.fetchOne(db, sql: "SELECT 1 FROM \(table) WHERE name = ? COLLATE swiftCaseInsensitiveCompare",
+                                           arguments: ["\(name) (\(number))"]) != nil {
+                        number += 1
+                    }
+                    try db.execute(sql: "UPDATE \(table) SET name = ? WHERE id = ?", arguments: ["\(name) (\(number))", id])
+                }
+                try db.execute(sql: "CREATE UNIQUE INDEX \(table)_name_unique_index ON \(table)(name COLLATE swiftCaseInsensitiveCompare)")
+            }
         }
 
         return migrator

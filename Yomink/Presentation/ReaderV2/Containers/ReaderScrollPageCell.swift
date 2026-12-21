@@ -60,15 +60,19 @@ final class ReaderScrollPageCell: UITableViewCell {
         theme: ReaderTheme
     ) {
         self.pageModel = pageModel
-        self.layout = layout
+        updateMargins(layout)
         updateBackground(theme: theme)
-        textLeadingConstraint?.constant = layout.leftMargin
-        textTrailingConstraint?.constant = -layout.rightMargin
-        textView.layout = layout
         textView.contentColor = theme.contentColor
         textView.contentRectOverride = nil
         textView.setAttributedText(attributedText)
         setNeedsLayout()
+    }
+
+    func updateMargins(_ layout: ReaderLayout) {
+        self.layout = layout
+        textLeadingConstraint?.constant = layout.leftMargin
+        textTrailingConstraint?.constant = -layout.rightMargin
+        textView.layout = layout
     }
 
     private func updateBackground(theme: ReaderTheme) {

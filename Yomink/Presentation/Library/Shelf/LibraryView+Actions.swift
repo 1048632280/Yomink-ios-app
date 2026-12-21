@@ -239,16 +239,40 @@ extension LibraryView {
     }
 
     func closeReaderToShelf() {
-        guard let id = activeReaderBook?.id else { return }
+        guard let book = activeReaderBook else { return }
+        let id = book.id
         finishReaderDelivery()
         isReaderStatusBarHidden = false
         activeReaderBook = nil
         guard case let .ready(services) = environment.bootstrapState else { return }
         let session = readerNavigationSessionID
         Task {
-            await ReaderProgressWriter.waitForCommittedProgress(repository: services.libraryRepository, bookID: id)
+            let repository = services.libraryRepository
+            let favoriteError = await repository.readerWrites.finishFavorite(bookID: id)
+            await ReaderProgressWriter.waitForCommittedProgress(repository: repository, bookID: id)
             guard readerNavigationSessionID == session, activeReaderBook == nil else { return }
-            await viewModel.reloadCurrentBooks(repository: services.libraryRepository)
+            if let failure = repository.readerWrites.failedProgress[id] {
+                // 同时失败时只弹一次，重试仅处理未保存的进度。
+                readingSaveAlert = ReadingSaveAlert(bookTitle: book.title, failure: failure,
+                                                    favoriteError: favoriteError?.localizedDescription)
+            } else if let favoriteError {
+                viewModel.showError(favoriteError, title: "library.favorite.error.title")
+            }
+            await viewModel.reloadCurrentBooks(repository: repository)
+        }
+    }
+
+    func retryReadingProgress(_ alert: ReadingSaveAlert) {
+        guard case let .ready(services) = environment.bootstrapState, activeReaderBook == nil else { return }
+        let repository = services.libraryRepository
+        let session = readerNavigationSessionID
+        Task {
+            await repository.readerWrites.retry(alert.failure, repository: repository)
+            guard readerNavigationSessionID == session, activeReaderBook == nil else { return }
+            readingSaveAlert = repository.readerWrites.failedProgress[alert.failure.progress.bookID].map {
+                ReadingSaveAlert(bookTitle: alert.bookTitle, failure: $0, favoriteError: nil)
+            }
+            await viewModel.reloadCurrentBooks(repository: repository)
         }
     }
 

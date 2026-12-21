@@ -5,7 +5,46 @@ import Foundation
 final class ReaderWriteQueue {
     nonisolated init() {}
 
+    struct FailedProgress: Identifiable {
+        let id = UUID()
+        let progress: ReadingProgress
+        let openedAt: Date?
+        let message: String
+    }
+
     fileprivate var progress: [UUID: Task<Void, Error>] = [:]
+    fileprivate(set) var failedProgress: [UUID: FailedProgress] = [:]
+    private var favorites: [UUID: (id: UUID, task: Task<Void, Never>)] = [:]
+    private var favoriteFailures: [UUID: Error] = [:]
+
+    // 离场时保留最后一份未写入的位置；新会话或新快照接手后，不再接受旧提示的重试。
+    func retry(_ failure: FailedProgress, repository: any ReadingRepository) async {
+        let id = failure.progress.bookID
+        guard failedProgress[id]?.id == failure.id, progress[id] == nil else { return }
+        let writer = ReaderProgressWriter(repository: repository, openedAt: failure.openedAt)
+        _ = await writer.save(failure.progress).result
+    }
+
+    func saveFavorite(bookID: UUID, operation: @escaping @MainActor () async -> Error?) -> Task<Void, Never> {
+        let previous = favorites[bookID]?.task
+        let id = UUID()
+        let task = Task {
+            await previous?.value
+            let error = await operation()
+            if favorites[bookID]?.id == id {
+                favoriteFailures[bookID] = error
+                favorites[bookID] = nil
+            }
+        }
+        favorites[bookID] = (id, task)
+        return task
+    }
+
+    func finishFavorite(bookID: UUID) async -> Error? {
+        while let task = favorites[bookID]?.task { await task.value }
+        return favoriteFailures.removeValue(forKey: bookID)
+    }
+
     fileprivate var sessions: [UUID: Session] = [:]
     private var settingsTask: Task<Void, Never>?
     private var pendingSettings: SettingsWrite?
@@ -52,12 +91,12 @@ final class ReaderWriteQueue {
 final class ReaderProgressWriter {
     private let repository: any ReadingRepository
     private var superseded = false
-    private let openedAt: Date
+    private let openedAt: Date?
     private var lastSavedProgress: ReadingProgress?
     private var pending: Task<Void, Error>?
     private var latestProgress: ReadingProgress?
 
-    init(repository: any ReadingRepository, openedAt: Date) {
+    init(repository: any ReadingRepository, openedAt: Date?) {
         self.repository = repository
         self.openedAt = openedAt
     }
@@ -98,9 +137,17 @@ final class ReaderProgressWriter {
                         try await repository.saveReadingProgress(progress, openedAt: lastSavedProgress == nil ? openedAt : nil)
                         lastSavedProgress = progress
                     }
+                    if queue.sessions[id]?.writer === self { queue.failedProgress[id] = nil }
                 } catch {
                     // 新快照仍可继续尝试；最后一次失败交给全部等待者，后续保存可重新发起。
-                    if latestProgress == nil { throw error }
+                    if latestProgress == nil {
+                        if queue.sessions[id]?.writer === self {
+                            queue.failedProgress[id] = .init(progress: progress,
+                                openedAt: lastSavedProgress == nil ? openedAt : nil,
+                                message: error.localizedDescription)
+                        }
+                        throw error
+                    }
                 }
             }
         }

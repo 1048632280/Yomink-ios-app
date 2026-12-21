@@ -9,6 +9,96 @@ import UniformTypeIdentifiers
 final class ReaderChromeSettingsTests: ReaderV2TestCase {
 
     @MainActor
+    func testLoadingReaderCannotEditDefaultPreferences() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        var settings = ReaderSettings.default
+        settings.theme = .dark
+        settings.fontSize = 24
+        try await repository.saveReaderSettings(settings)
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: repository, bookmarkReadGate: gate)
+        let reader = ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: delayed,
+            onClose: {}, onStatusBarHiddenChange: { _ in })
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let navigation = UINavigationController(rootViewController: reader)
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        try await waitForReviewGate(gate)
+        XCTAssertFalse(reader.menuView.morePageTouchAreasButton.isEnabled)
+        XCTAssertFalse(reader.menuView.moreContentFilterButton.isEnabled)
+        reader.showPageTouchAreas()
+        reader.showFilterRules(initialSource: nil)
+        XCTAssertTrue(navigation.topViewController === reader)
+        await gate.release()
+        try await waitForImportUI { reader.settingsModel != nil }
+        XCTAssertTrue(reader.menuView.morePageTouchAreasButton.isEnabled)
+        XCTAssertEqual(reader.readerSettings, settings.normalized)
+    }
+
+    @MainActor
+    func testCompactReaderPreservesDismissAreaAndHorizontalCutoutMargins() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .paged)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let size = CGSize(width: 667, height: 320)
+        var layout = ReaderLayout.notchedPhone
+        layout.widgetTitleTop = 72
+        layout.widgetBottom = 54
+        let resolved = ReaderPageWidgetLayout.resolved(layout: layout, size: size,
+            safeArea: UIEdgeInsets(top: 0, left: 47, bottom: 21, right: 47), visibility: .default)
+        XCTAssertEqual(resolved.leftMargin, 47)
+        XCTAssertEqual(resolved.rightMargin, 47)
+        XCTAssertGreaterThanOrEqual(resolved.topMargin, ReaderPageWidgetLayout.titleFrame(screenSize: size, layout: resolved).maxY)
+        XCTAssertGreaterThanOrEqual(resolved.bottomMargin, size.height - ReaderPageWidgetLayout.bottomFrame(screenSize: size, layout: resolved).minY)
+        let portrait = ReaderPageWidgetLayout.resolved(layout: .notchedPhone, size: CGSize(width: 390, height: 844),
+            safeArea: UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0), visibility: .default)
+        XCTAssertGreaterThanOrEqual(portrait.widgetTitleTop, 59)
+        XCTAssertGreaterThanOrEqual(portrait.widgetBottom, 34)
+        window.frame.size = size
+        reader.view.frame = window.bounds
+        reader.view.layoutIfNeeded()
+        reader.setMenuVisible(true, animated: false)
+        reader.menuView.onSettings?()
+        reader.view.layoutIfNeeded()
+        XCTAssertGreaterThanOrEqual(reader.settingsPanelView.frame.minY, reader.view.safeAreaInsets.top + 43)
+        let tap = ReaderAreaTapTestGesture()
+        tap.testPoint = CGPoint(x: reader.view.bounds.midX, y: reader.view.safeAreaInsets.top + 22)
+        reader.pageTapGestureRecognized(tap)
+        XCTAssertFalse(reader.settingsPanelView.isPanelVisible)
+        reader.setMenuVisible(true, animated: false)
+        reader.menuView.onSettings?()
+        XCTAssertTrue(reader.settingsPanelView.accessibilityPerformEscape())
+        XCTAssertFalse(reader.settingsPanelView.isPanelVisible)
+    }
+
+    @MainActor
+    func testChangedBookTitleRefreshesPreparedChapterFirstPage() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .paged)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let container = try XCTUnwrap(reader.activeContainer as? ReaderPageContainer)
+        let page = try XCTUnwrap(container.currentPageController())
+        XCTAssertEqual(page.pageModel?.pageIndex, 0)
+        container.updateBookTitle("修改后的书名")
+        XCTAssertEqual(page.chapterTitleLabel.text, "修改后的书名")
+        let original = reader.chapters[0].title
+        reader.applyFilterRules([TextFilterRule(id: UUID(), bookID: reader.book.id, source: "开始",
+                                                replacement: "序曲", createdAt: Date())])
+        XCTAssertEqual(reader.displayedChapters[0].title, "第一章 序曲")
+        await reader.pagination.openTask?.value
+        XCTAssertEqual(reader.pagination.cache[0]?.positionMap.chapterTitle, "第一章 序曲")
+        XCTAssertEqual(reader.chapterTitle(at: 0), "第一章 序曲")
+        XCTAssertEqual(reader.chapters[0].title, original)
+        reader.applyFilterRules([])
+        await reader.pagination.openTask?.value
+        XCTAssertEqual(reader.chapterTitle(at: 0), original)
+        XCTAssertEqual(reader.pagination.cache[0]?.positionMap.chapterTitle, original)
+    }
+
+    @MainActor
     func testReaderMenuSaveFailureRollsBackFontAndPresentsError() async throws {
         let fixture = try makeFileBackedBookFixture()
         let database = try AppDatabase.inMemory()
@@ -1050,10 +1140,11 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
         }
         XCTAssertEqual(panel.themeControl.selectedSegmentIndex, ReaderSettings.Theme.allCases.firstIndex(of: .paper))
         XCTAssertEqual(cell.textView.contentColor, ReaderThemeManager.theme(from: settings).contentColor)
+        let readingEdge = table.contentOffset.y + table.adjustedContentInset.top
         panel.chapterTitleSwitch.isOn.toggle()
         panel.chapterTitleSwitch.sendActions(for: .valueChanged)
         XCTAssertTrue(table.cellForRow(at: first) === cell)
-        XCTAssertEqual(table.contentOffset.y, offset.y, accuracy: 0.1)
+        XCTAssertEqual(table.contentOffset.y + table.adjustedContentInset.top, readingEdge, accuracy: 0.1)
     }
 
     @MainActor
@@ -1584,7 +1675,9 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
             window.rootViewController = nil
             UIApplication.shared.isIdleTimerDisabled = originalIdleTimer
         }
-        try await waitForImportUI { reader.viewIfLoaded?.window != nil && reader.prefersStatusBarHidden }
+        try await waitForImportUI {
+            reader.viewIfLoaded?.window != nil && reader.prefersStatusBarHidden && reader.menuView.moreContentFilterButton.isEnabled
+        }
         let menu = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? ReaderV2MenuView }.first)
         menu.setMenuVisible(true, animated: false)
         menu.setMoreMenuVisible(true, animated: false)

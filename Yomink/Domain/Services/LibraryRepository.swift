@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 
-/// 同一数据库的所有仓库实例共享提交事件，未入库的文件和重复书不触发统计。
+/// 同一数据库共用新增和修复正文的提交事件，未入库的文件和重复书不触发统计。
 @MainActor
 final class BookInsertions {
     nonisolated init() {}
@@ -70,6 +70,7 @@ protocol DatabaseMaintenanceProviding: Sendable {
 }
 
 protocol BookImportRepository: DatabaseMaintenanceProviding {
+    var bookInsertions: BookInsertions { get }
     func insertImportedBook(_ draft: ImportedBookDraft) async throws -> Book
     func findBook(contentHash: String) async throws -> Book?
     func fetchBooksMissingContentHash() async throws -> [Book]
@@ -108,6 +109,7 @@ protocol ReaderRepository: ReadingRepository, BookDetailsRepository, BookFavorit
         bookID: UUID,
         chapterID: UUID?,
         offset: Int,
+        replacementOffset: Int,
         preview: String
     ) async throws -> Bookmark
     func deleteBookmark(id: UUID) async throws
@@ -143,7 +145,16 @@ protocol ShelfRepository: BookFavoriteRepository, DatabaseMaintenanceProviding {
     func deleteBooks(ids: Set<UUID>, scope: LibraryScope) async throws
 }
 
+/// 同一书库的抽书页共用保存顺序，重新打开时先等待上一页的写入。
+@MainActor
+final class RandomPickerWrites {
+    nonisolated init() {}
+    var pending: Task<Void, Never>?
+    var id = UUID()
+}
+
 protocol LibraryRepository: BookImportRepository, ReaderRepository, ShelfRepository {
+    var pickerWrites: RandomPickerWrites { get }
     func searchBooks(keyword: String, sortOrder: LibrarySettings.SortOrder) async throws -> [Book]
     func fetchSearchHistory() async throws -> [SearchHistoryItem]
     func saveSearchKeyword(_ keyword: String) async throws

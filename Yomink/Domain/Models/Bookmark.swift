@@ -9,6 +9,7 @@ struct Bookmark: Identifiable, Equatable, Sendable {
             offset = max(offset, 0)
         }
     }
+    let replacementOffset: Int
     var preview: String
     var createdAt: Date
 
@@ -17,6 +18,7 @@ struct Bookmark: Identifiable, Equatable, Sendable {
         bookID: UUID,
         chapterID: UUID?,
         offset: Int,
+        replacementOffset: Int = 0,
         preview: String,
         createdAt: Date
     ) {
@@ -24,6 +26,7 @@ struct Bookmark: Identifiable, Equatable, Sendable {
         self.bookID = bookID
         self.chapterID = chapterID
         self.offset = max(offset, 0)
+        self.replacementOffset = max(0, replacementOffset)
         self.preview = preview
         self.createdAt = createdAt
     }

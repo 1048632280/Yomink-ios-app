@@ -11,10 +11,11 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         case finished
     }
 
-    private let book: Book
-    private let fileStore: AppFileStore
-    private let chapters: [Chapter]
-    private let filterRules: [TextFilterRule]
+    typealias Batch = (results: [ReaderSearchResult], nextPosition: SearchPosition, cachedChapter: SearchChapterCache?)
+    typealias Scan = @Sendable (String, SearchPosition, SearchChapterCache?) async throws -> Batch
+
+    private let chapterCount: Int
+    private let scan: Scan
     private let initialKeyword: String?
     private let onSelect: (ReaderContentTarget) -> Void
     private let searchBar = ReaderSearchBar(frame: .zero)
@@ -40,7 +41,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
     }()
     private var resultSections: [SearchResultSection] = []
     private var searchGeneration = 0
-    private var searchTask: Task<Void, Never>?
+    private(set) var searchTask: Task<Void, Never>?
     private var searchDebounceTask: Task<Void, Never>?
     private var keyword = ""
     private var resultHighlightKeyword = ""
@@ -55,7 +56,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         var results: [ReaderSearchResult]
     }
 
-    init(
+    convenience init(
         book: Book,
         fileStore: AppFileStore,
         chapters: [Chapter],
@@ -63,10 +64,22 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         initialKeyword: String? = nil,
         onSelect: @escaping (ReaderContentTarget) -> Void
     ) {
-        self.book = book
-        self.fileStore = fileStore
-        self.chapters = chapters
-        self.filterRules = filterRules
+        self.init(chapterCount: chapters.count, initialKeyword: initialKeyword, scan: { keyword, position, cache in
+            try Self.scanBatch(
+                book: book, chapters: chapters, startPosition: position, limit: 20,
+                keyword: keyword, filterRules: filterRules, cachedChapter: cache, fileStore: fileStore
+            )
+        }, onSelect: onSelect)
+    }
+
+    init(
+        chapterCount: Int,
+        initialKeyword: String?,
+        scan: @escaping Scan,
+        onSelect: @escaping (ReaderContentTarget) -> Void
+    ) {
+        self.chapterCount = chapterCount
+        self.scan = scan
         self.initialKeyword = initialKeyword?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.onSelect = onSelect
         super.init(nibName: nil, bundle: nil)
@@ -212,7 +225,8 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         let result = resultSections[indexPath.section].results[indexPath.row]
-        onSelect(ReaderContentTarget(chapterID: result.chapterID, offset: result.offset))
+        onSelect(ReaderContentTarget(chapterID: result.chapterID, offset: result.offset,
+                                     replacementOffset: result.replacementOffset))
     }
 
     func tableView(
@@ -353,7 +367,11 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
             updateFooter()
             return
         }
-        scheduleSearchRestart()
+        if keyword.isEmpty {
+            restartSearch()
+        } else {
+            scheduleSearchRestart()
+        }
     }
 
     func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
@@ -362,19 +380,13 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
     }
 
     func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
-        searchGeneration += 1
-        searchDebounceTask?.cancel()
-        searchTask?.cancel()
         keyword = ""
         isClearingSearchTextForCancel = true
         searchBar.text = nil
         isClearingSearchTextForCancel = false
         searchBar.resignFirstResponder()
-        state = .idle
-        resetPull()
         updateSearchCancelButton(animated: true)
-        updateFooter()
-        updateBackgroundView()
+        restartSearch()
     }
 
     func searchBarTextDidEndEditing(_ searchBar: UISearchBar) {
@@ -438,7 +450,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         guard state != .scanning,
               searchBar.searchTextField.markedTextRange == nil,
               !keyword.isEmpty,
-              nextScanPosition.chapterIndex < chapters.count
+              nextScanPosition.chapterIndex < chapterCount
         else {
             return
         }
@@ -450,21 +462,14 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         let generation = searchGeneration
         let startPosition = nextScanPosition
         let keyword = keyword
-        let chapters = chapters
-        let book = book
-        let fileStore = fileStore
-        let filterRules = filterRules
+        let scan = scan
         let cachedChapter = scannedChapterCache
         searchTask?.cancel()
         searchTask = Task { [weak self] in
             do {
                 try Task.checkCancellation()
                 let worker = Task.detached(priority: .userInitiated) {
-                    try Self.scanBatch(
-                        book: book, chapters: chapters, startPosition: startPosition,
-                        limit: 20, keyword: keyword, filterRules: filterRules,
-                        cachedChapter: cachedChapter, fileStore: fileStore
-                    )
+                    try await scan(keyword, startPosition, cachedChapter)
                 }
                 let batch = try await withTaskCancellationHandler {
                     try await worker.value
@@ -482,7 +487,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
                     self.nextScanPosition = batch.nextPosition
                     self.scannedChapterCache = batch.cachedChapter
                     self.appendResults(batch.results)
-                    self.state = batch.nextPosition.chapterIndex >= chapters.count
+                    self.state = batch.nextPosition.chapterIndex >= self.chapterCount
                         ? .finished
                         : .canLoadMore
                     self.updateFooter()
@@ -516,25 +521,35 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
 
     private func appendResults(_ results: [ReaderSearchResult]) {
         guard !results.isEmpty else { return }
-        let previousCount = resultSections.count
-        var rows: [IndexPath] = []
+        // 重启搜索后表格可能还没布局，首批直接建立分区，避免把新分区又插入一次。
+        guard !resultSections.isEmpty, tableView.window != nil else {
+            mergeResults(results)
+            tableView.reloadData()
+            return
+        }
+        let lastSection = resultSections.count - 1
+        let previousRows = resultSections[lastSection].results.count
+        tableView.performBatchUpdates {
+            self.mergeResults(results)
+            let rows = previousRows..<self.resultSections[lastSection].results.count
+            if !rows.isEmpty {
+                self.tableView.insertRows(at: rows.map { IndexPath(row: $0, section: lastSection) }, with: .none)
+            }
+            let sections = (lastSection + 1)..<self.resultSections.count
+            if !sections.isEmpty {
+                self.tableView.insertSections(IndexSet(integersIn: sections), with: .none)
+            }
+        }
+    }
+
+    private func mergeResults(_ results: [ReaderSearchResult]) {
         for result in results {
             if resultSections.last?.chapterID == result.chapterID {
-                let index = resultSections.count - 1
-                if index < previousCount {
-                    rows.append(IndexPath(row: resultSections[index].results.count, section: index))
-                }
-                resultSections[index].results.append(result)
+                resultSections[resultSections.count - 1].results.append(result)
             } else {
                 resultSections.append(SearchResultSection(
                     chapterID: result.chapterID, chapterTitle: result.chapterTitle, results: [result]
                 ))
-            }
-        }
-        tableView.performBatchUpdates {
-            if !rows.isEmpty { tableView.insertRows(at: rows, with: .none) }
-            if previousCount < resultSections.count {
-                tableView.insertSections(IndexSet(integersIn: previousCount..<resultSections.count), with: .none)
             }
         }
     }
@@ -622,11 +637,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         filterRules: [TextFilterRule],
         cachedChapter: SearchChapterCache?,
         fileStore: AppFileStore
-    ) throws -> (
-        results: [ReaderSearchResult],
-        nextPosition: SearchPosition,
-        cachedChapter: SearchChapterCache?
-    ) {
+    ) throws -> Batch {
         try Task.checkCancellation()
         var handle: FileHandle?
         defer { try? handle?.close() }
@@ -698,12 +709,16 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         if let cache, cache.chapterIndex == index { return (cache.filtered, cache) }
         let text = try ChapterTextReader.readText(chapter: chapter, using: openFile())
         try Task.checkCancellation()
-        // 只有无规则时才能安全粗筛；删除也可能把原本不相邻的文字拼成关键词。
-        if filterRules.isEmpty,
+        // 跨段选区使用排版后的换行，不能用带缩进和空行的原文排除整章。
+        if filterRules.isEmpty, !keyword.contains(where: { $0.isNewline }),
            text.range(of: keyword, options: [.caseInsensitive, .diacriticInsensitive]) == nil {
             return (nil, nil)
         }
-        let filtered = try ReaderTextFilter.apply(rules: filterRules, to: text)
+        let body = try ReaderTextFilter.readingFilteredText(
+            rules: filterRules, to: text, chapterTitle: chapter.title
+        )
+        guard !body.displayText.isEmpty else { return (nil, nil) }
+        let filtered = try ReaderTextFilter.paginationText(from: body, chapterTitle: chapter.title)
         let cache = SearchChapterCache(chapterIndex: index, filtered: filtered)
         return (filtered, cache)
     }
@@ -728,7 +743,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         let text = filtered.displayText
         var searchStart = stringIndex(
             in: text,
-            atUTF16Offset: startDisplayUTF16Index
+            atUTF16Offset: max(startDisplayUTF16Index, filtered.syntheticPrefixLength)
         )
         var results: [ReaderSearchResult] = []
         while searchStart < text.endIndex,
@@ -750,8 +765,9 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
             results.append(
                 ReaderSearchResult(
                     chapterID: chapter.id,
-                    chapterTitle: chapter.title,
+                    chapterTitle: filtered.chapterTitle ?? chapter.title,
                     offset: offset,
+                    replacementOffset: filtered.replacementOffset(atDisplayUTF16Index: utf16Index),
                     snippet: snippet(in: text, around: range)
                 )
             )
@@ -852,6 +868,7 @@ struct ReaderSearchResult: Sendable {
     let chapterID: UUID
     let chapterTitle: String
     let offset: Int
+    let replacementOffset: Int
     let snippet: String
 }
 

@@ -17,7 +17,7 @@ extension GRDBLibraryRepository {
                 LEFT JOIN book_tags
                     ON book_tags.tagId = tags.id
                 GROUP BY tags.id, tags.name, tags.createdAt
-                ORDER BY bookCount DESC, tags.name COLLATE NOCASE ASC, tags.createdAt ASC
+                ORDER BY bookCount DESC, tags.name COLLATE swiftCaseInsensitiveCompare ASC, tags.createdAt ASC
                 """
             )
             return rows.compactMap(BookTagUsage.init(row:))
@@ -34,7 +34,7 @@ extension GRDBLibraryRepository {
                 INNER JOIN book_tags
                     ON book_tags.tagId = tags.id
                 WHERE book_tags.bookId = ?
-                ORDER BY tags.name COLLATE NOCASE ASC, tags.createdAt ASC
+                ORDER BY tags.name COLLATE swiftCaseInsensitiveCompare ASC, tags.createdAt ASC
                 """,
                 arguments: [bookID.uuidString]
             )
@@ -51,7 +51,7 @@ extension GRDBLibraryRepository {
         return try await database.writer.write { db in
             try db.execute(sql: """
                 INSERT INTO tags (id, name, createdAt) VALUES (?, ?, ?)
-                ON CONFLICT(name COLLATE NOCASE) DO NOTHING
+                ON CONFLICT(name COLLATE swiftCaseInsensitiveCompare) DO NOTHING
                 """, arguments: [id.uuidString, trimmedName, createdAtString])
             if db.changesCount == 1 {
                 return (BookTag(id: id, name: trimmedName, createdAt: createdAt), true)
@@ -121,7 +121,7 @@ extension GRDBLibraryRepository {
 
         return try await database.writer.write { db in
             // 校验与写入在同一事务内，多个入口并发新建也不能产生同名分组。
-            if try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM book_groups WHERE name = ? COLLATE NOCASE)", arguments: [trimmedName]) == true {
+            if try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM book_groups WHERE name = ? COLLATE swiftCaseInsensitiveCompare)", arguments: [trimmedName]) == true {
                 throw LibraryRepositoryError.duplicateGroupName
             }
             let nextSortOrder = (try Int.fetchOne(
@@ -146,7 +146,7 @@ extension GRDBLibraryRepository {
     func renameGroup(id: UUID, name: String) async throws {
         let trimmedName = try BookGroup.validatedName(name)
         try await database.writer.write { db in
-            if try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM book_groups WHERE name = ? COLLATE NOCASE AND id != ?)", arguments: [trimmedName, id.uuidString]) == true {
+            if try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM book_groups WHERE name = ? COLLATE swiftCaseInsensitiveCompare AND id != ?)", arguments: [trimmedName, id.uuidString]) == true {
                 throw LibraryRepositoryError.duplicateGroupName
             }
             try db.execute(
@@ -192,7 +192,7 @@ extension GRDBLibraryRepository {
             let rows = try Row.fetchAll(
                 db,
                 sql: """
-                SELECT id, bookId, chapterId, offset, preview, createdAt
+                SELECT id, bookId, chapterId, offset, replacementOffset, preview, createdAt
                 FROM bookmarks
                 WHERE bookId = ?
                 ORDER BY createdAt DESC
@@ -207,6 +207,7 @@ extension GRDBLibraryRepository {
         bookID: UUID,
         chapterID: UUID?,
         offset: Int,
+        replacementOffset: Int = 0,
         preview: String
     ) async throws -> Bookmark {
         let bookmark = Bookmark(
@@ -214,6 +215,7 @@ extension GRDBLibraryRepository {
             bookID: bookID,
             chapterID: chapterID,
             offset: max(offset, 0),
+            replacementOffset: replacementOffset,
             preview: preview,
             createdAt: Date()
         )
@@ -221,24 +223,25 @@ extension GRDBLibraryRepository {
         return try await database.writer.write { db in
             // 查重与插入共用写事务，包含无章节的书签。
             if let row = try Row.fetchOne(db, sql: """
-                SELECT id, bookId, chapterId, offset, preview, createdAt FROM bookmarks
-                WHERE bookId = ? AND chapterId IS ? AND offset = ? LIMIT 1
-                """, arguments: [bookID.uuidString, chapterID?.uuidString, bookmark.offset]),
+                SELECT id, bookId, chapterId, offset, replacementOffset, preview, createdAt FROM bookmarks
+                WHERE bookId = ? AND chapterId IS ? AND offset = ? AND replacementOffset = ? LIMIT 1
+                """, arguments: [bookID.uuidString, chapterID?.uuidString, bookmark.offset, bookmark.replacementOffset]),
                let existing = Bookmark(row: row) {
                 return existing
             }
             try db.execute(
                 sql: """
                 INSERT INTO bookmarks (
-                    id, bookId, chapterId, offset, preview, createdAt
+                    id, bookId, chapterId, offset, replacementOffset, preview, createdAt
                 )
-                VALUES (?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 arguments: [
                     bookmark.id.uuidString,
                     bookmark.bookID.uuidString,
                     bookmark.chapterID?.uuidString,
                     bookmark.offset,
+                    bookmark.replacementOffset,
                     bookmark.preview,
                     DatabaseDateFormatter.string(from: bookmark.createdAt)
                 ]

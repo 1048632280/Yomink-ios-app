@@ -613,6 +613,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
         let container = ReaderScrollContainer()
         container.loadViewIfNeeded()
         container.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        XCTAssertFalse(container.tableView.insetsContentViewsToSafeArea)
         for preset in ReaderSettings.LayoutPreset.allCases where preset != .custom {
             var settings = ReaderSettings.default
             settings.layoutPreset = preset
@@ -754,6 +755,49 @@ final class ReaderContainersTests: ReaderV2TestCase {
             XCTAssertFalse(container.handleChapterLoadFailure(1 - delta))
             XCTAssertEqual(container.pendingBoundary?.pageStep, delta)
             XCTAssertTrue(container.handleChapterLoadFailure(1 + delta))
+        }
+    }
+
+    @MainActor
+    func testRemovedReplacementDoesNotResaveTheOldPositionWithinTheReplacement() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .paged)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let result = try XCTUnwrap(reader.pagination.cache[0])
+        let old = ReaderRecord(chapterIndex: 0, originalByteOffset: 0, replacementOffset: 200)
+        let restored = reader.pageModel(from: old, chapterIndex: 0, result: result)
+        XCTAssertEqual(restored.originalByteOffset, 0)
+        XCTAssertEqual(restored.replacementOffset, 0)
+    }
+
+    @MainActor
+    func testReverseSwipeSupersedesBoundaryTapSuccessAndFailure() async throws {
+        for fails in [false, true] {
+            let (reader, window) = try await makeReadyAutoReadReader(mode: .paged)
+            defer { window.isHidden = true; window.rootViewController = nil }
+            let result = try XCTUnwrap(reader.pagination.cache[0])
+            XCTAssertGreaterThan(result.pageCount, 1)
+            let last = reader.pageModel(from: ReaderRecord(chapterIndex: 0, progress: 1), chapterIndex: 0, result: result)
+            let previous = try XCTUnwrap(reader.adjacentPageModel(from: last, delta: -1))
+            reader.currentPageModel = last
+            reader.pagination.retainChapters([0])
+            let gate = ModuleReviewGate()
+            addTeardownBlock { await gate.release() }
+            let pending = reader.pagination.load(1, operation: {
+                await gate.wait()
+                if fails { throw ReaderV2Error.pageUnavailable }
+                return result
+            })
+            reader.goToAdjacentPage(delta: 1)
+            let opening = try XCTUnwrap(reader.pagination.openTask)
+            try await waitForReviewGate(gate)
+            reader.pageTurnCompleted(to: previous)
+            XCTAssertTrue(opening.isCancelled)
+            if fails { reader.pageTurnCompleted(to: last) }
+            await gate.release()
+            _ = await pending.result
+            await opening.value
+            XCTAssertEqual(reader.currentPageModel, fails ? last : previous)
+            XCTAssertNil(reader.presentedViewController)
         }
     }
 
@@ -1077,7 +1121,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
 }
 
 @MainActor
-private final class ReaderAreaTapTestGesture: UITapGestureRecognizer {
+final class ReaderAreaTapTestGesture: UITapGestureRecognizer {
     var testPoint = CGPoint.zero
     override var state: UIGestureRecognizer.State {
         get { .ended }

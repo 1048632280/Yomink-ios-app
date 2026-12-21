@@ -116,7 +116,6 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     deinit {
         loadTask?.cancel()
         saveTask?.cancel()
-        favoriteTask?.cancel()
         bookmarkTask?.cancel()
         NotificationCenter.default.removeObserver(self)
         let autoReadController = autoReadController
@@ -253,6 +252,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
+        view.setNeedsLayout()
         settingsPanelView.invalidateIntrinsicContentSize()
         settingsPanelView.setNeedsLayout()
         autoReadPanelView.invalidateIntrinsicContentSize()
@@ -263,6 +263,11 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         super.viewDidLayoutSubviews()
         guard !isConfiguringContainer, !sessionEnded else { return }
         rememberReaderNavigation()
+        let previousLayout = layout
+        layout = resolvedReaderLayout()
+        if previousLayout != layout {
+            activeContainer?.updateWidgetLayout(layout)
+        }
         reopenIfPaginationSizeChanged()
         openPendingInitialRecordIfPossible()
     }
@@ -567,7 +572,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         }
     }
 
-    func showError(_ error: Error, titleKey: String = "reader.error.title") {
+    func showError(_ error: Error, titleKey: String = "reader.error.title", retry: (() -> Void)? = nil) {
         var presenter = navigationController?.topViewController ?? self
         while let presented = presenter.presentedViewController { presenter = presented }
         guard !(presenter is UIAlertController), presenter.viewIfLoaded?.window != nil else {
@@ -579,7 +584,10 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             message: error.localizedDescription,
             preferredStyle: .alert
         )
-        alert.addAction(UIAlertAction(title: NSLocalizedString("common.ok", comment: ""), style: .default))
+        if let retry {
+            alert.addAction(UIAlertAction(title: NSLocalizedString("common.retry", comment: ""), style: .default) { _ in retry() })
+        }
+        alert.addAction(UIAlertAction(title: NSLocalizedString("common.ok", comment: ""), style: retry == nil ? .default : .cancel))
         presenter.present(alert, animated: true)
     }
 
@@ -625,6 +633,20 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         guard chapters.indices.contains(index) else {
             return ""
         }
-        return chapters[index].title
+        let title = chapters[index].title
+        guard !filterRules.isEmpty else { return title }
+        // 规则改变时会清空分页，翻页和滚动可直接复用本次排版的标题。
+        if let displayed = pagination.cache[index]?.positionMap.chapterTitle { return displayed }
+        return (try? ReaderTextFilter.filteredTitle(title, rules: filterRules)) ?? title
+    }
+
+    // 目录只接收展示副本，正文读取、搜索和位置映射始终使用原始章节。
+    var displayedChapters: [Chapter] {
+        guard !filterRules.isEmpty else { return chapters }
+        return chapters.indices.map { index in
+            var chapter = chapters[index]
+            chapter.title = chapterTitle(at: index)
+            return chapter
+        }
     }
 }

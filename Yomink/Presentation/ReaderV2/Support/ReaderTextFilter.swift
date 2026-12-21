@@ -3,6 +3,10 @@ import Foundation
 struct FilteredReaderText: Sendable {
     let displayText: String
     let originalByteOffsetsByUTF16Index: [Int]
+    // nil 表示尚未处理章名；空字符串表示标题被规则完全删除。
+    var chapterTitle: String?
+    // 搜索与排版共享完整映射，但不把前言、伪章节等自动补出的标题当成原文命中。
+    var syntheticPrefixLength = 0
 
     func originalByteOffset(atDisplayUTF16Index index: Int) -> Int {
         guard originalByteOffsetsByUTF16Index.isEmpty == false else {
@@ -13,30 +17,50 @@ struct FilteredReaderText: Sendable {
         return originalByteOffsetsByUTF16Index[safeIndex]
     }
 
-    func displayUTF16Index(containingOriginalByteOffset offset: Int) -> Int {
-        guard originalByteOffsetsByUTF16Index.isEmpty == false else {
-            return 0
-        }
-
-        let clampedOffset = max(offset, 0)
-        var lowerBound = 0
-        var upperBound = originalByteOffsetsByUTF16Index.count
-
-        while lowerBound < upperBound {
-            let middle = (lowerBound + upperBound) / 2
-            if originalByteOffsetsByUTF16Index[middle] < clampedOffset {
-                lowerBound = middle + 1
+    fileprivate func lowerBound(of offset: Int) -> Int {
+        var lower = 0
+        var upper = originalByteOffsetsByUTF16Index.count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if originalByteOffsetsByUTF16Index[middle] < offset {
+                lower = middle + 1
             } else {
-                upperBound = middle
+                upper = middle
             }
         }
+        return lower
+    }
 
-        if lowerBound < originalByteOffsetsByUTF16Index.count,
-           originalByteOffsetsByUTF16Index[lowerBound] == clampedOffset {
-            return lowerBound
+    func displayUTF16Index(containingOriginalByteOffset offset: Int) -> Int {
+        let index = lowerBound(of: offset)
+        if index < originalByteOffsetsByUTF16Index.count, originalByteOffsetsByUTF16Index[index] == offset {
+            return index
         }
+        return max(0, index - 1)
+    }
 
-        return max(0, lowerBound - 1)
+    // 长替换的多个字素共用同一原文起点，另记段内 UTF-16 位置；不把字素内部当成可选位置。
+    func replacementOffset(atDisplayUTF16Index index: Int) -> Int {
+        let offsets = originalByteOffsetsByUTF16Index
+        guard index > 0, index < offsets.count - 1, offsets[index] == offsets[index - 1],
+              Range(NSRange(location: index, length: 0), in: displayText) != nil else { return 0 }
+        return index - lowerBound(of: offsets[index])
+    }
+
+    func visibleIndex(forOriginalByteOffset offset: Int, replacementOffset: Int = 0) -> Int {
+        let offsets = originalByteOffsetsByUTF16Index
+        let last = max(offsets.count - 2, 0)
+        var start = min(displayUTF16Index(containingOriginalByteOffset: offset), last)
+        // 按比例恢复的原文字节可能落在字素中间，章末锚点也必须落到最后一个完整字符。
+        if start > 0, offsets[start] == offsets[start - 1] {
+            start = (displayText as NSString).rangeOfComposedCharacterSequence(at: start).location
+        }
+        // 规则变化后不得越过原替换段，也不能落在代理对或组合字符中间。
+        guard replacementOffset > 0, replacementOffset <= last - start else { return start }
+        let index = start + replacementOffset
+        guard offsets[index] == offset,
+              Range(NSRange(location: index, length: 0), in: displayText) != nil else { return start }
+        return index
     }
 }
 
@@ -84,22 +108,46 @@ enum ReaderTextFilter {
         )
     }
 
-    static func readingFilteredText(
-        rules: [TextFilterRule],
-        to originalText: String
-    ) throws -> FilteredReaderText {
-        let filtered = try apply(rules: rules, to: originalText)
-        return try removingBlankLines(from: filtered)
+    static func filteredTitle(_ title: String, rules: [TextFilterRule]) throws -> String {
+        guard !rules.isEmpty else { return title.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let filtered = try apply(rules: rules, to: title)
+        // 替换结果可能包含换行，目录与正文使用相同的空行和缩进处理。
+        return try removingBlankLines(from: filtered).trimmingWhitespace().normalizingLineBreaks().displayText
     }
 
-    // 排版中的去空白、标题替换也必须保留原文位置映射。
+    static func readingFilteredText(
+        rules: [TextFilterRule],
+        to originalText: String,
+        chapterTitle: String? = nil
+    ) throws -> FilteredReaderText {
+        // 过滤前定位索引里的真实标题行。伪章节和前言没有原文分隔符。
+        var titleEnd: Int?
+        if !rules.isEmpty, let chapterTitle, !chapterTitle.isEmpty {
+            let firstLine = originalText.prefix { !$0.isNewline }
+            if firstLine.trimmingCharacters(in: .whitespaces) == chapterTitle {
+                titleEnd = firstLine.utf8.count
+            }
+        }
+        let filtered = try apply(rules: rules, to: originalText, titleEnd: titleEnd)
+        var body = try removingBlankLines(from: filtered).trimmingWhitespace().normalizingLineBreaks()
+        if let titleEnd {
+            // 按原文字节范围取出滤后标题，删除时不能把下一行升为标题。
+            let end = min(body.lowerBound(of: titleEnd), body.displayText.utf16.count)
+            body.chapterTitle = (body.displayText as NSString).substring(to: end)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if let chapterTitle {
+            body.chapterTitle = try filteredTitle(chapterTitle, rules: rules)
+        }
+        return body
+    }
+
     static func paginationText(
         from filtered: FilteredReaderText,
         chapterTitle: String
     ) throws -> FilteredReaderText {
-        let title = chapterTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = filtered.chapterTitle ?? chapterTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         try Task.checkCancellation()
-        var body = try filtered.trimmingWhitespace().normalizingLineBreaks()
+        var body = filtered
         if body.displayText.isEmpty {
             let placeholder = NSLocalizedString(
                 "reader.emptyChapter",
@@ -113,36 +161,36 @@ enum ReaderTextFilter {
                 originalByteOffsetsByUTF16Index: Array(
                     repeating: body.originalByteOffset(atDisplayUTF16Index: 0),
                     count: placeholder.utf16.count + 1
-                )
+                ),
+                chapterTitle: title
             )
         }
-        if !title.isEmpty {
-            let nsBody = body.displayText as NSString
-            let newline = nsBody.range(of: "\n")
-            let firstLineLength = newline.location == NSNotFound ? nsBody.length : newline.location
-            let firstLine = nsBody.substring(to: firstLineLength)
-            let normalizedFirstLine = firstLine.unicodeScalars.filter { !$0.properties.isWhitespace }
-            let normalizedTitle = title.unicodeScalars.filter { !$0.properties.isWhitespace }
-            if normalizedFirstLine.elementsEqual(normalizedTitle) {
-                let start = newline.location == NSNotFound ? nsBody.length : NSMaxRange(newline)
-                body = body.slicing(NSRange(location: start, length: nsBody.length - start))
-                    .trimmingWhitespace()
-            }
-        }
-        guard !title.isEmpty else {
+        guard !title.isEmpty else { return body }
+        if body.displayText == title || body.displayText.hasPrefix(title + "\n") {
+            body.chapterTitle = title
             return body
         }
-        let prefix = title + (body.displayText.isEmpty ? "" : "\n")
+        let firstLine = body.displayText.prefix { !$0.isNewline }
+        if firstLine.lazy.filter({ !$0.isWhitespace }).elementsEqual(title.lazy.filter { !$0.isWhitespace }) {
+            // 真实标题直接保留整行的原文映射，正文中的同名行不能被再次移除。
+            body.chapterTitle = String(firstLine)
+            return body
+        }
+        // 前言、伪章节等没有对应的原文标题行，仅在排版时增加标题。
+        let prefix = title + "\n"
         return FilteredReaderText(
             displayText: prefix + body.displayText,
             originalByteOffsetsByUTF16Index: Array(repeating: 0, count: prefix.utf16.count)
-                + body.originalByteOffsetsByUTF16Index
+                + body.originalByteOffsetsByUTF16Index,
+            chapterTitle: title,
+            syntheticPrefixLength: prefix.utf16.count
         )
     }
 
     static func apply(
         rules: [TextFilterRule],
-        to originalText: String
+        to originalText: String,
+        titleEnd: Int? = nil
     ) throws -> FilteredReaderText {
         try Task.checkCancellation()
         let activeRules = rules.filter { !$0.source.isEmpty }
@@ -159,7 +207,7 @@ enum ReaderTextFilter {
             // 未命中不创建字符位置数组，也不复制正文和位置映射。
             guard text.range(of: rule.source).location != NSNotFound else { continue }
             let base = try current ?? RuleText(originalText)
-            current = try replacing(rule: rule, in: base, limit: limit) ?? base
+            current = try replacing(rule: rule, in: base, limit: limit, titleEnd: titleEnd) ?? base
         }
         guard let current else { return try identityFilteredText(for: originalText) }
         var offsets: [Int] = []
@@ -271,7 +319,9 @@ enum ReaderTextFilter {
         }
     }
 
-    private static func replacing(rule: TextFilterRule, in base: RuleText, limit: Int) throws -> RuleText? {
+    private static func replacing(
+        rule: TextFilterRule, in base: RuleText, limit: Int, titleEnd: Int?
+    ) throws -> RuleText? {
         let sourceCharacters = rule.source.map(String.init)
         let nsText = base.text as NSString
         let replacement = rule.replacement ?? ""
@@ -289,6 +339,12 @@ enum ReaderTextFilter {
         var cursor = 0
         var scanOffset = 0
         var didReplace = false
+
+        // 首个换行是标题与正文的分界。连锁替换也按原文字节判断，正文内部仍允许跨行。
+        func consumesTitleBreak(from first: Int, to end: Int) -> Bool {
+            guard let titleEnd else { return false }
+            return base.starts[first] <= titleEnd && titleEnd < base.ends[end - 1]
+        }
 
         func appendUnchanged(until end: Int) throws {
             guard cursor < end else { return }
@@ -312,6 +368,7 @@ enum ReaderTextFilter {
             if let first = base.characterIndex(at: match.location),
                let end = base.characterIndex(at: NSMaxRange(match)),
                end - first == sourceCharacters.count,
+               !consumesTitleBreak(from: first, to: end),
                sourceCharacters.indices.allSatisfy({ index in
                    let start = base.boundaries[first + index]
                    let length = base.boundaries[first + index + 1] - start

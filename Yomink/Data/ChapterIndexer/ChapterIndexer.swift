@@ -610,11 +610,11 @@ struct ChapterIndexer: Sendable {
                 kind: .regular
             ),
             TitleExpression(
-                expression: makeExpression(#"^\s*"# + optionalOpening + #"Chapter\s+"# + englishChapterNumber + #"(?:\s*[-:：\.\)]?\s*.*?)?"# + optionalClosing + #"$"#, options: [.caseInsensitive]),
+                expression: makeExpression(#"^\s*"# + optionalOpening + #"Chapter\s+"# + englishChapterNumber + #"(?=$|\s|[:：.—–\-】\]\)）」』》]).*$"#, options: [.caseInsensitive]),
                 kind: .regular
             ),
             TitleExpression(
-                expression: makeExpression(#"^\s*(?:[0-9０-９]+|[零〇一二两三四五六七八九十百千万壹贰貳叁參肆伍陆陸柒捌玖拾佰仟廿卅]+)[\.．、]\s*.+$"#),
+                expression: makeExpression(#"^\s*(?![0-9０-９]+[.．][0-9０-９])(?:[0-9０-９]+|[零〇一二两三四五六七八九十百千万壹贰貳叁參肆伍陆陸柒捌玖拾佰仟廿卅]+)[.．、]\s*.+$"#),
                 kind: .numbered
             ),
             TitleExpression(

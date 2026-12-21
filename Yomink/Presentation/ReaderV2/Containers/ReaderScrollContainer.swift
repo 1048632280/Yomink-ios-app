@@ -243,7 +243,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
            let map = sections[indexPath.section].positionMap,
            let cell = tableView.cellForRow(at: indexPath) as? ReaderScrollPageCell {
             let range = sections[indexPath.section].rows[indexPath.row].page.displayRange
-            let location = map.visibleIndex(forOriginalByteOffset: byteOffset)
+            let location = map.visibleIndex(forOriginalByteOffset: byteOffset, replacementOffset: pageModel.replacementOffset)
             let localIndex = min(max(location - range.location, 0), max(range.length - 1, 0))
             cell.layoutIfNeeded()
             // 切片开头保留行顶定位；选区矩形带高亮扩边，不能拿它把视口推回上一切片。
@@ -363,8 +363,12 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         let anchor = visualAnchor()
         suppressScrollCallbackDepth += 1
         defer { suppressScrollCallbackDepth -= 1 }
+        let widthChanged = self.layout.leftMargin != layout.leftMargin || self.layout.rightMargin != layout.rightMargin
         self.layout = layout
         widgetVisibility = visibility
+        if widthChanged {
+            for case let cell as ReaderScrollPageCell in tableView.visibleCells { cell.updateMargins(layout) }
+        }
         updateWidgetAppearance()
         updateTableInsets()
         tableView.layoutIfNeeded()
@@ -423,7 +427,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         return anchoredPageModel(at: target, localY: localY) ?? visiblePageModel()
     }
 
-    func topVisibleOriginalByteRange(for model: ReaderPageModel? = nil) -> Range<Int>? {
+    func topVisibleDisplayRange(for model: ReaderPageModel? = nil) -> Range<Int>? {
         guard let indexPath = topVisibleIndexPath(),
               sections.indices.contains(indexPath.section),
               let cell = tableView.cellForRow(at: indexPath) as? ReaderScrollPageCell else { return nil }
@@ -432,16 +436,11 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
               let map = section.positionMap,
               let model = model ?? topVisiblePageModel(), model.chapterIndex == section.chapterIndex,
               let offset = model.originalByteOffset else { return nil }
-        let displayIndex = map.visibleIndex(forOriginalByteOffset: offset)
+        let displayIndex = map.visibleIndex(forOriginalByteOffset: offset, replacementOffset: model.replacementOffset)
         cell.layoutIfNeeded()
         guard let range = cell.textView.textLineRange(containingUTF16Index: displayIndex - section.rows[indexPath.row].page.displayRange.location) else { return nil }
         let start = section.rows[indexPath.row].page.displayRange.location + range.location
-        let end = start + range.length
-        let lower = map.originalByteOffset(atDisplayUTF16Index: start)
-        let upper = end == map.originalByteOffsetsByUTF16Index.count - 1
-            ? section.chapterByteLength
-            : map.originalByteOffset(atDisplayUTF16Index: end)
-        return lower..<max(upper, lower + 1)
+        return start..<(start + range.length)
     }
 
     private func topVisibleIndexPath(skipsChapterSpacing: Bool = true) -> IndexPath? {
@@ -532,6 +531,8 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         tableView.showsVerticalScrollIndicator = false
         tableView.scrollsToTop = false
         tableView.contentInsetAdjustmentBehavior = .never
+        // 正文左右边距已包含缺口，避免 UIKit 在单元格内再次缩窄文本。
+        tableView.insetsContentViewsToSafeArea = false
         tableView.estimatedRowHeight = 0
         tableView.estimatedSectionHeaderHeight = 0
         tableView.estimatedSectionFooterHeight = 0
@@ -616,15 +617,8 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
     }
 
     static func readingInsets(in size: CGSize, layout: ReaderLayout, visibility: ReaderSettings.WidgetVisibility) -> UIEdgeInsets {
-        let top = visibility.chapterTitle
-            ? max(layout.topMargin, ReaderPageWidgetLayout.titleFrame(screenSize: size, layout: layout).maxY)
-            : layout.topMargin
-        let hasBottomWidget = visibility.time || visibility.batteryIcon || visibility.batteryPercentage
-            || visibility.chapterPageProgress || visibility.globalProgress
-        let bottom = hasBottomWidget
-            ? max(layout.bottomMargin, size.height - ReaderPageWidgetLayout.bottomFrame(screenSize: size, layout: layout).minY)
-            : layout.bottomMargin
-        return UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
+        let result = ReaderPageWidgetLayout.resolved(layout: layout, size: size, safeArea: .zero, visibility: visibility)
+        return UIEdgeInsets(top: result.topMargin, left: 0, bottom: result.bottomMargin, right: 0)
     }
 
     private func topReadingInset() -> CGFloat {
@@ -738,7 +732,8 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
             pageCount: baseModel.pageCount,
             pageIndex: baseModel.pageIndex,
             chapterProgress: progress,
-            originalByteOffset: originalOffset
+            originalByteOffset: originalOffset,
+            replacementOffset: map.replacementOffset(atDisplayUTF16Index: sourceLocation)
         )
     }
 

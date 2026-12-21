@@ -29,6 +29,7 @@ class BookShelfGridController: UICollectionViewController, UICollectionViewDeleg
     private var booksByID: [UUID: Book] = [:]
     private var renderedContext: String?
     private var isApplyingBooks = false
+    private let touchObserver = BookShelfTouchObserver(target: nil, action: nil)
     private var isInteracting: Bool { collectionView.isDragging || collectionView.isTracking || collectionView.isDecelerating }
     private var selectionPress: UILongPressGestureRecognizer?
     private let gridLayout = UICollectionViewFlowLayout()
@@ -63,6 +64,9 @@ class BookShelfGridController: UICollectionViewController, UICollectionViewDeleg
         press.delaysTouchesEnded = false
         selectionPress = press
         collectionView.addGestureRecognizer(press)
+        touchObserver.cancelsTouchesInView = false
+        touchObserver.delaysTouchesEnded = false
+        collectionView.addGestureRecognizer(touchObserver)
     }
 
     override func viewDidLayoutSubviews() {
@@ -160,7 +164,12 @@ class BookShelfGridController: UICollectionViewController, UICollectionViewDeleg
         guard let next = model, !isApplyingBooks,
               renderedBooks != next.books || renderedContext != next.positionContext else { return }
         let sameContext = renderedContext == next.positionContext
-        guard !sameContext || !isInteracting else { return }
+        if sameContext && isInteracting {
+            if collectionView.isTracking {
+                touchObserver.onFinish = { [weak self] in self?.scheduleBookUpdate() }
+            }
+            return
+        }
         let update = ShelfBookUpdate(previous: renderedBooks, lookup: booksByID, next: next.books)
         let animates = sameContext && !update.isInsertion && !UIAccessibility.isReduceMotionEnabled && collectionView.window != nil
         if !update.changedRows.isEmpty || renderedBooks.count != next.books.count {

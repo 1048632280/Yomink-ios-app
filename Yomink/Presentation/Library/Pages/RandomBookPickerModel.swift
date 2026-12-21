@@ -34,10 +34,8 @@ final class RandomBookPickerModel: ObservableObject {
     }
 
     private let repository: any LibraryRepository
-    private var drawTask: Task<Void, Never>?
+    private(set) var drawTask: Task<Void, Never>?
     private var loadGeneration = 0
-    private var saveTask: Task<Void, Never>?
-    private var saveID = UUID()
 
     var isDrawing: Bool { activeDraw != nil }
     var pendingWinner: Book? { activeDraw?.winner }
@@ -68,7 +66,11 @@ final class RandomBookPickerModel: ObservableObject {
         let generation = loadGeneration
         isLoading = true
         defer { if loadGeneration == generation { isLoading = false } }
-        await saveTask?.value
+        // 重新进页会创建新模型，读取前应等同一书库中的旧页面写完。
+        while let pending = repository.pickerWrites.pending {
+            await pending.value
+            guard generation == loadGeneration, !Task.isCancelled else { return }
+        }
         do {
             async let fetchedGroups = repository.fetchGroups()
             async let fetchedBooks = repository.fetchBooks(scope: .all, sortOrder: .lastReadAt)
@@ -346,18 +348,18 @@ final class RandomBookPickerModel: ObservableObject {
         pickerState = state.normalized
         let repository = repository
         let nextState = pickerState
-        let previousSave = saveTask
+        let writes = repository.pickerWrites
+        let previousSave = writes.pending
         let id = UUID()
-        saveID = id
-        // 按用户操作顺序写入，返回页面前也等待最后一次保存。
-        saveTask = Task { [weak self] in
+        writes.id = id
+        writes.pending = Task { [weak self] in
+            defer { if writes.id == id { writes.pending = nil } }
             await previousSave?.value
             do {
                 try await repository.saveRandomPickerState(nextState)
             } catch {
                 self?.errorMessage = error.localizedDescription
             }
-            if self?.saveID == id { self?.saveTask = nil }
         }
     }
 }

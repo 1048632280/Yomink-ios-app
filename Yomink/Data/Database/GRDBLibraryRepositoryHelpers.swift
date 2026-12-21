@@ -23,7 +23,7 @@ extension GRDBLibraryRepository {
             sql: """
             SELECT id, name, createdAt
             FROM tags
-            WHERE name = ? COLLATE NOCASE
+            WHERE name = ? COLLATE swiftCaseInsensitiveCompare
             LIMIT 1
             """,
             arguments: [name]

@@ -3,6 +3,24 @@ import XCTest
 @testable import Yomink
 
 final class ChapterIndexerTests: XCTestCase {
+    func testEnglishChapterNumberMustEndBeforeTheTitle() {
+        let first = "Chapter IV\nChapter divisions are arbitrary.\nChapter missing\nChapter oneiros\n"
+        let text = first + "Chapter 1: A\n正文"
+        let chapters = ChapterIndexer().indexChapters(for: text)
+        XCTAssertEqual(chapters.map(\.title), ["Chapter IV", "Chapter 1: A"])
+        XCTAssertEqual(chapters.map(\.startOffset), [0, first.utf8.count])
+        XCTAssertEqual(chapters.map(\.endOffset), [first.utf8.count, text.utf8.count])
+    }
+
+    func testDecimalLinesDoNotSplitNumberedChapters() {
+        let first = "1. 开场\n3.14\n2.5 分\n３．１４\n"
+        let text = first + "2、结尾\n正文"
+        let chapters = ChapterIndexer().indexChapters(for: text)
+        XCTAssertEqual(chapters.map(\.title), ["1. 开场", "2、结尾"])
+        XCTAssertEqual(chapters.map(\.startOffset), [0, first.utf8.count])
+        XCTAssertEqual(chapters.map(\.endOffset), [first.utf8.count, text.utf8.count])
+    }
+
     func testConsecutiveLineBreaksProduceOneBoundaryAndPreserveAllBytes() throws {
         for separator in ["\n", "\r\n", "\u{2028}"] {
             let gap = String(repeating: separator, count: 8_900 / separator.utf8.count)

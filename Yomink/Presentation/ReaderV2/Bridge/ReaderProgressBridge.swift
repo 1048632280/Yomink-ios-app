@@ -25,7 +25,7 @@ struct ReaderProgressBridge: Sendable {
         return ReaderRecord(
             chapterIndex: index,
             progress: chapterProgress,
-            originalByteOffset: Int(progress.chapterOffset)
+            originalByteOffset: Int(progress.chapterOffset), replacementOffset: progress.replacementOffset
         )
     }
 
@@ -75,7 +75,8 @@ struct ReaderProgressBridge: Sendable {
         let absoluteOffset = chapter.startOffset + offset
         return ReadingProgress(
             bookID: book.id, chapterID: chapter.id, chapterOffset: Int64(offset),
-            globalProgress: Double(absoluteOffset) / Double(totalByteLength)
+            globalProgress: Double(absoluteOffset) / Double(totalByteLength),
+            replacementOffset: pageModel.replacementOffset
         )
     }
 

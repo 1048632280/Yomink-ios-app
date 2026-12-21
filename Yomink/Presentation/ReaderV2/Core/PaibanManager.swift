@@ -26,22 +26,19 @@ struct ReaderDivisionResult: Sendable {
         self.positionMap = positionMap
     }
 
-    func containsBookmark(offset: Int, onPage pageIndex: Int) -> Bool {
+    func containsBookmark(offset: Int, replacementOffset: Int = 0, onPage pageIndex: Int) -> Bool {
         guard pages.indices.contains(pageIndex) else { return false }
-        let range = pages[pageIndex].displayRange
-        // 跨页替换的后续页面与第一页共享原文位置，反查只会返回最早的字符。
-        if range.length > 0, positionMap.originalByteOffset(atDisplayUTF16Index: range.location) == offset {
-            return true
-        }
-        return NSLocationInRange(positionMap.visibleIndex(forOriginalByteOffset: offset), range)
+        let location = positionMap.visibleIndex(forOriginalByteOffset: offset, replacementOffset: replacementOffset)
+        return NSLocationInRange(location, pages[pageIndex].displayRange)
     }
 
-    func bookmarkPreview(pageIndex: Int, originalByteOffset: Int?) -> String {
+    func bookmarkPreview(pageIndex: Int, originalByteOffset: Int?, replacementOffset: Int = 0) -> String {
         guard pages.indices.contains(pageIndex) else { return "" }
         let text = positionMap.displayText as NSString
         guard text.length > 0 else { return "" }
-        let location = originalByteOffset.map { positionMap.visibleIndex(forOriginalByteOffset: $0) }
-            ?? pages[pageIndex].displayRange.location
+        let location = originalByteOffset.map {
+            positionMap.visibleIndex(forOriginalByteOffset: $0, replacementOffset: replacementOffset)
+        } ?? pages[pageIndex].displayRange.location
         let start = text.rangeOfComposedCharacterSequence(at: location).location
         var index = String.Index(utf16Offset: start, in: positionMap.displayText)
         let display = positionMap.displayText
@@ -51,7 +48,7 @@ struct ReaderDivisionResult: Sendable {
 
     func pageIndex(for record: ReaderRecord) -> Int {
         if let offset = record.originalByteOffset {
-            return pageIndex(containingOriginalByteOffset: offset)
+            return pageIndex(containingOriginalByteOffset: offset, replacementOffset: record.replacementOffset)
         }
         guard !pages.isEmpty else {
             return 0
@@ -60,8 +57,10 @@ struct ReaderDivisionResult: Sendable {
         return pageIndex(containingDisplayLocation: min(Int(Double(length) * record.progress), max(length - 1, 0)))
     }
 
-    func pageIndex(containingOriginalByteOffset offset: Int) -> Int {
-        pageIndex(containingDisplayLocation: positionMap.visibleIndex(forOriginalByteOffset: offset))
+    func pageIndex(containingOriginalByteOffset offset: Int, replacementOffset: Int = 0) -> Int {
+        pageIndex(containingDisplayLocation: positionMap.visibleIndex(
+            forOriginalByteOffset: offset, replacementOffset: replacementOffset
+        ))
     }
 
     private func pageIndex(containingDisplayLocation location: Int) -> Int {
@@ -73,14 +72,6 @@ struct ReaderDivisionResult: Sendable {
             else { end = middle }
         }
         return min(first, max(0, pages.count - 1))
-    }
-}
-
-extension FilteredReaderText {
-    // 映射最后一项是切片终点，书签与恢复位置必须落在可见字符内。
-    func visibleIndex(forOriginalByteOffset offset: Int) -> Int {
-        min(displayUTF16Index(containingOriginalByteOffset: offset),
-            max(originalByteOffsetsByUTF16Index.count - 2, 0))
     }
 }
 
@@ -112,10 +103,9 @@ struct PaibanManager {
         returnsHeights: Bool = false
     ) throws -> ReaderDivisionResult {
         try Task.checkCancellation()
-        let title = chapterTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        let map = try ReaderTextFilter.paginationText(from: source, chapterTitle: title)
+        let map = try ReaderTextFilter.paginationText(from: source, chapterTitle: chapterTitle)
         try Task.checkCancellation()
-        let attributed = styledDisplayText(map.displayText, chapterTitle: title)
+        let attributed = styledDisplayText(map.displayText, chapterTitle: map.chapterTitle ?? "")
         let size = Self.normalizedPageSize(pageSize)
         let pages = try paginate(attributed, pageSize: size, returnsHeights: returnsHeights)
         return ReaderDivisionResult(pages: pages, pageSize: size, positionMap: map)

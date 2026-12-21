@@ -4,6 +4,7 @@ import UIKit
 extension ReaderV2ViewController {
 
     func startInitialLoad() {
+        menuView.setPreferencesReady(false)
         loadGeneration += 1
         let generation = loadGeneration
         let repository = repository
@@ -22,7 +23,8 @@ extension ReaderV2ViewController {
                 async let bookmarks = repository.fetchBookmarks(bookID: bookID)
                 async let filterRules = repository.fetchFilterRules(bookID: bookID)
                 let loadedChapters = try await chapters
-                let loadedProgress = try await progress
+                let storedProgress = try await progress
+                let loadedProgress = repository.readerWrites.failedProgress[bookID]?.progress ?? storedProgress
                 let loadedSettings = try await settings
                 let loadedBookmarks = try await bookmarks
                 let loadedFilterRules = try await filterRules
@@ -80,6 +82,7 @@ extension ReaderV2ViewController {
             self.presentSettingsSaveErrorIfNeeded()
         }
         settingsModel = model
+        menuView.setPreferencesReady(true)
         refreshSettingsProjection()
         configureContainer(for: ReaderThemeManager.turnPageType(from: readerSettings))
         updateSystemAppearance()
@@ -93,6 +96,7 @@ extension ReaderV2ViewController {
         chapterProvider = adapter.chapterProvider
         progressBridge = adapter.progressBridge
         recordBridge = adapter.recordBridge
+        lastPaginationSize = currentPaginationSize() ?? .zero
         pendingInitialRecord = adapter.progressBridge.record(from: progress)
         openPendingInitialRecordIfPossible()
     }
@@ -140,8 +144,8 @@ extension ReaderV2ViewController {
         guard let size = currentPaginationSize() else {
             return
         }
-        let changed = abs(size.width - lastPaginationSize.width) > 1
-            || abs(size.height - lastPaginationSize.height) > 1
+        let changed = abs(size.width - lastPaginationSize.width) >= 1
+            || abs(size.height - lastPaginationSize.height) >= 1
         guard changed else {
             return
         }
@@ -263,16 +267,21 @@ extension ReaderV2ViewController {
     ) -> ReaderPageModel {
         // 页数相同也不能证明排版相同，恢复位置统一依赖原文锚点。
         let pageIndex = result.pageIndex(for: record)
-        let offset = record.originalByteOffset ?? result.positionMap.originalByteOffset(
-            atDisplayUTF16Index: result.pages[pageIndex].displayRange.location
-        )
+        let map = result.positionMap
+        let pageStart = result.pages[pageIndex].displayRange.location
+        let offset = record.originalByteOffset ?? map.originalByteOffset(atDisplayUTF16Index: pageStart)
+        // 替换规则缩短或删除后，只能保存本次实际到达的位置。
+        let displayIndex = record.originalByteOffset == nil ? pageStart
+            : map.visibleIndex(forOriginalByteOffset: offset, replacementOffset: record.replacementOffset)
         return ReaderPageModel(
             chapterCount: chapterProvider?.chapterCount ?? chapters.count,
             chapterIndex: chapterIndex,
             pageCount: result.pageCount,
             pageIndex: pageIndex,
             chapterProgress: Double(offset) / Double(max(chapters[chapterIndex].byteLength, 1)),
-            originalByteOffset: offset
+            originalByteOffset: offset,
+            replacementOffset: map.originalByteOffset(atDisplayUTF16Index: displayIndex) == offset
+                ? map.replacementOffset(atDisplayUTF16Index: displayIndex) : 0
         )
     }
 
@@ -313,7 +322,7 @@ extension ReaderV2ViewController {
             try Task.checkCancellation()
             let text = try ReaderTextFilter.readingFilteredText(
                 rules: currentFilterRules,
-                to: rawText
+                to: rawText, chapterTitle: chapterTitle
             )
             let manager = PaibanManager(layout: currentLayout, theme: currentTheme)
             let result = try manager.divideText(
@@ -449,7 +458,8 @@ extension ReaderV2ViewController {
             chapterCount: chapters.count, chapterIndex: chapterIndex,
             pageCount: result.pageCount, pageIndex: pageIndex,
             chapterProgress: Double(offset) / Double(max(chapters[chapterIndex].byteLength, 1)),
-            originalByteOffset: offset
+            originalByteOffset: offset,
+            replacementOffset: result.positionMap.replacementOffset(atDisplayUTF16Index: result.pages[pageIndex].displayRange.location)
         )
     }
 

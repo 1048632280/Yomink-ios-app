@@ -156,12 +156,16 @@ final class LibraryViewModel: ObservableObject {
             if generation == loadGeneration { requestedScope = nil }
         }
         do {
-            let result = try await repository.fetchShelf(
-                scope: scope,
-                sortOrder: settings.sortOrder,
-                includeLatest: snapshot == nil && settings.resumesLastBookOnLaunch
-            )
-            guard generation == loadGeneration, !Task.isCancelled else { return }
+            var result: ShelfSnapshot
+            repeat {
+                result = try await repository.fetchShelf(
+                    scope: scope,
+                    sortOrder: settings.sortOrder,
+                    includeLatest: snapshot == nil && settings.resumesLastBookOnLaunch
+                )
+                guard generation == loadGeneration, requestedScope == scope, !Task.isCancelled else { return }
+                // 排序可能在读取期间切换或回滚，保留用户最后请求的分组并用最新排序重读。
+            } while result.sortOrder != settings.sortOrder
             let changedScope = currentScope != result.scope
             snapshot = result
             if changedScope {
@@ -523,11 +527,14 @@ final class LibraryViewModel: ObservableObject {
         isBatchImportPaused = false
         isCancellingImport = false
         // 取消可能发生在落库之后、进度回调之前。只补发尚未记账的提交。
-        if outcome.summary.importedCount > job.reportedCount { batchNeedsShelfRefresh = true }
+        if outcome.summary.importedCount > job.reportedCount || outcome.summary.restoredCount > 0 {
+            batchNeedsShelfRefresh = true
+        }
         batchImportProgress = nil
         batchImportFileName = nil
         let shouldDiscardResult = job.discardsResult
             && outcome.summary.importedCount == 0
+            && outcome.summary.restoredCount == 0
             && outcome.summary.duplicateCount == 0
             && outcome.summary.failedCount == 0 && outcome.summary.scanFailures.isEmpty
         batchImportOutcome = shouldDiscardResult ? nil : outcome
@@ -664,12 +671,18 @@ struct LibraryBatchImportOutcome {
         return NSLocalizedString("import.batch.result.title", comment: "")
     }
 
+    private var restoredMessage: String? {
+        guard summary.restoredCount > 0 else { return nil }
+        return String(format: NSLocalizedString("import.batch.result.restored", comment: ""), summary.restoredCount)
+    }
+
     var compactMessage: String {
         if !summary.scanFailures.isEmpty {
             return String(format: NSLocalizedString("import.batch.scanFailures", comment: ""), summary.scanFailures.count)
         }
-        return String(format: NSLocalizedString("import.batch.result.compact", comment: ""),
-                      summary.importedCount, summary.duplicateCount, summary.failedCount)
+        let counts = String(format: NSLocalizedString("import.batch.result.compact", comment: ""),
+                            summary.importedCount, summary.duplicateCount, summary.failedCount)
+        return restoredMessage.map { $0 + " · " + counts } ?? counts
     }
 
     var summaryMessage: String {
@@ -677,6 +690,7 @@ struct LibraryBatchImportOutcome {
         if let errorMessage { messages.append(errorMessage) }
         messages.append(String(format: NSLocalizedString("import.batch.result.summary", comment: ""),
             summary.totalCount, summary.importedCount, summary.duplicateCount, summary.failedCount))
+        if let restoredMessage { messages.append(restoredMessage) }
         if !summary.scanFailures.isEmpty {
             messages.append(compactMessage)
         }

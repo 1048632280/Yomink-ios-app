@@ -48,6 +48,7 @@ jobs:
             -project "$PROJECT" \
             -scheme "$SCHEME" \
             -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
+            -onlyUsePackageVersionsFromResolvedFile \
             -configuration "$CONFIGURATION" \
             -destination "generic/platform=iOS" \
             -archivePath "$ARCHIVE_PATH" \
@@ -59,8 +60,9 @@ jobs:
 
       - name: Package unsigned IPA
         run: |
-          APP_PATH="$ARCHIVE_PATH/Products/Applications/Yomink.app"
           set -euo pipefail
+          : "${IPA_PATH:?Missing IPA_PATH in build metadata}"
+          APP_PATH="$ARCHIVE_PATH/Products/Applications/Yomink.app"
           test -d "$APP_PATH"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist")" = "$APP_VERSION"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_PATH/Info.plist")" = "$BUILD_NUMBER"
@@ -162,38 +164,24 @@ jobs:
           xcrun simctl boot "$DEVICE_ID" || true
           xcrun simctl bootstatus "$DEVICE_ID" -b
 
-      - name: Build for testing
+      - name: Build and run unit tests
         run: |
           set -euo pipefail
+          mkdir -p build
           TEST_BUILD_FLAGS=(CODE_SIGNING_ALLOWED=NO)
           if [ "$CONFIGURATION" = Release ]; then
-            # 保留 Release 优化，仅为 @testable 测试宿主保留可链接符号；正式归档不受影响。
-            TEST_BUILD_FLAGS+=(ENABLE_TESTABILITY=YES DEPLOYMENT_POSTPROCESSING=NO STRIP_INSTALLED_PRODUCT=NO)
+            # 仅测试宿主需要保留 @testable 可见的符号，沿用工程的 Release 编译优化。
+            TEST_BUILD_FLAGS+=(ENABLE_TESTABILITY=YES DEAD_CODE_STRIPPING=NO DEPLOYMENT_POSTPROCESSING=NO
+                               STRIP_INSTALLED_PRODUCT=NO STRIP_SWIFT_SYMBOLS=NO)
           fi
-          xcodebuild build-for-testing \
-            -project "$PROJECT" \
-            -scheme "$SCHEME" \
-            -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
-            -configuration "$CONFIGURATION" \
-            -destination "$SIMULATOR_TEST_DESTINATION" \
-            -parallel-testing-enabled NO \
-            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
-            "${TEST_BUILD_FLAGS[@]}"
-
-      - name: Run unit tests
-        run: |
-          set -euo pipefail
-          TEST_BUILD_FLAGS=(CODE_SIGNING_ALLOWED=NO)
-          if [ "$CONFIGURATION" = Release ]; then
-            TEST_BUILD_FLAGS+=(ENABLE_TESTABILITY=YES DEPLOYMENT_POSTPROCESSING=NO STRIP_INSTALLED_PRODUCT=NO)
-          fi
-          xcodebuild test-without-building \
+          xcodebuild test \
             -resultBundlePath build/TestResults.xcresult \
             -testLanguage zh-Hans \
             -testRegion CN \
             -project "$PROJECT" \
             -scheme "$SCHEME" \
             -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
+            -onlyUsePackageVersionsFromResolvedFile \
             -configuration "$CONFIGURATION" \
             -destination "$SIMULATOR_TEST_DESTINATION" \
             -parallel-testing-enabled NO \
@@ -205,6 +193,7 @@ jobs:
         if: always()
         run: |
           if [ -d build/TestResults.xcresult ]; then
+            mkdir -p artifacts
             xcrun xcresulttool export attachments --path build/TestResults.xcresult --output-path artifacts/ui-previews
           fi
 

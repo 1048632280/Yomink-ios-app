@@ -9,6 +9,55 @@ import UniformTypeIdentifiers
 final class ReaderPaginationTests: ReaderV2TestCase {
 
     @MainActor
+    func testReplacementPositionSurvivesSavingReadingProgressAndBookmarks() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let chapters = try await repository.fetchChapters(bookID: book.id)
+        let chapter = try XCTUnwrap(chapters.first)
+        let bridge = ReaderProgressBridge(book: book, chapters: chapters)
+        let model = ReaderPageModel(chapterCount: chapters.count, chapterIndex: 0, pageCount: 5,
+            pageIndex: 3, chapterProgress: 0, originalByteOffset: 0, replacementOffset: 1410)
+        let progress = try XCTUnwrap(bridge.readingProgress(from: model))
+        try await repository.saveReadingProgress(progress, openedAt: Date())
+        _ = try await repository.createBookmark(bookID: book.id, chapterID: chapter.id, offset: 0,
+            replacementOffset: 1410, preview: "替换末段")
+        let stored = try await repository.fetchReadingProgress(bookID: book.id)
+        let bookmarks = try await repository.fetchBookmarks(bookID: book.id)
+        let bookmark = try XCTUnwrap(bookmarks.first)
+        let target = ReaderContentTarget(chapterID: chapter.id, offset: bookmark.offset,
+                                         replacementOffset: bookmark.replacementOffset)
+        XCTAssertEqual(stored, progress)
+        XCTAssertEqual(stored?.chapterOffset, 0)
+        XCTAssertEqual(bridge.record(from: stored).replacementOffset, 1410)
+        XCTAssertEqual(ReaderRecordBridge(chapters: chapters).record(from: target), bridge.record(from: stored))
+    }
+
+    @MainActor
+    func testShelfWaitsForFavoriteAfterReaderIsReleased() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: repository, favoriteGate: gate)
+        var reader: ReaderV2ViewController? = ReaderV2ViewController(book: book,
+            fileStore: fixture.fileStore, repository: delayed, onClose: {}, onStatusBarHiddenChange: { _ in })
+        reader?.toggleFavorite()
+        try await waitForReviewGate(gate)
+        reader?.endSession()
+        reader = nil
+        let pending = Task { await repository.readerWrites.finishFavorite(bookID: book.id) }
+        await gate.release()
+        let error = await pending.value
+        XCTAssertNil(error)
+        let books = try await repository.fetchBooks(scope: .favorites, sortOrder: .importedAt)
+        XCTAssertEqual(books.map(\.id), [book.id])
+    }
+
+    @MainActor
     func testProgressWriterFinishesOpenRegistrationAfterOwnerAndWaiterExit() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
@@ -94,9 +143,12 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         try await database.writer.write { db in
             try db.execute(sql: "CREATE TRIGGER reject_duplicate_open BEFORE INSERT ON reading_history BEGIN SELECT RAISE(ABORT, '不能重复登记'); END")
         }
-        try await writer.save(progress).value
+        let moved = ReadingProgress(bookID: book.id, chapterID: nil, chapterOffset: 9, globalProgress: 0.5)
+        try await writer.save(moved).value
+        let stored = try await repository.fetchReadingProgress(bookID: book.id)
+        XCTAssertEqual(stored, moved)
         let history = try await repository.fetchReadingHistory(limit: 30)
-        XCTAssertEqual(history.first?.book.id, book.id)
+        XCTAssertEqual(history.map { $0.book.id }, [book.id])
     }
 
     @MainActor
@@ -117,10 +169,24 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         let moved = ReadingProgress(bookID: book.id, chapterID: nil, chapterOffset: 5, globalProgress: 0.5)
         do { try await writer.save(moved).value; XCTFail("变化的位置应尝试写入并报告失败") }
         catch { }
+        let queue = repository.readerWrites
+        let failure = try XCTUnwrap(queue.failedProgress[book.id])
+        XCTAssertEqual(failure.progress, moved)
+        XCTAssertNil(failure.openedAt)
+        let alert = ReadingSaveAlert(bookTitle: book.title, failure: failure, favoriteError: "收藏写入错误")
+        XCTAssertTrue(alert.message.contains(failure.message))
+        XCTAssertTrue(alert.message.contains("收藏写入错误"))
+        XCTAssertEqual(alert.id, failure.id)
         try await database.writer.write { db in try db.execute(sql: "DROP TRIGGER reject_progress") }
-        try await writer.save(moved).value
+        await queue.retry(failure, repository: repository)
+        XCTAssertNil(queue.failedProgress[book.id])
         let saved = try await repository.fetchReadingProgress(bookID: book.id)
         XCTAssertEqual(saved?.chapterOffset, 5, "失败的请求不能被当成已经保存")
+        let fresh = ReaderProgressWriter(repository: repository, openedAt: Date())
+        try await fresh.save(initial).value
+        await queue.retry(failure, repository: repository)
+        let latest = try await repository.fetchReadingProgress(bookID: book.id)
+        XCTAssertEqual(latest, initial, "旧提示不能覆盖新会话的进度")
     }
 
     @MainActor
@@ -1393,6 +1459,179 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         XCTAssertGreaterThan(outside[0], 240)
         XCTAssertGreaterThan(outside[1], 240)
         XCTAssertGreaterThan(outside[2], 240)
+    }
+
+    func testTitleFilteringPreservesBodyOffsetsAndNeverRestoresDeletedHeading() throws {
+        let title = "第一章 夏"
+        let body = "正文内容"
+        let source = title + "\r\n  " + body
+        for (word, replacement, expectedTitle) in [("夏", "漫长的冬夜", "第一章 漫长的冬夜"),
+                                                   ("夏", "", "第一章"), (title, "", "")] {
+            let rule = TextFilterRule(id: UUID(), bookID: UUID(), source: word, replacement: replacement, createdAt: Date())
+            let text = try ReaderTextFilter.readingFilteredText(rules: [rule], to: source, chapterTitle: title)
+            XCTAssertEqual(try ReaderTextFilter.filteredTitle(title, rules: [rule]), expectedTitle)
+            let result = try PaibanManager(layout: .phone).divideText(
+                text, chapterTitle: title, pageSize: CGSize(width: 420, height: 640)
+            )
+            let prefix = expectedTitle.isEmpty ? "" : expectedTitle + "\n"
+            let page = try XCTUnwrap(result.pages.first)
+            XCTAssertEqual(page.attributedText.string, prefix + body)
+            XCTAssertEqual(result.positionMap.originalByteOffset(atDisplayUTF16Index: prefix.utf16.count),
+                           (title + "\r\n  ").utf8.count)
+            let bodyFont = try XCTUnwrap(page.attributedText.attribute(.font, at: prefix.utf16.count, effectiveRange: nil) as? UIFont)
+            XCTAssertEqual(bodyFont.pointSize, ReaderLayout.phone.fontSize)
+            if !expectedTitle.isEmpty {
+                let headingFont = try XCTUnwrap(page.attributedText.attribute(.font, at: expectedTitle.utf16.count - 1,
+                                                                               effectiveRange: nil) as? UIFont)
+                XCTAssertEqual(headingFont.pointSize, ReaderLayout.phone.fontSize + ReaderLayout.phone.titleFontSizeOffset)
+            }
+        }
+        let rule = TextFilterRule(id: UUID(), bookID: UUID(), source: "夏", replacement: "冬", createdAt: Date())
+        let repeated = try ReaderTextFilter.readingFilteredText(rules: [rule], to: title + "\n" + title, chapterTitle: title)
+        XCTAssertEqual(try ReaderTextFilter.paginationText(from: repeated, chapterTitle: title).displayText, "第一章 冬\n第一章 冬")
+        let synthetic = try ReaderTextFilter.readingFilteredText(rules: [rule], to: body, chapterTitle: title)
+        XCTAssertEqual(try ReaderTextFilter.paginationText(from: synthetic, chapterTitle: title).displayText, "第一章 冬\n正文内容")
+    }
+
+    func testFilteredHeadingMatchesCatalogAfterLineBreaksAndCompleteDeletion() throws {
+        let title = "第一章 夏"
+        for (replacement, expected) in [("冬  \r\n \n　初雪", "冬\n初雪"), ("", "")] {
+            let rule = TextFilterRule(id: UUID(), bookID: UUID(), source: title,
+                                      replacement: replacement, createdAt: Date())
+            let heading = try ReaderTextFilter.filteredTitle(title, rules: [rule])
+            XCTAssertEqual(heading, expected)
+            for source in [title, title + "\n正文"] {
+                let text = try ReaderTextFilter.readingFilteredText(rules: [rule], to: source, chapterTitle: title)
+                let map = try ReaderTextFilter.paginationText(from: text, chapterTitle: title)
+                XCTAssertEqual(map.chapterTitle, heading)
+                XCTAssertFalse(map.displayText.contains(title))
+                if source != title {
+                    let index = (map.displayText as NSString).range(of: "正文").location
+                    XCTAssertNotEqual(index, NSNotFound)
+                    XCTAssertEqual(map.originalByteOffset(atDisplayUTF16Index: index), (title + "\n").utf8.count)
+                }
+            }
+        }
+    }
+
+    func testFilterProtectsOnlyOriginalHeadingBreakAcrossChainedRules() throws {
+        let title = "第一章 夏"
+        for separator in ["\n", "\r\n", "\u{2028}"] {
+            let raw = [title, "正文开头", "夏", "正文末尾"].joined(separator: separator)
+            for (source, expectedBody) in [
+                ("夏" + separator + "正文", "正文开头\n冬末尾"),
+                (separator + "正文", "正文开头\n夏冬末尾"),
+                (separator, "正文开头冬夏冬正文末尾")
+            ] {
+                let rule = TextFilterRule(id: UUID(), bookID: UUID(), source: source, replacement: "冬", createdAt: Date())
+                let text = try ReaderTextFilter.readingFilteredText(rules: [rule], to: raw, chapterTitle: title)
+                let map = try ReaderTextFilter.paginationText(from: text, chapterTitle: title)
+                XCTAssertEqual(map.displayText, title + "\n" + expectedBody)
+                XCTAssertEqual(map.chapterTitle, try ReaderTextFilter.filteredTitle(title, rules: [rule]))
+                XCTAssertEqual(map.originalByteOffset(atDisplayUTF16Index: (title + "\n").utf16.count),
+                               (title + separator).utf8.count)
+            }
+            let rules = [("夏", "漫长的冬夜"), ("冬夜" + separator + "正文", "晨光")].map {
+                TextFilterRule(id: UUID(), bookID: UUID(), source: $0.0, replacement: $0.1, createdAt: Date())
+            }
+            let text = try ReaderTextFilter.readingFilteredText(rules: rules, to: raw, chapterTitle: title)
+            let map = try ReaderTextFilter.paginationText(from: text, chapterTitle: title)
+            XCTAssertEqual(map.chapterTitle, try ReaderTextFilter.filteredTitle(title, rules: rules))
+            XCTAssertEqual(map.displayText, "第一章 漫长的冬夜\n正文开头\n漫长的晨光末尾")
+        }
+    }
+
+    func testLongReplacementPageAnchorsSurviveReflowAndStayWithinGraphemeBoundaries() throws {
+        let replacement = String(repeating: "🙂e\u{301}长替换文字。\n", count: 100)
+        let rule = TextFilterRule(id: UUID(), bookID: UUID(), source: "X", replacement: replacement, createdAt: Date())
+        let text = try ReaderTextFilter.readingFilteredText(rules: [rule], to: "X结尾", chapterTitle: "伪章节")
+        let manager = PaibanManager()
+        let result = try manager.divideText(text, chapterTitle: "伪章节", pageSize: CGSize(width: 180, height: 180))
+        let reflow = try manager.divideText(text, chapterTitle: "伪章节", pageSize: CGSize(width: 240, height: 300))
+        let map = result.positionMap
+        XCTAssertGreaterThan(result.pageCount, 3)
+        for (index, page) in result.pages.enumerated() {
+            let location = page.displayRange.location
+            let record = ReaderRecord(chapterIndex: 0, originalByteOffset: map.originalByteOffset(atDisplayUTF16Index: location),
+                                      replacementOffset: map.replacementOffset(atDisplayUTF16Index: location))
+            XCTAssertEqual(result.pageIndex(for: record), index)
+            XCTAssertTrue(NSLocationInRange(location, reflow.pages[reflow.pageIndex(for: record)].displayRange))
+        }
+        let short = try ReaderTextFilter.identityFilteredText(for: "🙂e\u{301}结尾")
+        for index in [1, 3] {
+            XCTAssertEqual(short.replacementOffset(atDisplayUTF16Index: index), 0)
+        }
+        XCTAssertEqual(short.visibleIndex(forOriginalByteOffset: 2), 0)
+        XCTAssertEqual(short.visibleIndex(forOriginalByteOffset: 5), 2)
+        XCTAssertEqual(short.visibleIndex(forOriginalByteOffset: 0, replacementOffset: 1), 0)
+        XCTAssertEqual(short.visibleIndex(forOriginalByteOffset: 4, replacementOffset: 1), 2)
+        XCTAssertEqual(short.visibleIndex(forOriginalByteOffset: 0, replacementOffset: 2), 0)
+        XCTAssertEqual(short.visibleIndex(forOriginalByteOffset: 4, replacementOffset: Int.max), 2)
+    }
+
+    @MainActor
+    func testLongPressUsesVisibleFirstAndLastLinesWithAsymmetricMargins() throws {
+        let text = String(repeating: "长按测试正文\n", count: 80)
+        for top in [CGFloat(60), 140] {
+            let view = TextReadView(frame: CGRect(x: 0, y: 0, width: 320, height: 500))
+            var layout = ReaderLayout.phone
+            layout.topMargin = top
+            layout.bottomMargin = 200 - top
+            view.layout = layout
+            view.setAttributedText(NSAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: 20)]))
+            view.ensureFrameForCurrentLayout()
+            let frame = try XCTUnwrap(view.frameRef)
+            let lines = CTFrameGetLines(frame)
+            let count = CFArrayGetCount(lines)
+            guard count > 1 else { return XCTFail("需要可见的首尾两行") }
+            for lineIndex in [0, count - 1] {
+                let line = unsafeBitCast(CFArrayGetValueAtIndex(lines, lineIndex), to: CTLine.self)
+                let index = CTLineGetStringRange(line).location
+                let rect = try XCTUnwrap(view.textRects(for: NSRange(location: index, length: 1)).first)
+                XCTAssertEqual(view.characterIndex(at: CGPoint(x: rect.minX + 2, y: rect.midY)), index)
+                XCTAssertNil(view.characterIndex(at: CGPoint(x: 300, y: rect.midY)))
+            }
+            XCTAssertNil(view.characterIndex(at: CGPoint(x: 24, y: top - 30)))
+            XCTAssertNil(view.characterIndex(at: CGPoint(x: 24, y: view.bounds.height - layout.bottomMargin + 30)))
+        }
+    }
+
+    @MainActor
+    func testSelectionSearchFindsOriginalRepeatedSpacesAndNormalizedLineBreaks() throws {
+        let raw = "前言\r\n  甲  乙  \r\n\r\n　丙丁"
+        let fixture = try makeSearchFixture(texts: [raw])
+        let displayed = try ReaderTextFilter.readingFilteredText(rules: [], to: raw).displayText
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        let root = UIViewController()
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        let view = TextReadView(frame: root.view.bounds)
+        view.usesBoundsAsContentRect = true
+        root.view.addSubview(view)
+        view.setAttributedText(NSAttributedString(string: displayed, attributes: [.font: UIFont.systemFont(ofSize: 20)]))
+        let controller = ReaderTextSelectionController(hostView: root.view, menuResponder: root,
+                                                      targetProvider: { _ in view }, isSelectionEnabled: { true }, menuItems: [])
+        defer { controller.clearSelection(); window.isHidden = true; window.rootViewController = nil }
+        let rect = try XCTUnwrap(view.textRects(for: (displayed as NSString).range(of: "甲")).first)
+        let press = ReaderSelectionLongPressTestGesture()
+        press.testPoint = CGPoint(x: rect.midX, y: rect.midY)
+        _ = controller.perform(NSSelectorFromString("longPressRecognized:"), with: press)
+        let overlay = try XCTUnwrap(view.subviews.compactMap { $0 as? ReaderTextSelectionOverlayView }.first)
+        for expected in ["甲  乙", "甲  乙\n丙丁"] {
+            if expected.contains("\n") {
+                let end = CGPoint(x: 300, y: 420)
+                overlay.onHandlePan?(.end, end, .began)
+                overlay.onHandlePan?(.end, end, .changed)
+                overlay.onHandlePan?(.end, end, .ended)
+            }
+            let keyword = controller.selectedTextForSearch()
+            XCTAssertEqual(keyword, expected)
+            let batch = try ReaderContentSearchViewController.scanBatch(
+                book: fixture.book, chapters: fixture.chapters, startPosition: .start, limit: 20, keyword: keyword,
+                filterRules: [], cachedChapter: nil, fileStore: fixture.fileStore
+            )
+            XCTAssertEqual(batch.results.map(\.offset), ["前言\r\n  ".utf8.count])
+        }
     }
 
     @MainActor
