@@ -76,14 +76,7 @@ extension LibraryView {
             .frame(width: 0, height: 0)
 
             NavigationLink(tag: LibraryRoute.statistics, selection: $activeRoute) {
-                ReadingStatisticsPage(
-                    store: services.readingStatistics,
-                    isEnabled: Binding(get: { viewModel.settings.recordsReadingTime }, set: { enabled in
-                        var settings = viewModel.settings
-                        settings.recordsReadingTime = enabled
-                        viewModel.updateLibrarySettings(settings, repository: services.libraryRepository)
-                    })
-                )
+                ReadingStatisticsPage(store: services.readingStatistics)
                 .navigationBarHidden(false)
             } label: { EmptyView() }
             .hidden()
@@ -148,6 +141,7 @@ extension LibraryView {
             ) {
                 LibrarySettingsPage(
                     repository: services.libraryRepository,
+                    statisticsStore: services.readingStatistics,
                     fileStore: services.fileStore,
                     storageLoader: viewModel.storageUsage(repository: services.libraryRepository, fileStore: services.fileStore),
                     settings: viewModel.settings,

@@ -520,7 +520,8 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
         let screens: [(String, AnyView)] = [
-            ("设置", AnyView(LibrarySettingsPage(repository: repository, fileStore: fixture.fileStore,
+            ("设置", AnyView(LibrarySettingsPage(repository: repository, statisticsStore: ReadingStatisticsStore(repository: repository),
+                fileStore: fixture.fileStore,
                 storageLoader: StorageUsageLoader(repository: repository, fileStore: fixture.fileStore),
                 settings: .default, onOpenBook: { _ in }, onLibraryChanged: {}, onChange: { _ in }))),
             ("阅读设置", AnyView(GlobalReaderSettingsPage(repository: repository))),
@@ -1901,7 +1902,8 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         })
         let screens: [(String, AnyView)] = [
             ("cover_styles", AnyView(BookCoverSettingsPage(selection: .constant(.landscape)))),
-            ("reading_statistics", AnyView(ReadingStatisticsPage(store: statisticsStore, isEnabled: .constant(true)))),
+            ("reading_statistics", AnyView(ReadingStatisticsPage(store: statisticsStore))),
+            ("statistics_settings", AnyView(ReadingStatisticsSettingsPage(store: statisticsStore, isEnabled: .constant(true)))),
             ("global_reader_settings", AnyView(GlobalReaderSettingsPage(repository: repository))),
             ("reader_page_mode", AnyView(ReaderSettingsChoicePage(title: "reader.settings.pageTurn", selection: .constant(ReaderSettings.PageMode.paged), titleForValue: { $0.readerV2Title }))),
             ("reader_theme", AnyView(ReaderSettingsChoicePage(title: "reader.settings.theme", selection: .constant(ReaderSettings.Theme.paper), titleForValue: { $0.readerV2Title }))),
@@ -1914,7 +1916,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
                 books: rankedBooks, pickerState: rankedState, onOpenBook: { _ in }
             ))),
             ("settings", AnyView(LibrarySettingsPage(
-                repository: repository, fileStore: fixture.fileStore,
+                repository: repository, statisticsStore: statisticsStore, fileStore: fixture.fileStore,
                 storageLoader: StorageUsageLoader(repository: repository, fileStore: fixture.fileStore), settings: .default,
                 onOpenBook: { _ in }, onLibraryChanged: {}, onChange: { _ in }
             ))),
@@ -2965,7 +2967,8 @@ private struct SettingsNavigationReturnTestPage: View {
             Text("书架").navigationTitle("Yomink")
                 .background {
                     NavigationLink(isActive: $state.isActive) {
-                        LibrarySettingsPage(repository: repository, fileStore: fileStore, storageLoader: loader, settings: .default,
+                        LibrarySettingsPage(repository: repository, statisticsStore: ReadingStatisticsStore(repository: repository),
+                                            fileStore: fileStore, storageLoader: loader, settings: .default,
                                             onOpenBook: { _ in }, onLibraryChanged: {}, onChange: { _ in })
                     } label: { EmptyView() }
                     .hidden().frame(width: 0, height: 0)
@@ -3036,7 +3039,8 @@ private struct SettingsStorageLifetimeTestPage: View {
     var body: some View {
         Group {
             if state.isActive {
-                LibrarySettingsPage(repository: repository, fileStore: fileStore, storageLoader: loader, settings: .default,
+                LibrarySettingsPage(repository: repository, statisticsStore: ReadingStatisticsStore(repository: repository),
+                    fileStore: fileStore, storageLoader: loader, settings: .default,
                     onOpenBook: { _ in }, onLibraryChanged: {}, onChange: { _ in })
             } else {
                 Text("设置之外")

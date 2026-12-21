@@ -4,6 +4,7 @@ import UIKit
 
 struct LibrarySettingsPage: View {
     let repository: any LibraryRepository
+    let statisticsStore: ReadingStatisticsStore
     let fileStore: AppFileStore
     let onOpenBook: (Book) -> Void
     let onLibraryChanged: () -> Void
@@ -15,6 +16,7 @@ struct LibrarySettingsPage: View {
 
     init(
         repository: any LibraryRepository,
+        statisticsStore: ReadingStatisticsStore,
         fileStore: AppFileStore,
         storageLoader: StorageUsageLoader,
         settings: LibrarySettings,
@@ -23,6 +25,7 @@ struct LibrarySettingsPage: View {
         onChange: @escaping (LibrarySettings) -> Void
     ) {
         self.repository = repository
+        self.statisticsStore = statisticsStore
         self.fileStore = fileStore
         self.onOpenBook = onOpenBook
         self.onLibraryChanged = onLibraryChanged
@@ -121,7 +124,7 @@ struct LibrarySettingsPage: View {
         }
     }
 
-    private var storageSection: some View {
+    @ViewBuilder private var storageSection: some View {
         SettingsNavigationRow {
             StorageManagementPage(repository: repository, fileStore: fileStore,
                                   onOpenBook: onOpenBook, onLibraryChanged: onLibraryChanged, loader: storageLoader)
@@ -133,6 +136,61 @@ struct LibrarySettingsPage: View {
             }
         }
         .libraryGroupedRow()
+
+        SettingsNavigationRow {
+            ReadingStatisticsSettingsPage(store: statisticsStore, isEnabled: $settings.recordsReadingTime)
+        } label: {
+            SettingsListRow(title: "statistics.title", value: settings.recordsReadingTime ? "statistics.on" : "statistics.off")
+        }
+        .libraryGroupedRow()
+    }
+}
+
+struct ReadingStatisticsSettingsPage: View {
+    let store: ReadingStatisticsStore
+    @Binding var isEnabled: Bool
+    @State private var confirmsClear = false
+    @State private var isClearing = false
+    @State private var didClear = false
+    @State private var clearError: String?
+
+    var body: some View {
+        LibraryGroupedList {
+            Section {
+                Toggle("statistics.enabled", isOn: $isEnabled)
+                    .libraryGroupedRow()
+            } footer: {
+                Text("statistics.notes")
+            }
+            Section {
+                Button("statistics.clear", role: .destructive) { confirmsClear = true }
+                    .disabled(isClearing || didClear)
+                    .libraryGroupedRow()
+            } footer: {
+                if didClear { Text("statistics.cleared") }
+            }
+        }
+        .navigationTitle("statistics.title")
+        .navigationBarTitleDisplayMode(.inline)
+        .alert("statistics.clear.confirm", isPresented: $confirmsClear) {
+            Button("statistics.clear", role: .destructive) { Task { await clear() } }
+            Button("common.cancel", role: .cancel) {}
+        } message: { Text("statistics.clear.message") }
+        .alert("statistics.clearError", isPresented: Binding(get: { clearError != nil }, set: { if !$0 { clearError = nil } })) {
+            Button("common.ok") {}
+        } message: { Text(verbatim: clearError ?? "") }
+    }
+
+    @MainActor private func clear() async {
+        guard !isClearing else { return }
+        isClearing = true
+        defer { isClearing = false }
+        do {
+            try await store.clear()
+            didClear = true
+        } catch {
+            clearError = error.localizedDescription
+        }
     }
 }
 

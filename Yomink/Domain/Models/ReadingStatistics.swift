@@ -10,6 +10,7 @@ struct ReadingTimeEntry: Equatable, Sendable {
 enum ReadingDay {
     static var calendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = .current
         calendar.timeZone = .current
         calendar.firstWeekday = 2
         return calendar
@@ -34,16 +35,31 @@ struct ReadingStatistics: Sendable {
         let seconds: TimeInterval
     }
 
+    struct Month {
+        let start: Date
+        let leadingSpaces: Int
+        let days: [Day]
+        let canGoBack: Bool
+        let canGoForward: Bool
+    }
+
+    private let daily: [Int: TimeInterval]
+    private let firstDay: Int
+    let calendar: Calendar
+    let todayStart: Date
     let today: TimeInterval
     let week: TimeInterval
     let month: TimeInterval
     let total: TimeInterval
     let dayCount: Int
-    let recent: [Day]
     let ranking: [RankedBook]
 
     init(daily: [Int: TimeInterval], ranking: [RankedBook], now: Date = Date(), calendar: Calendar = ReadingDay.calendar) {
         let current = ReadingDay.key(now, in: calendar)
+        self.daily = daily
+        self.calendar = calendar
+        firstDay = daily.keys.min() ?? current
+        todayStart = calendar.startOfDay(for: now)
         let start = calendar.dateInterval(of: .weekOfYear, for: now)?.start ?? now
         let monday = ReadingDay.key(start, in: calendar)
         today = daily[current] ?? 0
@@ -52,9 +68,30 @@ struct ReadingStatistics: Sendable {
         total = daily.values.reduce(0, +)
         dayCount = daily.count
         self.ranking = ranking
-        let todayStart = calendar.startOfDay(for: now)
-        recent = (-29...0).compactMap { offset in
-            guard let date = calendar.date(byAdding: .day, value: offset, to: todayStart) else { return nil }
+    }
+
+    func recentDays(_ count: Int) -> [Day] {
+        days(from: todayStart, offsets: (1 - count)..<1)
+    }
+
+    // 只生成当前展示的月份。进入新月时固定从月初偏移，避免 31 日跳过短月。
+    func month(offset: Int) -> Month? {
+        guard let current = calendar.dateInterval(of: .month, for: todayStart)?.start,
+              let start = calendar.date(byAdding: .month, value: offset, to: current),
+              let range = calendar.range(of: .day, in: .month, for: start) else { return nil }
+        let weekday = calendar.component(.weekday, from: start)
+        return Month(
+            start: start,
+            leadingSpaces: (weekday - calendar.firstWeekday + 7) % 7,
+            days: days(from: start, offsets: 0..<range.count),
+            canGoBack: firstDay < ReadingDay.key(start, in: calendar),
+            canGoForward: offset < 0
+        )
+    }
+
+    private func days(from start: Date, offsets: Range<Int>) -> [Day] {
+        offsets.compactMap { offset in
+            guard let date = calendar.date(byAdding: .day, value: offset, to: start) else { return nil }
             let key = ReadingDay.key(date, in: calendar)
             return Day(id: key, date: date, seconds: daily[key] ?? 0)
         }

@@ -81,8 +81,47 @@ final class ReadingStatisticsTests: XCTestCase {
         XCTAssertEqual(summary.month, 4)
         XCTAssertEqual(summary.total, 10)
         XCTAssertEqual(summary.dayCount, 4)
-        XCTAssertEqual(summary.recent.count, 30)
-        XCTAssertEqual(summary.recent.suffix(7).map(\.seconds), [1, 2, 0, 0, 3, 0, 4])
+        XCTAssertEqual(summary.recentDays(30).count, 30)
+        XCTAssertEqual(summary.recentDays(7).map(\.seconds), [1, 2, 0, 0, 3, 0, 4])
+        let december = try XCTUnwrap(summary.month(offset: -1))
+        XCTAssertEqual(december.days.first?.id, 20261201)
+        XCTAssertEqual(december.days.last?.seconds, 3)
+        XCTAssertTrue(december.canGoForward)
+        XCTAssertFalse(december.canGoBack)
+    }
+
+    func testCalendarUsesWholeLocalMonthsAndMondayFirst() throws {
+        let date = try XCTUnwrap(calendar.date(from: DateComponents(year: 2024, month: 3, day: 31)))
+        let summary = ReadingStatistics(daily: [20240101: 50, 20240229: 1, 20240301: 60, 20240331: 5],
+                                        ranking: [], now: date, calendar: calendar)
+        let march = try XCTUnwrap(summary.month(offset: 0))
+        XCTAssertFalse(march.canGoForward)
+        XCTAssertTrue(march.canGoBack)
+        XCTAssertEqual(march.days.count, 31)
+        XCTAssertEqual(march.leadingSpaces, 4)
+        XCTAssertEqual(march.days.filter { $0.seconds > 0 }.count, 2)
+        XCTAssertEqual(summary.recentDays(30).filter { $0.seconds > 0 }.count, 1)
+        let february = try XCTUnwrap(summary.month(offset: -1))
+        XCTAssertEqual(february.days.count, 29)
+        XCTAssertEqual(february.days.last?.id, 20240229)
+        XCTAssertEqual(february.days.last?.seconds, 1)
+        XCTAssertEqual(february.leadingSpaces, 3)
+        let january = try XCTUnwrap(summary.month(offset: -2))
+        XCTAssertEqual(january.leadingSpaces, 0)
+        XCTAssertFalse(january.canGoBack)
+    }
+
+    func testCalendarHasSixRowsAndNoFabricatedActivity() throws {
+        let date = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 11, day: 3)))
+        let summary = ReadingStatistics(daily: [20261001: 60], ranking: [], now: date, calendar: calendar)
+        let november = try XCTUnwrap(summary.month(offset: 0))
+        XCTAssertEqual(november.leadingSpaces, 6)
+        XCTAssertEqual(november.days.count, 30)
+        XCTAssertEqual(november.days.filter { $0.date <= summary.todayStart }.count, 3)
+        XCTAssertTrue(november.days.allSatisfy { $0.seconds == 0 })
+        XCTAssertEqual(summary.dayCount, 1)
+        XCTAssertEqual(summary.recentDays(30).last?.id, 20261103)
+        XCTAssertTrue(november.canGoBack)
     }
 
     @MainActor
