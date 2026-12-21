@@ -200,7 +200,7 @@ struct BookCoverSettingsPage: View {
     private static let samples: [(UUID, String)] = [
         (UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)), "北岸来信"),
         (UUID(uuid: (1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)), "山中小记"),
-        (UUID(uuid: (2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)), "长街灯火")
+        (UUID(uuid: (2, 17, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)), "风过田野")
     ]
 
     var body: some View {

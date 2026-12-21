@@ -38,6 +38,7 @@ struct BookCoverPlaceholder: UIViewRepresentable {
 /// 所有入口共用同一个封面。颜色由书籍标识决定，改名、移动和排序都不会改变封面风格。
 final class BookCoverView: UIView {
     private let initial = UILabel()
+    private var initialFontSize = UIFont.labelFontSize
     private var ornament: LandscapeOrnamentView?
 
     override init(frame: CGRect) {
@@ -58,13 +59,13 @@ final class BookCoverView: UIView {
     func configure(bookID: UUID, title: String, fontSize: CGFloat, mode: BookCoverMode) {
         initial.text = title.shelfFirstBookCoverCharacter.map(String.init)
             ?? NSLocalizedString("library.cover.fallbackInitial", comment: "")
-        initial.font = .systemFont(ofSize: fontSize, weight: mode == .landscape ? .medium : .semibold)
         let bytes = bookID.uuid
         let pair = mode == .classic ? (UIColor.systemGray5, UIColor.secondaryLabel)
             : Self.palette[Int(bytes.0) % Self.palette.count]
         backgroundColor = pair.0
         initial.textColor = pair.1
         if mode == .landscape {
+            initialFontSize = fontSize
             let view = ornament ?? LandscapeOrnamentView(frame: LandscapeOrnamentView.canvas)
             if ornament == nil {
                 insertSubview(view, belowSubview: initial)
@@ -72,6 +73,7 @@ final class BookCoverView: UIView {
             }
             view.configure(artwork: LandscapeArtwork(bookID: bookID), color: pair.1)
         } else {
+            initial.font = .systemFont(ofSize: fontSize, weight: .semibold)
             ornament?.removeFromSuperview()
             ornament = nil
         }
@@ -80,12 +82,18 @@ final class BookCoverView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if let ornament, bounds.width > 0, bounds.height > 0 {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        if let ornament {
             ornament.center = CGPoint(x: bounds.midX, y: bounds.midY)
             ornament.transform = CGAffineTransform(scaleX: bounds.width / ornament.bounds.width,
                                                    y: bounds.height / ornament.bounds.height)
+            // 限制缩略图字号，文字图层只占首字所需的空间。
+            initial.font = .systemFont(ofSize: min(initialFontSize, bounds.width * 0.54), weight: .medium)
+            initial.bounds.size = initial.intrinsicContentSize
+            initial.center = CGPoint(x: bounds.midX, y: bounds.minY + bounds.height * 0.36)
+        } else {
+            initial.frame = bounds
         }
-        initial.frame = ornament == nil ? bounds : bounds.offsetBy(dx: 0, dy: -bounds.height * 0.14)
     }
 
     private static let palette: [(UIColor, UIColor)] = [
@@ -127,6 +135,7 @@ final class LandscapeOrnamentView: UIView {
             func draw(_ part: LandscapeArtwork.Ink, at position: CGPoint = .zero) {
                 if count == strokes.count {
                     let stroke = CAShapeLayer()
+                    stroke.fillRule = .evenOdd
                     layer.addSublayer(stroke)
                     strokes.append(stroke)
                 }
