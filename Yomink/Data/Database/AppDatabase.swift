@@ -658,6 +658,19 @@ final class AppDatabase: @unchecked Sendable {
             }
         }
 
+        // 新表从空白开始记录，不从进度和足迹推算时长。删书只保留匿名的每日时长。
+        migrator.registerMigration("v14_create_reading_time") { db in
+            try db.execute(sql: """
+            CREATE TABLE reading_time (
+                day INTEGER NOT NULL,
+                bookId TEXT REFERENCES books(id) ON DELETE SET NULL,
+                seconds REAL NOT NULL CHECK (seconds > 0),
+                UNIQUE(day, bookId)
+            );
+            CREATE INDEX reading_time_book ON reading_time(bookId);
+            """)
+        }
+
         return migrator
     }
 

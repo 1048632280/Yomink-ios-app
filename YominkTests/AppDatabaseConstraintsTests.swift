@@ -39,7 +39,7 @@ final class AppDatabaseConstraintsTests: XCTestCase {
         try await repository.moveBooks(ids: [id], to: originalGroup.id)
         do {
             try await repository.moveBooks(ids: [id], to: deletedGroup.id)
-            XCTFail("失效目标分组不能静默移入未分组")
+            XCTFail("失效目标分组不能静默移入默认书架")
         } catch LibraryRepositoryError.groupNotFound { }
         let unchanged = try await repository.fetchBooks(scope: .group(originalGroup.id), sortOrder: .importedAt)
         XCTAssertEqual(unchanged.map(\.id), [id])

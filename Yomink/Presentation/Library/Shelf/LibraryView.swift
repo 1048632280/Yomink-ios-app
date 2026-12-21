@@ -119,6 +119,7 @@ struct LibraryView: View {
         } destinations: {
             routeLinks
         }
+        .environment(\.bookCoverMode, viewModel.settings.coverMode)
         .environment(\.setTouchAreasStatusBarHidden, { hidden in isTouchAreasStatusBarHidden = hidden })
         .statusBar(hidden: isTouchAreasStatusBarHidden || (activeReaderBook != nil && isReaderStatusBarHidden))
         .onReceive(environment.$preparingLocalTextImport.compactMap { $0 }) { _ in
@@ -392,7 +393,7 @@ struct LibraryView: View {
                         Image(systemName: "arrow.clockwise")
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .libraryProminentButton()
                 Spacer(minLength: 0)
             }
         case let .ready(services):
@@ -405,7 +406,7 @@ struct LibraryView: View {
                             resumeStartupReadingIfNeeded()
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .libraryProminentButton()
                     Spacer(minLength: 0)
                 }
             } else if viewModel.hasLoadedInitialData {
@@ -443,6 +444,7 @@ struct LibraryView: View {
                     isSelected: viewModel.selectedBookIDs.contains(book.id),
                     hasSelection: !viewModel.selectedBookIDs.isEmpty
                 )
+                .environment(\.bookCoverMode, viewModel.settings.coverMode)
                 .fixedSize(horizontal: false, vertical: true)
                 if isFavoritesScope {
                     return AnyView(row.contextMenu { favoriteBookContextMenu(for: book) })
@@ -464,7 +466,8 @@ struct LibraryView: View {
                 if let repository = currentRepository { viewModel.toggleBookPin(id: book.id, repository: repository) }
             },
             positionContext: selectedScope.settingsKey,
-            bottomContentInset: viewModel.isSelecting ? 0 : shelfBottomSafeInset
+            bottomContentInset: viewModel.isSelecting ? 0 : shelfBottomSafeInset,
+            coverMode: viewModel.settings.coverMode
         )
     }
 
@@ -478,7 +481,8 @@ struct LibraryView: View {
                 environment.cancelStartupReading()
                 activeSheet = .favoriteDetail(book)
             }, onCancelFavorite: cancelFavorite,
-            bottomContentInset: viewModel.isSelecting ? 0 : shelfBottomSafeInset)
+            bottomContentInset: viewModel.isSelecting ? 0 : shelfBottomSafeInset,
+            coverMode: viewModel.settings.coverMode)
             .background(LibraryPageStyle.background.ignoresSafeArea(.container, edges: .bottom))
     }
 

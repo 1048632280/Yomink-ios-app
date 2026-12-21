@@ -75,6 +75,20 @@ extension LibraryView {
             .hidden()
             .frame(width: 0, height: 0)
 
+            NavigationLink(tag: LibraryRoute.statistics, selection: $activeRoute) {
+                ReadingStatisticsPage(
+                    store: services.readingStatistics,
+                    isEnabled: Binding(get: { viewModel.settings.recordsReadingTime }, set: { enabled in
+                        var settings = viewModel.settings
+                        settings.recordsReadingTime = enabled
+                        viewModel.updateLibrarySettings(settings, repository: services.libraryRepository)
+                    })
+                )
+                .navigationBarHidden(false)
+            } label: { EmptyView() }
+            .hidden()
+            .frame(width: 0, height: 0)
+
             NavigationLink(
                 tag: LibraryRoute.randomPicker,
                 selection: $activeRoute
@@ -194,6 +208,7 @@ extension LibraryView {
                         book: book,
                         fileStore: services.fileStore,
                         repository: services.libraryRepository,
+                        statistics: viewModel.settings.recordsReadingTime ? services.readingStatistics : nil,
                         onClose: {
                             guard readerNavigationSessionID == sessionID, activeReaderBook?.id == book.id else { return }
                             closeReaderToShelf()

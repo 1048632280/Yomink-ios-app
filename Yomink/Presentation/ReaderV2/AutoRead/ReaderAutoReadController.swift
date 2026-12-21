@@ -12,7 +12,12 @@ final class ReaderAutoReadController {
     private var offsetRemainder: CGFloat = 0
     private(set) var isReading = false
     private(set) var isPausedForBackground = false
-    private(set) var isPausedForPagination = false
+    private(set) var isPausedForPagination = false {
+        didSet {
+            if oldValue != isPausedForPagination { onPaginationPauseChange?() }
+        }
+    }
+    var onPaginationPauseChange: (() -> Void)?
     private(set) var speed: CGFloat = CGFloat(ReaderSettings.default.autoReadSpeed)
 
     var onScrollTick: (() -> Void)?

@@ -96,6 +96,13 @@ struct LibrarySettingsPage: View {
             }
             .libraryGroupedRow()
 
+            SettingsNavigationRow {
+                BookCoverSettingsPage(selection: $settings.coverMode)
+            } label: {
+                SettingsListRow(title: "settings.cover", value: settings.coverMode.title)
+            }
+            .libraryGroupedRow()
+
             HStack(spacing: 16) {
                 Text("settings.appearance")
                 Spacer(minLength: 0)
@@ -126,6 +133,45 @@ struct LibrarySettingsPage: View {
             }
         }
         .libraryGroupedRow()
+    }
+}
+
+struct BookCoverSettingsPage: View {
+    @Binding var selection: BookCoverMode
+
+    private static let samples: [(UUID, String)] = [
+        (UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)), "北岸来信"),
+        (UUID(uuid: (1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)), "山中小记"),
+        (UUID(uuid: (2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)), "长街灯火")
+    ]
+
+    var body: some View {
+        LibraryGroupedList {
+            ForEach(BookCoverMode.allCases, id: \.self) { mode in
+                Button { selection = mode } label: {
+                    VStack(spacing: 12) {
+                        SettingsOptionRow(title: mode.title, isSelected: selection == mode)
+                        HStack(spacing: 12) {
+                            ForEach(Self.samples, id: \.0) { id, title in
+                                BookCoverPlaceholder(bookID: id, title: title, initialFontSize: 28)
+                                    .aspectRatio(BookCoverStyle.aspectRatio, contentMode: .fit)
+                                    .frame(maxWidth: 76)
+                            }
+                        }
+                        .environment(\.bookCoverMode, mode)
+                        .accessibilityHidden(true)
+                    }
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(mode.title))
+                .accessibilityAddTraits(selection == mode ? .isSelected : [])
+                .libraryGroupedRow()
+            }
+        }
+        .navigationTitle("settings.cover")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -381,23 +427,26 @@ private struct SettingsOptionListPage<Content: View>: View {
 
 
 struct SettingsListRow: View {
+    @Environment(\.sizeCategory) private var sizeCategory
     let title: LocalizedStringKey
     let value: LocalizedStringKey
 
     var body: some View {
-        HStack(spacing: 12) {
-            Text(title)
-                .font(.body)
-                .foregroundColor(.primary)
-
-            Spacer(minLength: 16)
-
-            Text(value)
-                .font(.body)
-                .foregroundColor(.secondary)
-                .lineLimit(1)
-
+        Group {
+            if sizeCategory.isAccessibilityCategory {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).foregroundColor(.primary)
+                    Text(value).foregroundColor(.secondary)
+                }
+            } else {
+                HStack(spacing: 12) {
+                    Text(title).foregroundColor(.primary)
+                    Spacer(minLength: 16)
+                    Text(value).foregroundColor(.secondary)
+                }
+            }
         }
+        .font(.body)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }

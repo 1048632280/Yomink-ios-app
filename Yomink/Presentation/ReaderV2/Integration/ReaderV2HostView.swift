@@ -2,6 +2,8 @@ import SwiftUI
 import UIKit
 
 struct ReaderV2HostView: UIViewControllerRepresentable {
+    @Environment(\.bookCoverMode) private var coverMode
+    let statistics: ReadingStatisticsStore?
     let book: Book
     let fileStore: AppFileStore
     let repository: any ReaderRepository
@@ -12,9 +14,11 @@ struct ReaderV2HostView: UIViewControllerRepresentable {
         book: Book,
         fileStore: AppFileStore,
         repository: any ReaderRepository,
+        statistics: ReadingStatisticsStore? = nil,
         onClose: @escaping () -> Void,
         onStatusBarHiddenChange: @escaping (Bool) -> Void = { _ in }
     ) {
+        self.statistics = statistics
         self.book = book
         self.fileStore = fileStore
         self.repository = repository
@@ -23,13 +27,16 @@ struct ReaderV2HostView: UIViewControllerRepresentable {
     }
 
     func makeUIViewController(context: Context) -> ReaderV2ViewController {
-        return ReaderV2ViewController(
+        let controller = ReaderV2ViewController(
             book: book,
             fileStore: fileStore,
             repository: repository,
             onClose: onClose,
             onStatusBarHiddenChange: onStatusBarHiddenChange
         )
+        controller.coverMode = coverMode
+        controller.setStatisticsStore(statistics)
+        return controller
     }
 
     static func dismantleUIViewController(_ controller: ReaderV2ViewController, coordinator: ()) {
@@ -38,5 +45,8 @@ struct ReaderV2HostView: UIViewControllerRepresentable {
     }
 
     // 宿主以阅读会话为标识，换书会创建新的控制器。
-    func updateUIViewController(_ controller: ReaderV2ViewController, context: Context) {}
+    func updateUIViewController(_ controller: ReaderV2ViewController, context: Context) {
+        controller.coverMode = coverMode
+        controller.setStatisticsStore(statistics)
+    }
 }

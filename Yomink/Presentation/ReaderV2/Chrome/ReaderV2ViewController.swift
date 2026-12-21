@@ -47,6 +47,9 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     var activeContainer: ReaderContainerProtocol?
     var activeTurnPageType: ReaderTurnPageType = .horizontalScroll
     var book: Book
+    var coverMode: BookCoverMode = .classic
+    private(set) var readingTime: ReadingTimeTracker?
+    private var hasAppeared = false
     var chapters: [Chapter] = []
     var chapterProvider: ReaderChapterProvider?
     var progressBridge: ReaderProgressBridge?
@@ -210,6 +213,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        hasAppeared = true
         presentWriteFailureIfNeeded()
         rememberReaderNavigation()
         DispatchQueue.main.async { [weak self] in self?.presentSettingsSaveErrorIfNeeded() }
@@ -275,6 +279,8 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        hasAppeared = false
+        readingTime?.update(.paused)
         restoreSystemInteractivePopGesture()
         rememberReaderNavigation()
         // 仅阅读页自身返回书架被取消时收起菜单，辅助页的交互式返回保持原处理。
@@ -302,6 +308,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         guard !sessionEnded else { return }
         saveProgressImmediately()
         sessionEnded = true
+        readingTime?.update(.paused)
         isViewVisible = false
         updateSystemAppearance()
         saveTask?.cancel()
@@ -362,6 +369,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             }
             scrollContainer.onManualScrollFinished = { [weak self] in
                 guard let self else { return }
+                self.readingTime?.interact()
                 self.saveProgressImmediately()
                 // 用户可能已拖离等待中的章尾，不能让过期的等待状态一直阻止续滚。
                 if self.autoReadController.isReading, !self.isReflowingAutoRead {
@@ -374,6 +382,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
                 guard let self else {
                     return
                 }
+                self.readingTime?.interact()
                 self.completedAutoReadPage = nil
                 self.clearTextSelection()
                 if self.autoReadController.isReading {
@@ -405,6 +414,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     }
 
     private func configureAutoReadController() {
+        autoReadController.onPaginationPauseChange = { [weak self] in self?.syncReadingTime() }
         autoReadController.onScrollTick = { [weak self] in
             self?.autoReadDidScroll()
         }
@@ -462,7 +472,8 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             hostView: view,
             menuResponder: self,
             targetProvider: { [weak self] location in
-                self?.selectableTextView(at: location)
+                self?.readingTime?.interact()
+                return self?.selectableTextView(at: location)
             },
             isSelectionEnabled: { [weak self] in
                 self?.canStartTextSelection == true
@@ -576,6 +587,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         } else {
             loadingIndicator.stopAnimating()
         }
+        syncReadingTime()
     }
 
     func showError(_ error: Error, titleKey: String = "reader.error.title", retry: (() -> Void)? = nil) {
@@ -597,7 +609,28 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         presenter.present(alert, animated: true)
     }
 
+    func setStatisticsStore(_ store: ReadingStatisticsStore?) {
+        guard !sessionEnded else { return }
+        guard readingTime?.store !== store else { return }
+        readingTime?.update(.paused)
+        readingTime = store.map { ReadingTimeTracker(bookID: book.id, store: $0) }
+        syncReadingTime()
+    }
+
+    func syncReadingTime() {
+        guard let readingTime else { return }
+        guard hasAppeared, isViewVisible, isApplicationActive, !sessionEnded,
+              currentPageModel != nil, !loadingIndicator.isAnimating,
+              !autoReadController.isPausedForBackground, !autoReadController.isPausedForPagination,
+              !menuView.isMenuVisible, !settingsPanelView.isPanelVisible else {
+            readingTime.update(.paused)
+            return
+        }
+        readingTime.update(isAutoReading ? .automatic : .manual)
+    }
+
     func updateSystemAppearance() {
+        syncReadingTime()
         systemAppearanceController.update(
             settings: readerSettings,
             theme: theme,

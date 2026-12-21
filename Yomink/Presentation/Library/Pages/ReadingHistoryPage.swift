@@ -194,6 +194,7 @@ final class ReadingHistoryModel: ObservableObject {
 
 /// 始终保留同一张原生表，完整左滑与删行动画由 UIKit 协调，末行删除不卸载表。
 private struct ReadingHistoryTable: UIViewControllerRepresentable {
+    @Environment(\.bookCoverMode) private var coverMode
     let items: [ReadingHistoryItem]
     let isClearing: Bool
     let onOpenBook: (Book) -> Void
@@ -201,12 +202,23 @@ private struct ReadingHistoryTable: UIViewControllerRepresentable {
     let onLoadMore: (() -> Void)?
     func makeUIViewController(context: Context) -> ReadingHistoryTableController { ReadingHistoryTableController() }
     func updateUIViewController(_ controller: ReadingHistoryTableController, context: Context) {
+        controller.coverMode = coverMode
         controller.render(items: items, isClearing: isClearing, onOpenBook: onOpenBook, onDelete: onDelete, onLoadMore: onLoadMore)
     }
 }
 
 @MainActor
 final class ReadingHistoryTableController: UITableViewController {
+    var coverMode: BookCoverMode = .classic {
+        didSet {
+            guard isViewLoaded, oldValue != coverMode else { return }
+            for cell in tableView.visibleCells {
+                if let row = tableView.indexPath(for: cell)?.row, items.indices.contains(row) {
+                    configure(cell, item: items[row])
+                }
+            }
+        }
+    }
     private var items: [ReadingHistoryItem] = []
     private var isClearing = false
     private var onOpenBook: (Book) -> Void = { _ in }
@@ -270,7 +282,7 @@ final class ReadingHistoryTableController: UITableViewController {
         return cell
     }
     private func configure(_ cell: UITableViewCell, item: ReadingHistoryItem) {
-        (cell as? ReadingHistoryCell)?.configure(item: item, dateText: Self.dateFormatter.localizedString(for: item.readAt, relativeTo: Date()))
+        (cell as? ReadingHistoryCell)?.configure(item: item, coverMode: coverMode, dateText: Self.dateFormatter.localizedString(for: item.readAt, relativeTo: Date()))
     }
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
@@ -295,12 +307,15 @@ final class ReadingHistoryTableController: UITableViewController {
 
 /// 明确约束时间宽度优先，标题按字符和剩余空间双重截断，仅改变显示。
 final class ReadingHistoryCell: UITableViewCell {
+    private let cover = BookCoverView()
     private let bookTitle = UILabel()
     private let date = UILabel()
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         backgroundColor = .secondarySystemGroupedBackground
+        cover.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(cover)
         bookTitle.font = .preferredFont(forTextStyle: .body)
         date.font = .preferredFont(forTextStyle: .subheadline)
         for label in [bookTitle, date] {
@@ -316,7 +331,11 @@ final class ReadingHistoryCell: UITableViewCell {
         date.setContentHuggingPriority(.required, for: .horizontal)
         date.setContentCompressionResistancePriority(.required, for: .horizontal)
         NSLayoutConstraint.activate([
-            bookTitle.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            cover.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            cover.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            cover.widthAnchor.constraint(equalToConstant: 27),
+            cover.heightAnchor.constraint(equalToConstant: 36),
+            bookTitle.leadingAnchor.constraint(equalTo: cover.trailingAnchor, constant: 10),
             bookTitle.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 13),
             bookTitle.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -13),
             date.leadingAnchor.constraint(greaterThanOrEqualTo: bookTitle.trailingAnchor, constant: 12),
@@ -332,7 +351,8 @@ final class ReadingHistoryCell: UITableViewCell {
         title.count > 16 ? String(title.prefix(16)) + "…" : title
     }
 
-    func configure(item: ReadingHistoryItem, dateText: String) {
+    func configure(item: ReadingHistoryItem, coverMode: BookCoverMode = .classic, dateText: String) {
+        cover.configure(bookID: item.book.id, title: item.book.title, fontSize: 15, mode: coverMode)
         bookTitle.text = Self.displayTitle(item.book.title)
         date.text = dateText
         accessibilityLabel = item.book.title + "，" + dateText

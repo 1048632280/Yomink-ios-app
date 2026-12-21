@@ -69,7 +69,7 @@
 
 "randomPicker.title" = "随机抽取";
 "randomPicker.scope.title" = "抽取范围";
-"randomPicker.scope.ungrouped" = "未分组";
+"randomPicker.scope.ungrouped" = "默认书架";
 "randomPicker.scope.choose" = "选择范围";
 "randomPicker.scope.emptySummary" = "未选择分组";
 "randomPicker.scope.selectedSummary" = "已选%d个分组 · %d本";
@@ -115,7 +115,7 @@
 "sidebar.groups.section" = "书架分组";
 "sidebar.groupWithCount" = "%@(%d本)";
 "sidebar.favorites" = "收藏";
-"sidebar.ungrouped" = "未分组";
+"sidebar.ungrouped" = "默认书架";
 "sidebar.manageGroups" = "管理分组";
 "sidebar.untitledGroup" = "未命名分组";
 "settings.title" = "设置";
@@ -170,7 +170,7 @@
 "groups.name.placeholder" = "分组名称";
 "groups.name.message" = "请输入分组名称。";
 "groups.delete.title" = "删除分组";
-"groups.delete.message" = "删除分组后，分组下的书籍会移入未分组。";
+"groups.delete.message" = "删除分组后，分组下的书籍会移入默认书架。";
 "groups.reorder.hint" = "长按分组拖动调整顺序，松手自动保存。";
 "groups.section.custom" = "自定义分组";
 "groups.error.title" = "分组操作失败";
@@ -200,7 +200,7 @@
 "reader.bookmark.missingChapter" = "此书签的章节已不存在。";
 "reader.settings.fontSize" = "字号";
 "reader.settings.theme" = "主题";
-"reader.settings.theme.white" = "纯白";
+"reader.settings.theme.white" = "默认";
 "reader.settings.theme.eyeCare" = "护眼";
 "reader.settings.theme.paper" = "纸张";
 "reader.settings.theme.dark" = "暗黑";
@@ -383,11 +383,13 @@
 "groups.count.format" = "%d 本";
 "groups.error.emptyName" = "请输入分组名称。";
 "groups.error.duplicateName" = "已存在同名分组。";
-"groups.error.reservedName" = "“未分组”是系统保留名称，请使用其他名称。";
+"groups.error.reservedName" = "“默认书架”是系统保留名称，请使用其他名称。";
 
 "library.pin" = "置顶";
 "library.unpin" = "取消置顶";
 "library.pin.error.title" = "置顶操作失败";
+"library.default.empty.title" = "默认书架暂无书籍";
+"library.default.empty.message" = "轻点左上角的文件夹，查看其他分组中的书籍。";
 "library.group.empty.title" = "当前分组暂无书籍";
 "library.group.empty.message" = "可以将书架中的书籍移动到此分组，或直接导入。";
 "import.batch.cancelling" = "正在取消…";
@@ -421,3 +423,34 @@
 "import.batch.detailsTitle" = "导入详情";
 "import.batch.noFailures" = "没有导入失败的书籍";
 "import.batch.alert.title" = "批量导入";
+
+"settings.cover" = "封面样式";
+"settings.cover.classic" = "经典";
+"settings.cover.pastel" = "淡彩";
+"settings.cover.landscape" = "雅韵";
+
+"statistics.title" = "阅读统计";
+"statistics.enabled" = "记录阅读时长";
+"statistics.notes" = "仅在本机记录正文阅读。普通阅读连续 5 分钟无操作后暂停，自动阅读运行时持续记录。关闭后保留已有数据。";
+"statistics.today" = "今日阅读";
+"statistics.week" = "本周";
+"statistics.month" = "本月";
+"statistics.total" = "累计阅读";
+"statistics.days" = "阅读天数";
+"statistics.dayCount" = "%d 天";
+"statistics.hours" = "%d 小时 %d 分";
+"statistics.minutes" = "%d 分 %d 秒";
+"statistics.seconds" = "%d 秒";
+"statistics.underSecond" = "不足 1 秒";
+"statistics.trend" = "阅读趋势";
+"statistics.seven" = "近 7 天";
+"statistics.thirty" = "近 30 天";
+"statistics.ranking" = "书籍阅读时长排行";
+"statistics.ranking.notes" = "删除书籍后将从排行移除，已记录的时长仍计入总量。";
+"statistics.empty" = "还没有阅读统计";
+"statistics.empty.notes" = "从开启统计后首次阅读正文开始记录，不根据足迹推算。";
+"statistics.clear" = "清空阅读统计";
+"statistics.clear.confirm" = "清空全部阅读统计？";
+"statistics.clear.message" = "所有时长、趋势和排行将永久删除。书籍、进度和足迹不受影响。";
+"statistics.loadError" = "无法读取阅读统计";
+"statistics.clearError" = "清空统计失败";

@@ -154,7 +154,7 @@ final class RandomPickerWrites {
     var id = UUID()
 }
 
-protocol LibraryRepository: BookImportRepository, ReaderRepository, ShelfRepository {
+protocol LibraryRepository: BookImportRepository, ReaderRepository, ShelfRepository, ReadingStatisticsRepository {
     var pickerWrites: RandomPickerWrites { get }
     func searchBooks(keyword: String, sortOrder: LibrarySettings.SortOrder) async throws -> [Book]
     func fetchSearchHistory() async throws -> [SearchHistoryItem]

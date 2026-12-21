@@ -30,8 +30,11 @@ extension ReaderV2ViewController {
 
     private func persistProgress(_ progress: ReadingProgress, backgroundSave: ReaderBackgroundSaveTask? = nil) {
         let writing = progressWriter.save(progress)
+        // 后台快照沿用进度保存的保护期，等最后一段时长落库再归还时间。
+        let statistics = backgroundSave == nil ? nil : readingTime?.store
         Task {
             defer { backgroundSave?.end() }
+            await statistics?.waitForPendingWrites()
             do {
                 try await writing.value
             } catch {

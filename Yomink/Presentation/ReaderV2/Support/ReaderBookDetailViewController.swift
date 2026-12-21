@@ -4,6 +4,7 @@ import UIKit
 @MainActor
 final class ReaderBookDetailViewController: UIViewController {
     private var book: Book
+    private let coverMode: BookCoverMode
     private let repository: any ReaderRepository
     private let chapters: [Chapter]
     private let selectedChapterIndex: Int
@@ -24,11 +25,13 @@ final class ReaderBookDetailViewController: UIViewController {
         chapters: [Chapter],
         selectedChapterIndex: Int,
         initialBookmarks: [Bookmark]? = nil,
+        coverMode: BookCoverMode = .classic,
         onBookUpdated: @escaping (Book) -> Void,
         onBookmarksChanged: @escaping (ReaderBookmarkChange) -> Void,
         onSelectCatalogTarget: @escaping (ReaderContentTarget) -> Void
     ) {
         self.book = book
+        self.coverMode = coverMode
         self.repository = repository
         self.chapters = chapters
         self.selectedChapterIndex = selectedChapterIndex
@@ -127,8 +130,8 @@ final class ReaderBookDetailViewController: UIViewController {
     }
 
     private func headerCard() -> UIView {
-        let cover = ReaderBookCoverView()
-        cover.configure(title: book.title, fontSize: 44)
+        let cover = BookCoverView()
+        cover.configure(bookID: book.id, title: book.title, fontSize: 44, mode: coverMode)
         cover.translatesAutoresizingMaskIntoConstraints = false
 
         let titleLabel = UILabel()

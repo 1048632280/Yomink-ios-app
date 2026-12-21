@@ -28,6 +28,10 @@ actor ModuleReviewGate {
 
 struct ModuleReviewRepository: LibraryRepository {
     let base: any LibraryRepository
+    func addReadingTime(_ entries: [ReadingTimeEntry]) async throws { try await base.addReadingTime(entries) }
+    func fetchReadingStatistics() async throws -> ReadingStatistics { try await base.fetchReadingStatistics() }
+    func clearReadingStatistics() async throws { try await base.clearReadingStatistics() }
+
     var searchRequests: BookSearchRequests? = nil
     var delayedSearchKeyword: String? = nil
     var bookSearchGate: ModuleReviewGate? = nil

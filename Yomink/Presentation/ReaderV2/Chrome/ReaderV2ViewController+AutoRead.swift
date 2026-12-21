@@ -335,12 +335,14 @@ extension ReaderV2ViewController {
 
     @objc func applicationWillResignActive() {
         isApplicationActive = false
+        readingTime?.update(.paused)
         cancelPendingAutoRead()
         pauseAutoReadingForBackground()
     }
 
     @objc func applicationDidEnterBackground() {
         isApplicationActive = false
+        readingTime?.update(.paused)
         cancelPendingAutoRead()
         pauseAutoReadingForBackground()
         saveProgressImmediately(protectingBackgroundSave: true)

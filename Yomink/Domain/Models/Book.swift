@@ -124,6 +124,12 @@ enum LibraryScope: Equatable, Sendable {
     }
 }
 
+enum BookCoverMode: String, CaseIterable, Codable, Sendable {
+    case classic
+    case pastel
+    case landscape
+}
+
 struct LibrarySettings: Codable, Equatable, Sendable {
     enum ViewMode: String, Codable, CaseIterable, Sendable {
         case list
@@ -139,6 +145,8 @@ struct LibrarySettings: Codable, Equatable, Sendable {
         case system, light, dark
     }
 
+    var coverMode: BookCoverMode
+    var recordsReadingTime: Bool
     var appearance: Appearance
     var resumesLastBookOnLaunch: Bool
     var viewMode: ViewMode
@@ -147,6 +155,8 @@ struct LibrarySettings: Codable, Equatable, Sendable {
     static let storageKey = "library.settings"
 
     private enum CodingKeys: String, CodingKey {
+        case coverMode
+        case recordsReadingTime
         case appearance
         case resumesLastBookOnLaunch
         case viewMode
@@ -164,8 +174,12 @@ struct LibrarySettings: Codable, Equatable, Sendable {
         viewMode: ViewMode = .grid,
         sortOrder: SortOrder = .lastReadAt,
         appearance: Appearance = .system,
-        resumesLastBookOnLaunch: Bool = false
+        resumesLastBookOnLaunch: Bool = false,
+        coverMode: BookCoverMode = .classic,
+        recordsReadingTime: Bool = true
     ) {
+        self.coverMode = coverMode
+        self.recordsReadingTime = recordsReadingTime
         self.appearance = appearance
         self.resumesLastBookOnLaunch = resumesLastBookOnLaunch
         self.viewMode = viewMode
@@ -174,6 +188,8 @@ struct LibrarySettings: Codable, Equatable, Sendable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        coverMode = try container.decodeIfPresent(BookCoverMode.self, forKey: .coverMode) ?? .classic
+        recordsReadingTime = try container.decodeIfPresent(Bool.self, forKey: .recordsReadingTime) ?? true
         appearance = try container.decodeIfPresent(Appearance.self, forKey: .appearance) ?? .system
         resumesLastBookOnLaunch = try container.decodeIfPresent(Bool.self, forKey: .resumesLastBookOnLaunch) ?? false
         viewMode = (try? container.decodeIfPresent(ViewMode.self, forKey: .viewMode)) ?? .grid

@@ -104,7 +104,7 @@ struct RandomPickerStatsPage: View {
             if let item {
                 Button { onOpenBook(item.book) } label: {
                     VStack(spacing: 8) {
-                        BookCoverPlaceholder(title: item.book.title, initialFontSize: rank == 1 ? 40 : 32)
+                        BookCoverPlaceholder(bookID: item.book.id, title: item.book.title, initialFontSize: rank == 1 ? 40 : 32)
                             .aspectRatio(BookCoverStyle.aspectRatio, contentMode: .fit)
                             .frame(maxWidth: coverWidth)
                             .overlay {
@@ -194,7 +194,7 @@ private struct RandomPickerStatsRow: View {
                     .foregroundColor(.secondary)
                     .frame(width: 24)
 
-                BookCoverPlaceholder(title: item.book.title, initialFontSize: 22)
+                BookCoverPlaceholder(bookID: item.book.id, title: item.book.title, initialFontSize: 22)
                     .frame(width: 42, height: 42 / BookCoverStyle.aspectRatio)
 
                 Text(displayTitle)
@@ -279,7 +279,7 @@ struct RandomPickerBookCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            BookCoverPlaceholder(title: displayTitle, initialFontSize: 40)
+            BookCoverPlaceholder(bookID: book.id, title: displayTitle, initialFontSize: 40)
                 .frame(width: coverWidth, height: coverWidth / BookCoverStyle.aspectRatio)
                 .shadow(color: .black.opacity(0.12), radius: 6, x: 0, y: 4)
             Text(displayTitle).font(.subheadline.weight(.medium)).foregroundColor(.primary)
@@ -302,7 +302,7 @@ struct RandomPickerHistoryCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            BookCoverPlaceholder(title: displayTitle, initialFontSize: 24)
+            BookCoverPlaceholder(bookID: book.id, title: displayTitle, initialFontSize: 24)
                 .frame(width: 60, height: 60 / BookCoverStyle.aspectRatio)
 
             Text(displayTitle)

@@ -329,6 +329,7 @@ extension ReaderV2ViewController {
             throw ReaderV2Error.pageUnavailable
         }
         currentPageModel = pageModel
+        syncReadingTime()
         updatePageStatus(pageModel, installed: true)
         prunePaginationCache()
         updateMenuState()

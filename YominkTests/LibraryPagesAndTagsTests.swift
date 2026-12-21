@@ -1891,7 +1891,17 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         customSettings.layoutPreset = .custom
         customReaderModel.change(customSettings)
         await customReaderModel.waitForPendingSaves()
+        let statisticsStore = ReadingStatisticsStore(repository: repository)
+        let sample = try await service.importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let calendar = ReadingDay.calendar
+        let now = Date()
+        statisticsStore.record([5520, 1800, 0, 3000, 3900, 960, 2700].enumerated().compactMap { offset, seconds in
+            guard seconds > 0, let date = calendar.date(byAdding: .day, value: -offset, to: now) else { return nil }
+            return ReadingTimeEntry(bookID: sample.id, day: ReadingDay.key(date, in: calendar), seconds: Double(seconds))
+        })
         let screens: [(String, AnyView)] = [
+            ("cover_styles", AnyView(BookCoverSettingsPage(selection: .constant(.landscape)))),
+            ("reading_statistics", AnyView(ReadingStatisticsPage(store: statisticsStore, isEnabled: .constant(true)))),
             ("global_reader_settings", AnyView(GlobalReaderSettingsPage(repository: repository))),
             ("reader_page_mode", AnyView(ReaderSettingsChoicePage(title: "reader.settings.pageTurn", selection: .constant(ReaderSettings.PageMode.paged), titleForValue: { $0.readerV2Title }))),
             ("reader_theme", AnyView(ReaderSettingsChoicePage(title: "reader.settings.theme", selection: .constant(ReaderSettings.Theme.paper), titleForValue: { $0.readerV2Title }))),

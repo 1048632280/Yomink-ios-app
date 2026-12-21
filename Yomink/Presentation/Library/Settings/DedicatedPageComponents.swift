@@ -13,6 +13,13 @@ enum LibraryPageStyle {
 }
 
 extension View {
+    /// 深色外观的强调色较亮，实心按钮与勾选图标共用反差足够的前景。
+    func libraryProminentButton() -> some View {
+        buttonStyle(.borderedProminent)
+            .tint(.accentColor)
+            .foregroundColor(Color(uiColor: .systemBackground))
+    }
+
     func libraryCardStyle() -> some View {
         padding(LibraryPageStyle.cardInset)
             .frame(maxWidth: .infinity, alignment: .leading)

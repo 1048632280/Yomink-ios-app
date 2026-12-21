@@ -3,6 +3,7 @@ import Foundation
 enum LibraryRoute: Hashable {
     case groups
     case history
+    case statistics
     case randomPicker
     case tags
     case search

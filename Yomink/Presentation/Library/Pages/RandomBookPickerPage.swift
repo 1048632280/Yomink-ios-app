@@ -174,7 +174,7 @@ struct RandomBookPickerPage: View {
             HStack(spacing: 12) {
                 Button { onOpenBook(resultBook) } label: {
                     Text("randomPicker.action.read").frame(maxWidth: .infinity, minHeight: 44)
-                }.buttonStyle(.borderedProminent)
+                }.libraryProminentButton()
                 Button { model.startDraw(reduceMotion: reduceMotion) } label: {
                     Text("randomPicker.action.redraw").frame(maxWidth: .infinity, minHeight: 44)
                 }.buttonStyle(.bordered).disabled(model.isLoading || model.candidateBooks.isEmpty)
@@ -183,7 +183,7 @@ struct RandomBookPickerPage: View {
             Button { model.startDraw(reduceMotion: reduceMotion) } label: {
                 Text("randomPicker.action.draw").frame(maxWidth: .infinity, minHeight: 44)
             }
-            .buttonStyle(.borderedProminent)
+            .libraryProminentButton()
             .disabled(model.isLoading || model.candidateBooks.isEmpty || model.selectedScopes.isEmpty)
         }
     }

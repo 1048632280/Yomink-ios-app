@@ -101,7 +101,7 @@ struct BookRowView: View {
 
     private var thumbnailView: some View {
         BookCoverPlaceholder(
-            title: book.title,
+            bookID: book.id, title: book.title,
             initialFontSize: BookListStyle.coverInitialFontSize
         )
         .frame(
@@ -150,7 +150,7 @@ struct BookGridItemView: View {
 
     private var coverView: some View {
         BookCoverPlaceholder(
-            title: book.title,
+            bookID: book.id, title: book.title,
             initialFontSize: BookGridStyle.coverInitialFontSize
         )
         .aspectRatio(BookCoverStyle.aspectRatio, contentMode: .fit)
@@ -179,29 +179,6 @@ struct BookGridItemView: View {
             format: NSLocalizedString("library.grid.progress", comment: ""),
             progress
         )
-    }
-}
-
-/// 共用封面只呈现书籍外观，多选装饰由列表和网格自己定位。
-struct BookCoverPlaceholder: View {
-    let title: String
-    let initialFontSize: CGFloat
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: BookCoverStyle.cornerRadius)
-            .fill(BookCoverStyle.background)
-            .overlay {
-                Text(verbatim: coverInitial)
-                    .font(.system(size: initialFontSize, weight: .semibold))
-                    .foregroundColor(BookCoverStyle.coverText)
-                    .minimumScaleFactor(0.7)
-                    .lineLimit(1)
-            }
-    }
-
-    private var coverInitial: String {
-        title.shelfFirstBookCoverCharacter.map(String.init)
-            ?? NSLocalizedString("library.cover.fallbackInitial", comment: "")
     }
 }
 
@@ -244,9 +221,7 @@ enum BookListStyle {
 enum BookCoverStyle {
     static let aspectRatio: CGFloat = 3.0 / 4.0
     static let cornerRadius: CGFloat = 5
-    static let background = Color(.systemGray5)
-    static let coverText = Color(.secondaryLabel)
-    static let progressText = Color(.systemGray)
+    static let progressText = Color(.secondaryLabel)
 }
 
 extension String {

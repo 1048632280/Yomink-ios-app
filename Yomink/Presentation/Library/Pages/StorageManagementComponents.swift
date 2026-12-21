@@ -245,7 +245,7 @@ struct StorageBookManagementCard: View {
                             Text("storage.loading").foregroundColor(.secondary)
                         } else if let errorMessage {
                             Text(verbatim: errorMessage).foregroundColor(.secondary)
-                            Button("bootstrap.retry", action: onRetry).buttonStyle(.borderedProminent)
+                            Button("bootstrap.retry", action: onRetry).libraryProminentButton()
                         }
                     }
                     .font(.subheadline)

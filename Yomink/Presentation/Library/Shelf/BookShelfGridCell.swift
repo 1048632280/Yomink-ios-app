@@ -30,8 +30,7 @@ struct BookShelfGridTextMetrics {
 }
 
 final class BookShelfGridCell: UICollectionViewCell {
-    private let cover = UIView()
-    private let initialLabel = UILabel()
+    private let cover = BookCoverView()
     private let selectionHighlight = UIView()
     private let titleLabel = UILabel()
     private let progressLabel = UILabel()
@@ -42,17 +41,10 @@ final class BookShelfGridCell: UICollectionViewCell {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        cover.backgroundColor = .systemGray5
-        cover.layer.cornerRadius = BookCoverStyle.cornerRadius
-        initialLabel.textAlignment = .center
-        initialLabel.textColor = .secondaryLabel
-        initialLabel.font = .systemFont(ofSize: BookGridStyle.coverInitialFontSize, weight: .semibold)
-        initialLabel.adjustsFontSizeToFitWidth = true
-        initialLabel.minimumScaleFactor = 0.7
         titleLabel.numberOfLines = 2
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.textColor = .label
-        progressLabel.textColor = .systemGray
+        progressLabel.textColor = .secondaryLabel
         progressLabel.lineBreakMode = .byTruncatingTail
         titleLabel.adjustsFontForContentSizeCategory = true
         progressLabel.adjustsFontForContentSizeCategory = true
@@ -68,17 +60,17 @@ final class BookShelfGridCell: UICollectionViewCell {
         selectionBackground.layer.shadowOffset = CGSize(width: 0, height: 1)
         selectionHighlight.layer.cornerRadius = BookCoverStyle.cornerRadius
         selectionImage.contentMode = .scaleAspectFit
-        [cover, initialLabel, selectionHighlight, titleLabel, progressLabel, pinBackground, pinImage, selectionBackground, selectionImage].forEach(contentView.addSubview)
+        [cover, selectionHighlight, titleLabel, progressLabel, pinBackground, pinImage, selectionBackground, selectionImage].forEach(contentView.addSubview)
         isAccessibilityElement = true
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(book: Book, isSelecting: Bool, isSelected: Bool, hasSelection: Bool, isBusy: Bool) {
+    func configure(book: Book, isSelecting: Bool, isSelected: Bool, hasSelection: Bool, isBusy: Bool, coverMode: BookCoverMode = .classic) {
         let title = book.title.trimmingCharacters(in: .whitespacesAndNewlines)
         titleLabel.text = title.isEmpty ? NSLocalizedString("library.untitledBook", comment: "") : title
-        initialLabel.text = title.shelfFirstBookCoverCharacter.map(String.init) ?? NSLocalizedString("library.cover.fallbackInitial", comment: "")
+        cover.configure(bookID: book.id, title: title, fontSize: BookGridStyle.coverInitialFontSize, mode: coverMode)
         let metrics = BookShelfGridTextMetrics(width: max(1, bounds.width - 2 * BookGridStyle.coverHorizontalInset), traits: traitCollection)
         titleLabel.font = metrics.titleFont
         progressLabel.font = metrics.progressFont
@@ -90,7 +82,7 @@ final class BookShelfGridCell: UICollectionViewCell {
         selectionBackground.isHidden = !isSelecting || !isSelected
         let accent = UIColor(named: "AccentColor") ?? .systemBlue
         if isSelected {
-            let palette = UIImage.SymbolConfiguration(paletteColors: [.white, accent])
+            let palette = UIImage.SymbolConfiguration(paletteColors: [.systemBackground, accent])
             selectionImage.image = UIImage(systemName: "checkmark.circle.fill", withConfiguration: palette)
         } else { selectionImage.image = UIImage(systemName: "circle") }
         selectionImage.tintColor = isSelected ? accent : .secondaryLabel
@@ -98,7 +90,7 @@ final class BookShelfGridCell: UICollectionViewCell {
         selectionHighlight.isHidden = !isSelecting || !isSelected
         selectionHighlight.backgroundColor = accent.withAlphaComponent(traitCollection.userInterfaceStyle == .dark ? 0.08 : 0.04)
         let opacity: CGFloat = isSelecting && !isSelected && hasSelection ? 0.82 : 1
-        [cover, initialLabel, titleLabel, progressLabel].forEach { $0.alpha = opacity }
+        [cover, titleLabel, progressLabel].forEach { $0.alpha = opacity }
         contentView.alpha = 1
         accessibilityLabel = [titleLabel.text, book.pinnedAt == nil ? nil : NSLocalizedString("library.pin", comment: "")].compactMap { $0 }.joined(separator: "，")
         accessibilityValue = progressLabel.text
@@ -126,7 +118,7 @@ final class BookShelfGridCell: UICollectionViewCell {
         pinImage.isHidden = true
         pinBackground.isHidden = true
         contentView.alpha = 1
-        [cover, initialLabel, titleLabel, progressLabel].forEach { $0.alpha = 1 }
+        [cover, titleLabel, progressLabel].forEach { $0.alpha = 1 }
         accessibilityTraits = [.button]
     }
 
@@ -143,7 +135,6 @@ final class BookShelfGridCell: UICollectionViewCell {
         let width = max(0, contentView.bounds.width - 2 * inset)
         let coverHeight = width / BookCoverStyle.aspectRatio
         cover.frame = CGRect(x: inset, y: 0, width: width, height: coverHeight)
-        initialLabel.frame = cover.frame
         selectionHighlight.frame = cover.frame
         let metrics = BookShelfGridTextMetrics(width: width, traits: traitCollection)
         let fittedTitleHeight = min(metrics.maximumTitleHeight,

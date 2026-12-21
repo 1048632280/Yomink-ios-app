@@ -16,6 +16,7 @@ struct BookShelfGrid: UIViewControllerRepresentable {
     var onDetails: (Book) -> Void = { _ in }
     var onCancelFavorite: (Book) -> Void = { _ in }
     var bottomContentInset: CGFloat = 0
+    var coverMode: BookCoverMode = .classic
 
     func makeUIViewController(context: Context) -> BookShelfGridController { BookShelfGridController() }
     func updateUIViewController(_ controller: BookShelfGridController, context: Context) { controller.render(self) }
@@ -153,7 +154,7 @@ class BookShelfGridController: UICollectionViewController, UICollectionViewDeleg
         if selectionPress?.state != .began && selectionPress?.state != .changed,
            selectionPress?.isEnabled != allowsLongPress { selectionPress?.isEnabled = allowsLongPress }
         updateItemSize()
-        if previous?.isSelecting != next.isSelecting || previous?.selectedIDs != next.selectedIDs
+        if previous?.coverMode != next.coverMode || previous?.isSelecting != next.isSelecting || previous?.selectedIDs != next.selectedIDs
             || previous?.isBusy != next.isBusy || previous?.isFavorites != next.isFavorites {
             refreshVisibleCells()
         }
@@ -222,7 +223,8 @@ class BookShelfGridController: UICollectionViewController, UICollectionViewDeleg
     private func configure(_ cell: UICollectionViewCell, id: UUID) {
         guard let model, let book = booksByID[id], let cell = cell as? BookShelfGridCell else { return }
         cell.configure(book: book, isSelecting: model.isSelecting && !model.isFavorites,
-            isSelected: model.selectedIDs.contains(id), hasSelection: !model.selectedIDs.isEmpty, isBusy: model.isBusy)
+            isSelected: model.selectedIDs.contains(id), hasSelection: !model.selectedIDs.isEmpty, isBusy: model.isBusy,
+            coverMode: model.coverMode)
     }
 
     override func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {

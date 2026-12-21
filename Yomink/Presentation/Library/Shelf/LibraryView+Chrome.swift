@@ -132,6 +132,9 @@ extension LibraryView {
                 onOpenHistoryPage: {
                     openRouteFromDrawer(.history)
                 },
+                onOpenStatisticsPage: {
+                    openRouteFromDrawer(.statistics)
+                },
                 onOpenRandomPickerPage: {
                     openRouteFromDrawer(.randomPicker)
                 }
@@ -213,21 +216,27 @@ extension LibraryView {
         }
     }
 
-    private var isEmptyGroup: Bool {
-        if case .group = selectedScope { return true }
-        return false
+    static func emptyShelfKeys(scope: LibraryScope, counts: LibraryCounts) -> (title: String, message: String) {
+        if case .group = scope {
+            return ("library.group.empty.title", "library.group.empty.message")
+        }
+        if scope == .ungrouped, counts.groups.values.contains(where: { $0 > 0 }) {
+            return ("library.default.empty.title", "library.default.empty.message")
+        }
+        return ("library.empty.title", "library.empty.message")
     }
 
     var emptyShelfView: some View {
-        VStack(spacing: 12) {
+        let keys = Self.emptyShelfKeys(scope: selectedScope, counts: viewModel.counts)
+        return VStack(spacing: 12) {
             Image(systemName: "book")
                 .font(.system(size: 48, weight: .regular))
                 .foregroundColor(.secondary)
 
-            Text(LocalizedStringKey(isEmptyGroup ? "library.group.empty.title" : "library.empty.title"))
+            Text(LocalizedStringKey(keys.title))
                 .font(.headline)
 
-            Text(LocalizedStringKey(isEmptyGroup ? "library.group.empty.message" : "library.empty.message"))
+            Text(LocalizedStringKey(keys.message))
                 .font(.subheadline)
                 .multilineTextAlignment(.center)
                 .foregroundColor(.secondary)
@@ -242,7 +251,7 @@ extension LibraryView {
                     Image(systemName: "square.and.arrow.down")
                 }
             }
-            .buttonStyle(.borderedProminent)
+            .libraryProminentButton()
             .padding(.top, 8)
 
             Button {

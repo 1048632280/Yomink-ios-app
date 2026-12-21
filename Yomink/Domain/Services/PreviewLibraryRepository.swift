@@ -6,6 +6,10 @@ struct PreviewLibraryRepository: LibraryRepository {
     let readerWrites = ReaderWriteQueue()
     let pickerWrites = RandomPickerWrites()
 
+    func addReadingTime(_ entries: [ReadingTimeEntry]) async throws {}
+    func fetchReadingStatistics() async throws -> ReadingStatistics { ReadingStatistics(daily: [:], ranking: []) }
+    func clearReadingStatistics() async throws {}
+
     func fetchGroupCounts() async throws -> LibraryCounts { LibraryCounts(ungrouped: 1) }
 
     func fetchShelf(scope: LibraryScope, sortOrder: LibrarySettings.SortOrder, includeLatest: Bool) async throws -> ShelfSnapshot {

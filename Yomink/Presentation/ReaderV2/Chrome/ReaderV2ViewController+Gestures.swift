@@ -7,6 +7,7 @@ extension ReaderV2ViewController {
             return
         }
         guard !isPreparingAutoRead, !isRestoringAutoReadMode else { return }
+        readingTime?.interact()
         let location = recognizer.location(in: view)
         if textSelectionController?.hasSelection == true {
             clearTextSelection()
@@ -230,6 +231,7 @@ extension ReaderV2ViewController {
         guard !sessionEnded, pagination.openingRecord == nil, pagination.cache[pageModel.chapterIndex] != nil else { return }
         // 翻页手势提交后，即使再滑回原页也不能执行先前的点按。保留共用的邻章预读。
         if activeTurnPageType != .verticalContinuous {
+            readingTime?.interact()
             if isPreparingAutoRead { cancelPendingAutoRead() }
             else { pagination.openTask?.cancel() }
         }

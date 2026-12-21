@@ -58,6 +58,7 @@ extension ReaderV2ViewController {
             chapters: displayedChapters,
             selectedChapterIndex: selectedChapterIndex(),
             initialBookmarks: bookmarks,
+            coverMode: coverMode,
             onBookUpdated: { [weak self] updatedBook in
                 guard let self else {
                     return

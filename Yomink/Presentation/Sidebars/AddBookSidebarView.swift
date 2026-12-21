@@ -6,6 +6,7 @@ struct AddBookSidebarView: View {
     let onImportFromFolder: () -> Void
     let onOpenTagsPage: () -> Void
     let onOpenHistoryPage: () -> Void
+    let onOpenStatisticsPage: () -> Void
     let onOpenRandomPickerPage: () -> Void
 
     init(
@@ -14,6 +15,7 @@ struct AddBookSidebarView: View {
         onImportFromFolder: @escaping () -> Void = {},
         onOpenTagsPage: @escaping () -> Void = {},
         onOpenHistoryPage: @escaping () -> Void = {},
+        onOpenStatisticsPage: @escaping () -> Void = {},
         onOpenRandomPickerPage: @escaping () -> Void = {}
     ) {
         self.isFolderImportEnabled = isFolderImportEnabled
@@ -21,6 +23,7 @@ struct AddBookSidebarView: View {
         self.onImportFromFolder = onImportFromFolder
         self.onOpenTagsPage = onOpenTagsPage
         self.onOpenHistoryPage = onOpenHistoryPage
+        self.onOpenStatisticsPage = onOpenStatisticsPage
         self.onOpenRandomPickerPage = onOpenRandomPickerPage
     }
 
@@ -53,6 +56,13 @@ struct AddBookSidebarView: View {
                     onOpenHistoryPage()
                 } label: {
                     SidebarItemRow(localizedTitle: "add.reading.history")
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    onOpenStatisticsPage()
+                } label: {
+                    SidebarItemRow(localizedTitle: "statistics.title")
                 }
                 .buttonStyle(.plain)
 

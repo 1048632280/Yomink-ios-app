@@ -58,6 +58,7 @@ struct BookShelfList: UIViewControllerRepresentable {
     let onPin: (Book) -> Void
     var positionContext = ""
     var bottomContentInset: CGFloat = 0
+    var coverMode: BookCoverMode = .classic
 
     func makeUIViewController(context: Context) -> BookShelfListController { BookShelfListController() }
     func updateUIViewController(_ controller: BookShelfListController, context: Context) { controller.render(self) }
@@ -128,7 +129,7 @@ class BookShelfListController: UITableViewController {
         if previous?.isSelecting != next.isSelecting, tableView.isEditing != next.isSelecting {
             tableView.setEditing(next.isSelecting, animated: !UIAccessibility.isReduceMotionEnabled)
         }
-        if previous?.isSelecting != next.isSelecting || previous?.selectedIDs != next.selectedIDs
+        if previous?.coverMode != next.coverMode || previous?.isSelecting != next.isSelecting || previous?.selectedIDs != next.selectedIDs
             || previous?.isFavorites != next.isFavorites {
             for case let cell as BookShelfHostingCell in tableView.visibleCells {
                 if let id = cell.bookID { configure(cell, id: id) }
