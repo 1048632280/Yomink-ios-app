@@ -4,6 +4,8 @@ build/
 *.xcuserstate
 *.xcworkspace/xcuserdata/
 *.xcodeproj/xcuserdata/
+*.xcarchive/
+*.xcresult/
 
 # Swift Package Manager
 .build/
@@ -11,9 +13,35 @@ build/
 # macOS
 .DS_Store
 
-# Generated reader stress fixtures
+# 自动生成的阅读压力测试样本
 YominkTests/Fixtures/ReaderV2/large-30mb.generated.txt
 
-# Local working notes and scratch artifacts
+# 构建产物、测试报告和脚本缓存
+/artifacts/
+/reports/
+*.ipa
+*.dSYM/
+*.dSYM.zip
+*.log
+__pycache__/
+*.pyc
+
+# 本地签名与环境配置
+*.p12
+*.pfx
+*.p8
+*.pem
+*.key
+*.cer
+*.mobileprovision
+*.provisionprofile
+.env
+.env.*
+!.env.example
+
+# 本地协作规范、工作记录和临时文件
+/AGENTS.md
+/UI_REFACTOR_PLAN.md
+/reviews/
 docs/
 tmp/
