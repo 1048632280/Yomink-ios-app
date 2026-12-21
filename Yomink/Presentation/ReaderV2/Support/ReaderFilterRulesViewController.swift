@@ -9,6 +9,7 @@ final class ReaderFilterRulesViewController: UITableViewController {
     // 页面按新到旧展示；交回阅读器时恢复旧到新的执行顺序。
     private var rules: [TextFilterRule]
     private let prepareChange: @MainActor ([TextFilterRule]) async throws -> ApplyRules
+    var onErrorAfterReturn: ((Error) -> Void)?
     private var didShowInitialRuleEditor = false
     private var isSaving: Bool { repository.readerWrites.isSavingFilters(bookID: bookID) }
 
@@ -143,12 +144,8 @@ final class ReaderFilterRulesViewController: UITableViewController {
     private func setSaving(_ saving: Bool) {
         if saving { repository.readerWrites.beginFilterChange(bookID: bookID) }
         else { repository.readerWrites.endFilterChange(bookID: bookID) }
+        // 与足迹页一致，写入期间只禁用右侧操作，返回和关闭始终可用。
         navigationItem.rightBarButtonItem?.isEnabled = !saving
-        navigationItem.leftBarButtonItem?.isEnabled = !saving
-        navigationItem.setHidesBackButton(saving, animated: false)
-        if navigationController?.viewControllers.first === self {
-            navigationController?.isModalInPresentation = saving
-        }
     }
 
     // 试排、写入和应用共用同一份最新规则，旧页面只按规则 ID 定位操作目标。
@@ -160,7 +157,6 @@ final class ReaderFilterRulesViewController: UITableViewController {
     }
 
     @objc private func closeButtonTapped() {
-        guard !isSaving else { return }
         readerPopOrDismiss(animated: true)
     }
 
@@ -283,7 +279,15 @@ final class ReaderFilterRulesViewController: UITableViewController {
            transition.animate(alongsideTransition: nil, completion: { [weak self] _ in
                self?.showError(error)
            }) { return }
-        guard presentedViewController == nil, viewIfLoaded?.window != nil else { return }
+        // 写入期间可以随时返回。等交互式返回结束，再由仍在屏幕上的页面报告错误。
+        if (isMovingFromParent || navigationController?.isBeingDismissed == true),
+           let transition = transitionCoordinator,
+           transition.animate(alongsideTransition: nil, completion: { [self] _ in showError(error) }) { return }
+        guard viewIfLoaded?.window != nil else {
+            onErrorAfterReturn?(error)
+            return
+        }
+        guard presentedViewController == nil else { return }
         let alert = UIAlertController(
             title: NSLocalizedString("reader.error.title", comment: ""),
             message: error.localizedDescription,

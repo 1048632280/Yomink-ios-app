@@ -5,10 +5,9 @@ final class ReaderPageViewController: UIViewController {
     private(set) var textView = TextReadView()
     private(set) var chapterTitleLabel = UILabel()
     private(set) var bottomWidgetView = ReaderBottomWidgetView()
-    private var page: ReaderDivisionPage?
     private(set) var pageModel: ReaderPageModel?
     private var layout = ReaderLayout.notchedPhone
-    private var theme = ReaderTheme.standard
+    private(set) var theme = ReaderTheme.standard
     private var chapterTitle = ""
     private var bookTitle = ""
     private var fullProgress: Double = 0
@@ -54,7 +53,10 @@ final class ReaderPageViewController: UIViewController {
         fullProgress: Double = 0,
         widgetVisibility: ReaderSettings.WidgetVisibility = .default
     ) {
-        self.page = page
+        // 纸背与正面共享正文，反向卷页时无需提前加载整页视图。Core Text 仍在绘制时按需排版。
+        textView.layout = layout
+        textView.contentColor = theme.contentColor
+        textView.setAttributedText(page.attributedText)
         self.pageModel = pageModel
         self.layout = layout
         self.theme = theme
@@ -71,10 +73,10 @@ final class ReaderPageViewController: UIViewController {
 
     func apply(theme: ReaderTheme) {
         self.theme = theme
+        textView.contentColor = theme.contentColor
         guard isViewLoaded else { return }
         view.backgroundColor = theme.backgroundColor
         backgroundView.apply(theme: theme)
-        textView.contentColor = theme.contentColor
         updateTheme(headerColor: theme.headerColor)
     }
 
@@ -88,10 +90,8 @@ final class ReaderPageViewController: UIViewController {
 
     func updateWidgetLayout(_ layout: ReaderLayout) {
         self.layout = layout
-        if isViewLoaded {
-            textView.layout = layout
-            view.setNeedsLayout()
-        }
+        textView.layout = layout
+        viewIfLoaded?.setNeedsLayout()
     }
 
     func updateWidgetVisibility(_ visibility: ReaderSettings.WidgetVisibility) {
@@ -183,11 +183,6 @@ final class ReaderPageViewController: UIViewController {
         view.backgroundColor = theme.backgroundColor
         view.isOpaque = true
         backgroundView.apply(theme: theme)
-        textView.layout = layout
-        textView.contentColor = theme.contentColor
-        if let page {
-            textView.setAttributedText(page.attributedText)
-        }
         let visibility = widgetVisibility
         updateTheme(headerColor: theme.headerColor)
         updateFont(ReaderPageWidgetLayout.font)

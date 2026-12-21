@@ -510,7 +510,9 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
             let controller = ReaderFilterRulesViewController(bookID: book.id, repository: delayed,
                 rules: [first, second], prepareChange: { _ in { updates.append($0) } })
             let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-            window.rootViewController = controller
+            let navigation = UINavigationController(rootViewController: UIViewController())
+            navigation.pushViewController(controller, animated: false)
+            window.rootViewController = navigation
             window.makeKeyAndVisible()
             defer { window.isHidden = true; window.rootViewController = nil }
             controller.view.layoutIfNeeded()
@@ -529,7 +531,10 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
                 rules: [first, second], prepareChange: { _ in { updates.append($0) } })
             try await reopened.saveRule(nil, source: "并发", replacement: nil)
             XCTAssertTrue(updates.isEmpty)
-            XCTAssertTrue(controller.navigationItem.hidesBackButton)
+            XCTAssertFalse(controller.navigationItem.hidesBackButton)
+            XCTAssertTrue(navigation.topViewController === controller)
+            XCTAssertNil(controller.navigationItem.leftBarButtonItem)
+            XCTAssertEqual(controller.navigationItem.rightBarButtonItem?.isEnabled, false)
             action.handler(action, UIView()) { completions.append($0) }
             XCTAssertEqual(completions, [true, false])
             XCTAssertNil(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: path))
@@ -537,7 +542,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
             XCTAssertNil(controller.presentedViewController)
             XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
             await gate.release()
-            try await waitForImportUI { !controller.navigationItem.hidesBackButton }
+            try await waitForImportUI { controller.navigationItem.rightBarButtonItem?.isEnabled == true }
             XCTAssertFalse(controller.navigationItem.hidesBackButton)
             let attempts = await gate.entries
             XCTAssertEqual(attempts, 1)
@@ -555,13 +560,54 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
                 let last = try XCTUnwrap(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: path)?.actions.first)
                 last.handler(last, UIView()) { XCTAssertTrue($0) }
                 XCTAssertEqual(table.numberOfRows(inSection: 0), 0)
-                try await waitForImportUI { !controller.navigationItem.hidesBackButton }
+                XCTAssertFalse(controller.navigationItem.hidesBackButton)
+                XCTAssertTrue(navigation.popViewController(animated: false) === controller)
+                try await waitForImportUI { controller.navigationItem.rightBarButtonItem?.isEnabled == true }
                 XCTAssertEqual(updates.last?.count, 0)
                 XCTAssertNotNil(table.backgroundView)
                 try await reopened.saveRule(nil, source: "新规则", replacement: nil)
                 XCTAssertEqual(updates.last?.map(\.source), ["新规则"], "旧页面提交前必须重新读取规则")
             }
         }
+    }
+
+    @MainActor
+    func testFilterDeleteFailureAfterReturnReachesReader() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let rule = try await repository.createFilterRule(bookID: book.id, source: "原文", replacement: nil)
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: repository, filterDeleteGate: gate, failedFilterDeletionID: rule.id)
+        let controller = ReaderFilterRulesViewController(bookID: book.id, repository: delayed, rules: [rule]) { _ in
+            { _ in XCTFail("写入失败时不能应用删除") }
+        }
+        var reported: Error?
+        controller.onErrorAfterReturn = { reported = $0 }
+        let navigation = UINavigationController(rootViewController: controller)
+        let root = UIViewController()
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        root.present(navigation, animated: false)
+        try await waitForImportUI { controller.viewIfLoaded?.window === window }
+        let table = try XCTUnwrap(controller.tableView)
+        table.reloadData()
+        let path = IndexPath(row: 0, section: 0)
+        let action = try XCTUnwrap(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: path)?.actions.first)
+        action.handler(action, UIView()) { XCTAssertTrue($0) }
+        try await waitForReviewGate(gate)
+        XCTAssertEqual(controller.navigationItem.leftBarButtonItem?.isEnabled, true)
+        XCTAssertFalse(navigation.isModalInPresentation)
+        navigation.dismiss(animated: false)
+        try await waitForImportUI { controller.viewIfLoaded?.window == nil }
+        await gate.release()
+        try await waitForImportUI { reported != nil }
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
+        XCTAssertFalse(delayed.readerWrites.isSavingFilters(bookID: book.id))
     }
 
     @MainActor

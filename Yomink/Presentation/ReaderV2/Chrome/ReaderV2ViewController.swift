@@ -343,7 +343,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
             paged.onMissingChapterSwipe = { [weak self, weak paged] delta in
                 guard let self, let paged, self.activeContainer?.viewController === paged,
                       self.textSelectionController?.hasSelection != true else { return }
-                self.goToAdjacentPage(delta: delta)
+                self.goToAdjacentPage(delta: delta, fromBoundarySwipe: true)
             }
             paged.adjacentPageModel = { [weak self] pageModel, delta in
                 self?.adjacentPageModel(from: pageModel, delta: delta)

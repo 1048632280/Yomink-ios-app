@@ -179,7 +179,7 @@ extension ReaderV2ViewController {
         applyReaderSettings(settings)
     }
 
-    func goToAdjacentPage(delta: Int) {
+    func goToAdjacentPage(delta: Int, fromBoundarySwipe: Bool = false) {
         // 相对翻页必须基于已提交的版式，不能抢占首屏、重排或绝对跳转。
         guard isViewVisible, isApplicationActive, !sessionEnded, !isPreparingAutoRead, !isReflowingAutoRead, !isRestoringAutoReadMode,
               pagination.openingRecord == nil, pendingInitialRecord == nil,
@@ -200,10 +200,12 @@ extension ReaderV2ViewController {
                 guard self.pagination.generation == generation, self.isViewVisible, self.isApplicationActive,
                       self.currentPageModel == currentPageModel,
                       (self.activeContainer as? ReaderPageContainer)?.isTransitioning != true, let target else { return }
-                if let curl = self.activeContainer as? ReaderPageCurlContainer {
+                // 点按与平移模式共用直接切页。只有手动滑到尚未加载的邻章时才补做卷页。
+                if fromBoundarySwipe, !UIAccessibility.isReduceMotionEnabled,
+                   let curl = self.activeContainer as? ReaderPageCurlContainer {
                     guard let page = self.makePageViewController(for: target) else { throw ReaderV2Error.pageUnavailable }
                     self.clearTextSelection()
-                    curl.turnPage(to: page, direction: direction)
+                    curl.finishBoundarySwipe(to: page, direction: direction)
                     return
                 }
                 try self.display(

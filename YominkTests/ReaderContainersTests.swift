@@ -151,7 +151,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
         curlContainer.apply(theme: .standard)
 
         XCTAssertEqual(curlContainer.turnPageType, .pageCurl)
-        XCTAssertFalse(curlContainer.pageViewController.isDoubleSided)
+        XCTAssertTrue(curlContainer.pageViewController.isDoubleSided)
         XCTAssertEqual(curlContainer.pageViewController.viewControllers?.count, 1)
         XCTAssertNil(curlContainer.currentPageController())
         XCTAssertTrue(
@@ -288,7 +288,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
     }
 
     @MainActor
-    func testCurlUsesContentPagesInBothDirectionsAndCancelsWithoutProgress() throws {
+    func testCurlUsesCorrectPaperInBothDirectionsAndCancelsWithoutProgress() async throws {
         let container = ReaderPageCurlContainer()
         container.loadViewIfNeeded()
         container.view.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
@@ -302,16 +302,34 @@ final class ReaderContainersTests: ReaderV2TestCase {
         }
         container.makePageController = { self.readerV2PageController(pageModel: $0) }
         container.display(pageModel: model, pageController: current, direction: .forward)
-        let previous = try XCTUnwrap(container.readerViewControllerBefore(current) as? ReaderPageViewController)
-        let next = try XCTUnwrap(container.readerViewControllerAfter(current) as? ReaderPageViewController)
+        try await waitForImportUI { !container.isTransitioning }
+        container.apply(theme: .dark)
+        let reverse = try XCTUnwrap(container.readerViewControllerBefore(current) as? ReaderPageCurlBackViewController)
+        let forward = try XCTUnwrap(container.readerViewControllerAfter(current) as? ReaderPageCurlBackViewController)
+        let previous = try XCTUnwrap(container.readerViewControllerBefore(reverse) as? ReaderPageViewController)
+        let next = try XCTUnwrap(container.readerViewControllerAfter(forward) as? ReaderPageViewController)
         XCTAssertEqual(previous.pageModel?.pageIndex, 0)
         XCTAssertEqual(next.pageModel?.pageIndex, 2)
+        XCTAssertTrue(reverse.front === previous)
+        XCTAssertTrue(forward.front === current)
+        XCTAssertTrue(container.readerViewControllerBefore(forward) === current)
+        XCTAssertTrue(container.readerViewControllerAfter(reverse) === current)
+        XCTAssertTrue(container.readerViewControllerBefore(reverse) === previous)
+        XCTAssertTrue(container.readerViewControllerAfter(forward) === next)
         var commits = 0
         container.onPageTurnCompleted = { _ in commits += 1 }
-        for pending in [previous, next] {
-            container.readerWillTransition(to: [pending])
+        for back in [reverse, forward] {
+            let paper = try XCTUnwrap(back.view as? ReaderPageBackgroundView)
+            paper.frame = container.view.bounds
+            paper.setNeedsLayout()
+            paper.layoutIfNeeded()
+            XCTAssertEqual(paper.backgroundColor, ReaderTheme.dark.backgroundColor)
+            XCTAssertEqual(back.front.textView.contentColor, ReaderTheme.dark.contentColor)
+            XCTAssertNotNil(back.front.textView.frameRef)
+            XCTAssertFalse(previous.isViewLoaded, "回翻只需要上一页的正文，不应提前创建整页视图")
+            container.readerWillTransition(to: [back])
             container.invalidateAdjacentPages()
-            container.turnPage(to: pending, direction: .forward)
+            container.finishBoundarySwipe(to: next, direction: .forward)
             XCTAssertTrue(container.isTransitioning)
             XCTAssertTrue(container.currentPageController() === current)
             container.readerDidFinishPageTurn(in: container.pageViewController, transitionCompleted: false)
@@ -405,26 +423,26 @@ final class ReaderContainersTests: ReaderV2TestCase {
     }
 
     @MainActor
-    func testCurlTapsCommitOncePerTurnAndRestoreInteraction() async throws {
-        let (reader, window) = try await makeReadyAutoReadReader(mode: .curl)
-        defer { window.isHidden = true; window.rootViewController = nil }
-        let curl = try XCTUnwrap(reader.activeContainer as? ReaderPageCurlContainer)
-        try await waitForImportUI { !curl.isTransitioning }
-        for index in [1, 2, 3, 2, 1, 0] {
-            let original = try XCTUnwrap(reader.currentPageModel)
-            let delta = index - original.pageIndex
-            reader.goToAdjacentPage(delta: delta)
-            await reader.pagination.openTask?.value
-            if curl.isTransitioning {
-                XCTAssertEqual(reader.currentPageModel, original)
-                XCTAssertFalse(curl.pageViewController.view.isUserInteractionEnabled)
-                reader.goToAdjacentPage(delta: delta)
+    func testCurlAndPagedTapsUseTheSameDirectPageChange() async throws {
+        for mode in [ReaderSettings.PageMode.paged, .curl] {
+            let (reader, window) = try await makeReadyAutoReadReader(mode: mode)
+            defer { window.isHidden = true; window.rootViewController = nil }
+            let pages = try XCTUnwrap(reader.activeContainer as? ReaderPageContainer)
+            var swipeCommits = 0
+            pages.onPageTurnCompleted = { _ in swipeCommits += 1 }
+            try await waitForImportUI { !pages.isTransitioning }
+            for index in [1, 2, 3, 2, 1, 0] {
+                let original = try XCTUnwrap(reader.currentPageModel)
+                reader.goToAdjacentPage(delta: index - original.pageIndex)
+                await reader.pagination.openTask?.value
+                XCTAssertEqual(reader.currentPageModel?.pageIndex, index)
+                XCTAssertEqual(pages.currentPageModel, reader.currentPageModel)
+                XCTAssertTrue(pages.pageViewController.view.isUserInteractionEnabled)
+                XCTAssertEqual(swipeCommits, 0)
+                try await waitForImportUI { !pages.isTransitioning }
+                XCTAssertEqual(pages.currentPageController()?.pageModel?.pageIndex, index)
+                XCTAssertEqual(pages.pageViewController.viewControllers?.count, 1)
             }
-            try await waitForImportUI { !curl.isTransitioning }
-            XCTAssertTrue(curl.pageViewController.view.isUserInteractionEnabled)
-            XCTAssertEqual(curl.currentPageController()?.pageModel?.pageIndex, index)
-            XCTAssertEqual(reader.currentPageModel?.pageIndex, index)
-            XCTAssertEqual(curl.pageViewController.viewControllers?.count, 1)
         }
     }
 

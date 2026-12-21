@@ -110,7 +110,7 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
 
     // 预载完成后允许 UIKit 重查曾返回 nil 的邻页；转场中延后，避免打断手势。
     func invalidateAdjacentPages() {
-        // 单面卷页在手势开始时查询邻页，重装数据源会打断 UIKit 的卷边收尾。
+        // 仿真翻页在手势开始时查询邻页，重装数据源会打断 UIKit 的卷边收尾。
         guard turnPageType == .horizontalScroll else { return }
         needsAdjacentPageInvalidation = true
         guard !isTransitioning else { return }

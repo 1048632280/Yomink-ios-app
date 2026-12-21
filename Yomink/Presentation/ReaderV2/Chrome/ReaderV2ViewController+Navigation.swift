@@ -88,6 +88,10 @@ extension ReaderV2ViewController {
             guard let self else { throw CancellationError() }
             return try await self.prepareFilterRules(rules)
         }
+        filterViewController.onErrorAfterReturn = { [weak self] error in
+            guard let self, self.isViewVisible, !self.sessionEnded else { return }
+            self.showError(error)
+        }
         pushReaderPage(filterViewController)
     }
 
