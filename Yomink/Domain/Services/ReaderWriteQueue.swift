@@ -18,9 +18,10 @@ final class ReaderWriteQueue {
         let progress: FailedProgress?
         let favoriteError: String?
         let bookmarkError: String?
+        let filterError: String?
     }
 
-    enum Change: Hashable { case favorite, bookmark }
+    enum Change: Hashable { case favorite, bookmark, filter }
     private struct WriteKey: Hashable {
         let bookID: UUID
         let change: Change
@@ -80,6 +81,7 @@ final class ReaderWriteQueue {
     func collectFailures(bookID: UUID, title: String) async {
         await wait(for: .favorite, bookID: bookID)
         await wait(for: .bookmark, bookID: bookID)
+        await waitForFilterChange(bookID: bookID)
         while let task = progress[bookID] { _ = await task.result }
         guard failedProgress[bookID] != nil || errors.keys.contains(where: { $0.bookID == bookID }) else { return }
         if !pendingReports.contains(where: { $0.id == bookID }) { pendingReports.append((bookID, title)) }
@@ -93,9 +95,11 @@ final class ReaderWriteQueue {
             let progress = failedProgress[book.id]
             let favorite = takeFailure(.favorite, bookID: book.id)
             let bookmark = takeFailure(.bookmark, bookID: book.id)
-            if progress != nil || favorite != nil || bookmark != nil {
+            let filter = takeFailure(.filter, bookID: book.id)
+            if progress != nil || favorite != nil || bookmark != nil || filter != nil {
                 return SaveFailure(bookTitle: book.title, progress: progress,
-                    favoriteError: favorite?.localizedDescription, bookmarkError: bookmark?.localizedDescription)
+                    favoriteError: favorite?.localizedDescription, bookmarkError: bookmark?.localizedDescription,
+                    filterError: filter?.localizedDescription)
             }
         }
         return nil
@@ -115,6 +119,10 @@ final class ReaderWriteQueue {
     private var filterWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
 
     func isSavingFilters(bookID: UUID) -> Bool { filterWaiters[bookID] != nil }
+
+    func recordFilterFailure(_ error: Error, bookID: UUID) {
+        errors[WriteKey(bookID: bookID, change: .filter)] = error
+    }
 
     func beginFilterChange(bookID: UUID) {
         filterWaiters[bookID] = []

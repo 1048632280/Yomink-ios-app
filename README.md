@@ -6,14 +6,20 @@
 
 Yomink 是一款 iOS 纯本地 TXT 阅读器，支持离线导入、整理、阅读、搜索与导出。没有书源、广告、追踪或云同步服务。
 
-**正式版：[v2.1.9](https://github.com/1048632280/Yomink-ios-app/releases/tag/v2.1.9)** · **[下载 IPA](https://github.com/1048632280/Yomink-ios-app/releases/download/v2.1.9/Yomink-v2.1.9-unsigned.ipa)** · [构建与测试](https://github.com/1048632280/Yomink-ios-app/actions/workflows/build-unsigned-ipa.yml)
+**正式版：[v2.2.0](https://github.com/1048632280/Yomink-ios-app/releases/tag/v2.2.0)** · **[下载 IPA](https://github.com/1048632280/Yomink-ios-app/releases/download/v2.2.0/Yomink-v2.2.0-unsigned.ipa)** · [构建与测试](https://github.com/1048632280/Yomink-ios-app/actions/workflows/build-unsigned-ipa.yml)
 
 > [!NOTE]
 > Release 提供未签名 IPA，需要自行签名后安装，支持 iOS 15.5 及以上。项目借鉴了香色闺阁的部分阅读 UI 与交互习惯，主要面向个人学习与自用；相关产品名称与权益归原作者或权利方所有。
 
-## v2.2.0 开发计划
+## v2.2.0 更新
 
-下一轮计划进行项目架构优化，暂定版本 **2.2.0**。当前开发分支已切换版本号；第一步已清理死代码、旧接口与废弃文案，详见[清理记录](reviews/DEAD_CODE_CLEANUP_2.2.0.md)；第二步按职责拆分大文件并整理目录，保持现有实现，详见[拆分记录](reviews/FILE_SPLIT_2.2.0.md)；另完成 About 图标尺寸与 Release 资源优化，详见[体积实测](reviews/RELEASE_SIZE_2.2.0.md)；正式下载仍为下方已验收的 v2.1.9。
+- 平移、仿真和上下滚动共用正文分页边界。切换到滚动时对齐当前页首，书末不足一屏也能保留目标位置。窗口缩放时使用已缓存的正文重新分页。
+- 仿真模式下，点按与平移模式一致，手动滑动才卷页。纸背以正文原始字色镜像绘制，取消翻页不改变进度。
+- 内容过滤采用单行等宽双栏，支持和足迹一样的完整左滑删除。从正文选词新增规则时，光标直接落在替换框。提交后关书仍会完成保存，保存期间跳章保留新目标。
+- 足迹每本书保留最近一次记录，按每批 50 条加载，可查看全部记录。连续删除时，写入失败的记录会重新显示。
+- 搜索书籍、目录和内容搜索共用系统搜索框。搜索书籍和内容搜索自动聚焦，输入拼音组词时仍可点开书籍和目录里的现有结果。
+- 改进阅读进度、书签和收藏的保存与错误提示。补充导入查重、正文恢复和导出完整性检查，优化文件夹导入和存储统计。
+- 清理旧代码、拆分阅读器和书架模块，优化资源体积。详见[清理记录](reviews/DEAD_CODE_CLEANUP_2.2.0.md)、[拆分记录](reviews/FILE_SPLIT_2.2.0.md)和[体积实测](reviews/RELEASE_SIZE_2.2.0.md)。
 
 ## v2.1.9 更新
 
@@ -199,6 +205,6 @@ Periphery 扫描使用独立的 [手动工作流](.github/workflows/periphery.ym
 | 正式 Release 标题与标签 | `vX.Y.Z` |
 | 正式 Release 附件 | `Yomink-vX.Y.Z-unsigned.ipa`，不加构建号 |
 
-Actions 的 IPA 与测试截图保留 14 天，符号包和体积报告保留 90 天。正式 Release 附件从通过构建及测试的同一提交产物直接重命名发布；App 内部仍保留实际构建号供开发核对。
+Actions 的 IPA 与测试截图保留 14 天，符号包和体积报告保留 90 天。正式 Release 默认使用同一提交通过构建和测试的 Actions IPA，核验版本和构建号后仅重命名。v2.2.0 在 IPA 构建成功后发布，未等待测试结束。App 内部保留实际构建号供开发核对。
 
 本项目采用 [MIT 协议](LICENSE)，仅涵盖项目作者拥有版权的代码与资源。

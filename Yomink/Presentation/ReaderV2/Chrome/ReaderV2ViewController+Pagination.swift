@@ -129,8 +129,7 @@ extension ReaderV2ViewController {
         pagination.prepareReflow(layout: previousLayout, size: lastPaginationSize)
         lastPaginationSize = size
         if let record {
-            if isRestoringAutoReadMode { restoreEntryPageMode(record: record) }
-            else { open(record: record) }
+            open(record: record, onSuccess: pagination.opening?.onSuccess)
         } else if autoReadController.isReading {
             stopAutoReading(animated: false)
         }
@@ -148,17 +147,13 @@ extension ReaderV2ViewController {
     func open(
         record: ReaderRecord,
         showsLoading: Bool = true,
-        closesMenuOnSuccess: Bool = false,
         onSuccess: (() -> Void)? = nil
     ) {
         guard !sessionEnded else { return }
         cancelPendingAutoRead()
         failedOpeningRecord = nil
         if isRestoringAutoReadMode || pendingModeRestoreRecord != nil {
-            restoreEntryPageMode(record: record) { [weak self] in
-                if closesMenuOnSuccess { self?.closeReaderMenuOverlays(animated: false) }
-                onSuccess?()
-            }
+            restoreEntryPageMode(record: record, onSuccess: onSuccess)
             return
         }
         if autoReadController.isReading {
@@ -167,14 +162,14 @@ extension ReaderV2ViewController {
             isReflowingAutoRead = true
         }
         // 首屏或重排中途改变尺寸时，保留未提交的原文锚点。
-        let generation = beginOpenOperation(record: record, showsLoading: showsLoading)
+        let generation = beginOpenOperation(record: record, showsLoading: showsLoading, onSuccess: onSuccess)
         (activeContainer as? ReaderScrollContainer)?.cancelRestoration()
         (activeContainer as? ReaderScrollContainer)?.cancelBoundaryRequest()
         pagination.openTask = Task { [weak self] in
             defer {
                 // 旧任务取消后不能清掉新一轮开书的锚点。
                 if let self, self.pagination.generation == generation {
-                    self.pagination.openingRecord = nil
+                    self.pagination.opening = nil
                     self.showLoading(false)
                     self.presentSettingsSaveErrorIfNeeded()
                 }
@@ -195,15 +190,12 @@ extension ReaderV2ViewController {
                     }
                     self.pagination.installLayout([model.chapterIndex: replacement])
                 }
-                self.pagination.openingRecord = nil
+                self.pagination.opening = nil
                 try self.display(
                     pageModel: model,
                     direction: .forward,
                     savesProgressImmediately: true
                 )
-                if closesMenuOnSuccess {
-                    self.closeReaderMenuOverlays(animated: false)
-                }
                 self.isReflowingAutoRead = false
                 self.primeNextScrollChapterForAutoRead()
                 self.resumeAutoReadAfterPaginationIfPossible()
@@ -305,41 +297,16 @@ extension ReaderV2ViewController {
         forChapterAt index: Int,
         pageSize: CGSize,
         returnsHeights: Bool,
-        rules: [TextFilterRule]? = nil,
         pageLayout: ReaderLayout? = nil,
         priority: TaskPriority = .userInitiated
     ) async throws -> ReaderDivisionResult {
-        guard let chapterProvider,
-              let chapter = chapterProvider.chapter(at: index) else {
-            throw ReaderChapterProviderError.missingChapter
-        }
-        let currentFilterRules = rules ?? filterRules
-        let currentLayout = pageLayout ?? layout
-        let currentTheme = theme
-        let chapterTitle = chapter.title
-        let task = Task.detached(priority: priority) {
-            try Task.checkCancellation()
-            let rawText = try chapterProvider.text(forChapterAt: index)
-            try Task.checkCancellation()
-            let text = try ReaderTextFilter.readingFilteredText(
-                rules: currentFilterRules,
-                to: rawText, chapterTitle: chapterTitle
-            )
-            let manager = PaibanManager(layout: currentLayout, theme: currentTheme)
-            let result = try manager.divideText(
-                text,
-                chapterTitle: chapterTitle,
-                pageSize: pageSize,
-                returnsHeights: returnsHeights
-            )
-            try Task.checkCancellation()
-            return result
-        }
-        return try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
-        }
+        guard let chapterProvider else { throw ReaderChapterProviderError.missingChapter }
+        let manager = PaibanManager(layout: pageLayout ?? layout, theme: theme)
+        // 收窄窗口时旧切片可能显示不全，直接按新的正文区重排，不依赖再次读盘。
+        let cached = pagination.cache[index]
+        let text = cached?.pageSize != pageSize ? cached?.positionMap : nil
+        return try await manager.divideChapter(at: index, provider: chapterProvider, rules: filterRules,
+            pageSize: pageSize, returnsHeights: returnsHeights, cachedText: text, priority: priority)
     }
 
     func display(
@@ -574,5 +541,30 @@ extension ReaderV2ViewController {
         let retained = pagination.prune(around: currentPageModel.chapterIndex, chapterCount: chapters.count,
             visible: scroll?.visibleChapterIndexes ?? [])
         scroll?.retainChapters(retained)
+    }
+}
+
+extension PaibanManager {
+    func divideChapter(
+        at index: Int, provider: ReaderChapterProvider, rules: [TextFilterRule],
+        pageSize: CGSize, returnsHeights: Bool, cachedText: FilteredReaderText? = nil,
+        priority: TaskPriority = .userInitiated
+    ) async throws -> ReaderDivisionResult {
+        guard let chapter = provider.chapter(at: index) else { throw ReaderChapterProviderError.missingChapter }
+        let task = Task.detached(priority: priority) {
+            if let cachedText {
+                return try self.paginateDisplayText(cachedText, pageSize: pageSize, returnsHeights: returnsHeights)
+            }
+            try Task.checkCancellation()
+            let rawText = try provider.text(forChapterAt: index)
+            try Task.checkCancellation()
+            let text = try ReaderTextFilter.readingFilteredText(rules: rules, to: rawText, chapterTitle: chapter.title)
+            return try self.divideText(text, chapterTitle: chapter.title, pageSize: pageSize, returnsHeights: returnsHeights)
+        }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 }

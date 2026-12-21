@@ -588,8 +588,8 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
 
         switch currentMode {
         case .chapters:
-            // 换词防抖和输入法组词期间，旧行不能触发章节跳转。
-            guard appliedSearchText == searchText, searchBar.searchTextField.markedTextRange == nil else { return }
+            // 拼音尚未确认时可选择当前列表，确认换词后等待新结果。
+            guard searchBar.searchTextField.markedTextRange != nil || appliedSearchText == searchText else { return }
             let items = displayedChapterItems
             guard items.indices.contains(indexPath.row) else {
                 return

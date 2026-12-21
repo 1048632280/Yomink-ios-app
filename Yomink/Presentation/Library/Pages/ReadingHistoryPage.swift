@@ -105,7 +105,7 @@ final class ReadingHistoryModel: ObservableObject {
 
     func reload() async {
         guard pendingMutations == 0 else { return }
-        await load(before: nil, count: max(Self.pageSize, items.count))
+        await load(before: nil, count: max(Self.pageSize, items.count + failedDeletions))
     }
 
     func loadMore() async {
@@ -129,8 +129,13 @@ final class ReadingHistoryModel: ObservableObject {
             try Task.checkCancellation()
             guard generation == loadGeneration else { return }
             hasMore = loaded.count > count
-            if before == nil { items = Array(loaded.prefix(count)) }
-            else { items.append(contentsOf: loaded.prefix(count)) }
+            if before == nil {
+                items = Array(loaded.prefix(count))
+                // 只有恢复结果实际生效才清账，期间的新删除可能让这次读取失效。
+                failedDeletions = 0
+            } else {
+                items.append(contentsOf: loaded.prefix(count))
+            }
             hasLoadedData = true
             loadError = nil
         } catch is CancellationError {
@@ -177,9 +182,7 @@ final class ReadingHistoryModel: ObservableObject {
             pendingMutations -= 1
             // 删除成功不重置滚动位置，失败时等整批写入完成再恢复已加载的范围。
             if pendingMutations == 0, failedDeletions > 0 {
-                let count = max(Self.pageSize, items.count + failedDeletions)
-                failedDeletions = 0
-                await load(before: nil, count: count)
+                await reload()
             }
             if let bookID { deletingBookIDs.remove(bookID) }
             else { isClearing = false }

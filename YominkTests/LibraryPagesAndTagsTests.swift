@@ -467,6 +467,36 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testHistorySecondDeleteDuringFailedDeleteRecoveryStillRestoresFirstRow() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        let source = fixture.fileStore.contentURL(for: fixture.book.id)
+        for index in 0..<2 {
+            try "第一章\n足迹测试\(index)".write(to: source, atomically: true, encoding: .utf8)
+            let book = try await service.importFixture(from: source)
+            try await repository.markBookOpened(id: book.id, at: Date())
+        }
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: repository, historyReads: StartupSettingsReads(),
+            historyRecoveryGate: gate, historyDeleteCalls: StartupSettingsReads(failsFirst: true))
+        let model = ReadingHistoryModel(repository: delayed)
+        await model.reload()
+        let first = try XCTUnwrap(model.items.first)
+        let second = try XCTUnwrap(model.items.last)
+        XCTAssertNotEqual(first.book.id, second.book.id)
+        model.delete(first)
+        try await waitForReviewGate(gate)
+        model.delete(second)
+        await gate.release()
+        await model.waitForPendingMutations()
+        XCTAssertEqual(model.items.map(\.book.id), [first.book.id])
+        XCTAssertFalse(model.isMutating)
+        XCTAssertNil(model.loadError)
+    }
+
+    @MainActor
     func testHistoryOptimisticDeleteFailureRestoresOnlyDatabaseState() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())

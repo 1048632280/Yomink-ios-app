@@ -501,6 +501,39 @@ final class ReaderContainersTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testShortFinalPageKeepsTargetUntilUserMovesBack() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .scroll)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        reader.pagination.cancelAll()
+        let scroll = try XCTUnwrap(reader.activeContainer as? ReaderScrollContainer)
+        let first = ReaderPageModel(chapterCount: 2, chapterIndex: 1, pageCount: 2, pageIndex: 0,
+            chapterProgress: 0, originalByteOffset: 0)
+        var last = first
+        last.pageIndex = 1
+        last.originalByteOffset = 90
+        let rows = [first, last].map { model in
+            ReaderScrollSection.Row(page: ReaderDivisionPage(attributedText: NSAttributedString(string: "正文"),
+                displayRange: NSRange(location: model.pageIndex * 2, length: 2),
+                usedHeight: model.pageIndex == 0 ? scroll.readableViewportHeight() : 100), model: model)
+        }
+        scroll.reload(sections: [ReaderScrollSection(chapterIndex: 1, title: "结尾", rows: rows)],
+            layout: reader.layout, theme: reader.theme)
+        scroll.display(pageModel: last)
+        XCTAssertEqual(scroll.topVisiblePageModel(), first)
+        XCTAssertEqual(scroll.pendingRestoration, last)
+        scroll.scrollByPage(delta: 1)
+        XCTAssertEqual(reader.recordForPageMode(.paged)?.originalByteOffset, 90)
+        XCTAssertEqual(reader.recordForPageMode(.curl)?.originalByteOffset, 90)
+        reader.saveProgressImmediately()
+        await ReaderProgressWriter.waitForCommittedProgress(repository: reader.repository, bookID: reader.book.id)
+        let saved = try await reader.repository.fetchReadingProgress(bookID: reader.book.id)
+        XCTAssertEqual(saved?.chapterOffset, 90)
+        scroll.scrollByPage(delta: -1)
+        XCTAssertNil(scroll.pendingRestoration)
+        XCTAssertEqual(reader.recordForCurrentPage()?.originalByteOffset, 0)
+    }
+
+    @MainActor
     func testFailedBoundaryTapPreservesLastLineUntilActualMovement() async throws {
         let (reader, window) = try await makeReadyAutoReadReader(mode: .scroll)
         defer { window.isHidden = true; window.rootViewController = nil }

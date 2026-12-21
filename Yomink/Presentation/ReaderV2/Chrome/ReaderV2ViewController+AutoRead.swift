@@ -103,7 +103,7 @@ extension ReaderV2ViewController {
         currentPageModel = nil
         configureContainer(for: turnPageType)
         lastPaginationSize = currentPaginationSize() ?? .zero
-        pagination.openingRecord = nil
+        pagination.opening = nil
         try display(pageModel: model, direction: .forward, savesProgressImmediately: true)
     }
 
@@ -197,13 +197,13 @@ extension ReaderV2ViewController {
         guard !sessionEnded else { return }
         isRestoringAutoReadMode = true
         pendingModeRestoreRecord = record
-        let generation = beginOpenOperation(record: record)
+        let generation = beginOpenOperation(record: record, onSuccess: onSuccess)
         pagination.cancelAll()
         pagination.openTask = Task { [weak self] in
             guard let self else { return }
             defer {
                 if self.pagination.generation == generation {
-                    self.pagination.openingRecord = nil
+                    self.pagination.opening = nil
                     self.showLoading(false)
                     self.presentSettingsSaveErrorIfNeeded()
                 }

@@ -121,7 +121,8 @@ extension ReaderV2ViewController {
     func presentWriteFailureIfNeeded() {
         guard canReportWriteFailure,
               let error = repository.readerWrites.takeFailure(.favorite, bookID: book.id)
-                ?? repository.readerWrites.takeFailure(.bookmark, bookID: book.id) else { return }
+                ?? repository.readerWrites.takeFailure(.bookmark, bookID: book.id)
+                ?? repository.readerWrites.takeFailure(.filter, bookID: book.id) else { return }
         showError(error)
     }
 

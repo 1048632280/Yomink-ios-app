@@ -103,6 +103,20 @@ final class ReaderPaginationTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testShelfReceivesFilterFailureAfterClosingBeforeWriteCompletes() async {
+        let queue = ReaderWriteQueue()
+        let id = UUID()
+        queue.beginFilterChange(bookID: id)
+        let collect = Task { await queue.collectFailures(bookID: id, title: "过滤测试") }
+        await Task.yield()
+        queue.recordFilterFailure(NSError(domain: "过滤测试", code: 1), bookID: id)
+        queue.endFilterChange(bookID: id)
+        await collect.value
+        XCTAssertNotNil(queue.takeNextFailure()?.filterError)
+        XCTAssertNil(queue.takeNextFailure())
+    }
+
+    @MainActor
     func testShelfCollectsFailuresAcrossBooksAndDropsResolvedOrDeletedEntries() async throws {
         let queue = ReaderWriteQueue()
         let a = UUID(), b = UUID()

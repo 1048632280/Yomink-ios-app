@@ -255,9 +255,8 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         }
         let finalOffset = clampedContentOffset(requested)
         tableView.setContentOffset(finalOffset, animated: false)
-        // 章尾不足一屏时，保留尚未对齐的目标。重载、拖动和主动翻屏都会使它失效。
-        if requested.y > finalOffset.y + 0.5,
-           let last = sections.last, last.chapterIndex + 1 < pageModel.chapterCount {
+        // 书末也可能无法把目标行置顶。追加章节时重新对齐，拖动或实际翻屏后才改用可见首行。
+        if requested.y > finalOffset.y + 0.5 {
             pendingRestoration = pageModel
         }
     }

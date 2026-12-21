@@ -3,12 +3,13 @@ import UIKit
 @MainActor
 final class ReaderFilterRulesViewController: UITableViewController {
     typealias ApplyRules = @MainActor ([TextFilterRule]) -> Void
+    typealias PrepareChange = @MainActor ([TextFilterRule]) async throws -> ApplyRules
     private let bookID: UUID
     private let repository: any ReaderRepository
     private let initialSource: String?
     // 页面按新到旧展示；交回阅读器时恢复旧到新的执行顺序。
     private var rules: [TextFilterRule]
-    private let prepareChange: @MainActor ([TextFilterRule]) async throws -> ApplyRules
+    private let prepareChange: PrepareChange
     var onErrorAfterReturn: ((Error) -> Void)?
     private var didShowInitialRuleEditor = false
     private var isSaving: Bool { repository.readerWrites.isSavingFilters(bookID: bookID) }
@@ -18,7 +19,7 @@ final class ReaderFilterRulesViewController: UITableViewController {
         repository: any ReaderRepository,
         rules: [TextFilterRule],
         initialSource: String? = nil,
-        prepareChange: @escaping @MainActor ([TextFilterRule]) async throws -> ApplyRules
+        prepareChange: @escaping PrepareChange
     ) {
         self.bookID = bookID
         self.repository = repository

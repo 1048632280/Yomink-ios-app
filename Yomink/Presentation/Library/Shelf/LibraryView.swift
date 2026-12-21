@@ -13,6 +13,9 @@ extension ReaderWriteQueue.SaveFailure {
         if let bookmarkError {
             lines.append(NSLocalizedString("reader.bookmark.saveFailed", comment: "") + " · " + bookmarkError)
         }
+        if let filterError {
+            lines.append(NSLocalizedString("reader.filter.title", comment: "") + " · " + filterError)
+        }
         return lines.joined(separator: "\n\n")
     }
 }

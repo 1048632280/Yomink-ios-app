@@ -288,7 +288,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
     }
 
     @MainActor
-    func testFailedFontOrSizeReflowKeepsOldPagesAndRetriesFromCurrentPosition() async throws {
+    func testSizeReflowUsesCachedTextAndFailedFontReflowKeepsOldPages() async throws {
         for resize in [false, true] {
             let (reader, window) = try await makeReadyAutoReadReader(mode: .paged)
             defer { window.isHidden = true; window.rootViewController = nil }
@@ -297,6 +297,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
             let original = try XCTUnwrap(reader.currentPageModel)
             let layout = reader.layout
             let size = reader.lastPaginationSize
+            let map = try XCTUnwrap(reader.pagination.cache[original.chapterIndex]?.positionMap)
             try FileManager.default.removeItem(at: url)
             if resize {
                 reader.view.frame.size.width -= 40
@@ -308,6 +309,25 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
                 reader.applyReaderSettings(settings)
             }
             await reader.pagination.openTask?.value
+            if resize {
+                let result = try XCTUnwrap(reader.pagination.cache[original.chapterIndex])
+                XCTAssertLessThan(result.pageSize.width, size.width)
+                XCTAssertEqual(result.pageSize, reader.currentPaginationSize())
+                XCTAssertEqual(result.positionMap.displayText, map.displayText)
+                XCTAssertEqual(result.positionMap.originalByteOffsetsByUTF16Index, map.originalByteOffsetsByUTF16Index)
+                XCTAssertEqual(reader.currentPageModel?.originalByteOffset, original.originalByteOffset)
+                XCTAssertNil(reader.pagination.retainedLayout)
+                XCTAssertNil(reader.presentedViewController)
+                let first = try XCTUnwrap(result.pages.first)
+                let next = try XCTUnwrap(result.pages.dropFirst().first)
+                let text = TextReadView(frame: reader.view.bounds)
+                text.layout = reader.layout
+                text.setAttributedText(first.attributedText)
+                text.ensureFrameForCurrentLayout()
+                let frame = try XCTUnwrap(text.frameRef)
+                XCTAssertEqual(CTFrameGetVisibleStringRange(frame).length, next.displayRange.location)
+                continue
+            }
             try await waitForImportUI { reader.presentedViewController is UIAlertController && reader.transitionCoordinator == nil }
             let alert = try XCTUnwrap(reader.presentedViewController as? UIAlertController)
             XCTAssertTrue(alert.actions.contains { $0.title == NSLocalizedString("common.retry", comment: "") })
@@ -360,9 +380,10 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
         let url = try XCTUnwrap(contentURL)
         let data = try Data(contentsOf: url)
         try FileManager.default.removeItem(at: url)
-        reader.view.frame.size.width = 350
-        reader.view.setNeedsLayout()
-        reader.view.layoutIfNeeded()
+        // 改字号保持正文区尺寸不变，触发需要重新读盘的排版和模式恢复。
+        var changed = reader.readerSettings
+        changed.fontSize += 2
+        reader.applyReaderSettings(changed, persists: false)
         let panel = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? ReaderV2AutoReadPanelView }.first)
         panel.exitButton.sendActions(for: .touchUpInside)
         let spinner = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? UIActivityIndicatorView }.first)

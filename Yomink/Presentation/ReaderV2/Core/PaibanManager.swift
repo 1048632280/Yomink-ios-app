@@ -75,7 +75,7 @@ struct ReaderDivisionResult: Sendable {
     }
 }
 
-struct PaibanManager {
+struct PaibanManager: Sendable {
     private struct PageStitchingContext {
         let continuesFromPrevious: Bool
         let continuesToNext: Bool
@@ -104,6 +104,11 @@ struct PaibanManager {
     ) throws -> ReaderDivisionResult {
         try Task.checkCancellation()
         let map = try ReaderTextFilter.paginationText(from: source, chapterTitle: chapterTitle)
+        return try paginateDisplayText(map, pageSize: pageSize, returnsHeights: returnsHeights)
+    }
+
+    // 缓存已有完整的展示文本和原文映射，尺寸变化时只需重新分页。
+    func paginateDisplayText(_ map: FilteredReaderText, pageSize: CGSize, returnsHeights: Bool) throws -> ReaderDivisionResult {
         try Task.checkCancellation()
         let attributed = styledDisplayText(map.displayText, chapterTitle: map.chapterTitle ?? "")
         let size = Self.normalizedPageSize(pageSize)

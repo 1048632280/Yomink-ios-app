@@ -5,7 +5,9 @@ final class ReaderPaginationSession {
     private(set) var generation = 0
     private(set) var cache: [Int: ReaderDivisionResult] = [:]
     private(set) var retainedLayout: (layout: ReaderLayout, size: CGSize)?
-    var openingRecord: ReaderRecord?
+    // 版式变化需要重启跳转时，目标和成功后要做的导航操作必须一起保留。
+    var opening: (record: ReaderRecord, onSuccess: (() -> Void)?)?
+    var openingRecord: ReaderRecord? { opening?.record }
     var openTask: Task<Void, Never>?
     var waitingChapter: Int?
     var failures: [Int: Error] = [:]
@@ -19,11 +21,11 @@ final class ReaderPaginationSession {
 
     // 代次隔离前台跳转。同版式下跳章保留目标章任务，翻页继续共享邻章预读。
     @discardableResult
-    func beginOpen(record: ReaderRecord? = nil) -> Int {
+    func beginOpen(record: ReaderRecord? = nil, onSuccess: (() -> Void)? = nil) -> Int {
         generation += 1
         openTask?.cancel()
         openTask = nil
-        openingRecord = record
+        opening = record.map { ($0, onSuccess) }
         pruneScheduled = false
         waitingChapter = nil
         if let record {

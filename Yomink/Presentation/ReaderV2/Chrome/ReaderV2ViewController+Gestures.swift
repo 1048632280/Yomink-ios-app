@@ -150,11 +150,7 @@ extension ReaderV2ViewController {
             animated: true
         )
         updateSystemAppearance()
-        open(
-            record: record,
-            showsLoading: false,
-            closesMenuOnSuccess: false
-        )
+        open(record: record, showsLoading: false)
     }
 
     func openProgressInCurrentChapter(_ progress: Double) {

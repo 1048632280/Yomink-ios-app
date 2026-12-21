@@ -521,6 +521,47 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testFilterSwipeImmediatelyFollowedByClosingReaderStillDeletesRule() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .paged)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let repository = reader.repository
+        let id = reader.book.id
+        let rule = try await repository.createFilterRule(bookID: id, source: "正文", replacement: nil)
+        reader.filterRules = [rule]
+        let editor = ReaderFilterRulesViewController(bookID: id, repository: repository,
+            rules: [rule], prepareChange: reader.prepareFilterRules)
+        editor.loadViewIfNeeded()
+        let table = try XCTUnwrap(editor.tableView)
+        table.reloadData()
+        let path = IndexPath(row: 0, section: 0)
+        let action = try XCTUnwrap(editor.tableView(table, trailingSwipeActionsConfigurationForRowAt: path)?.actions.first)
+        action.handler(action, UIView()) { XCTAssertTrue($0) }
+        reader.endSession()
+        await repository.readerWrites.waitForFilterChange(bookID: id)
+        let stored = try await repository.fetchFilterRules(bookID: id)
+        XCTAssertTrue(stored.isEmpty)
+        XCTAssertTrue(reader.pagination.cache.isEmpty, "已关闭的阅读器不能被写入回调重新打开")
+    }
+
+    @MainActor
+    func testFilterCommitKeepsLatestChapterJumpAndCompletion() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .paged)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let rule = TextFilterRule(id: UUID(), bookID: reader.book.id, source: "最后一章",
+            replacement: "新结局", createdAt: Date())
+        let apply = try await reader.prepareFilterRules([rule])
+        let target = ReaderRecord(chapterIndex: 1, originalByteOffset: 42)
+        var completions = 0
+        reader.open(record: target, showsLoading: false) { completions += 1 }
+        apply([rule])
+        await reader.pagination.openTask?.value
+        XCTAssertEqual(reader.currentPageModel?.chapterIndex, 1)
+        XCTAssertEqual(reader.currentPageModel?.originalByteOffset, 42)
+        XCTAssertEqual(completions, 1)
+        XCTAssertTrue(reader.pagination.cache[1]?.positionMap.displayText.contains("新结局") == true)
+    }
+
+    @MainActor
     func testFilterDeletionUsesCapturedIdentityRejectsConcurrentActionsAndReportsFailure() async throws {
         for fails in [false, true] {
             let fixture = try makeFileBackedBookFixture()
@@ -664,7 +705,8 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         search.searchTextField.setMarkedText("zhang", selectedRange: NSRange(location: 5, length: 0))
         XCTAssertNotNil(search.searchTextField.markedTextRange)
         controller.tableView(table, didSelectRowAt: IndexPath(row: 0, section: 0))
-        XCTAssertTrue(selections.isEmpty, "组词期间不能跳转到旧章节")
+        XCTAssertEqual(selections.map(\.chapterID), [fixture.chapters[0].id], "组词期间可以直接打开所见章节")
+        selections.removeAll()
         search.searchTextField.unmarkText()
         search.text = fixture.chapters[1].title
         controller.searchBar(search, textDidChange: fixture.chapters[1].title)

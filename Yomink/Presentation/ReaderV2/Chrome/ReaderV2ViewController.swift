@@ -564,10 +564,10 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     }
 
     @discardableResult
-    func beginOpenOperation(record: ReaderRecord? = nil, showsLoading: Bool = false) -> Int {
+    func beginOpenOperation(record: ReaderRecord? = nil, showsLoading: Bool = false, onSuccess: (() -> Void)? = nil) -> Int {
         completedAutoReadPage = nil
         showLoading(showsLoading)
-        return pagination.beginOpen(record: record)
+        return pagination.beginOpen(record: record, onSuccess: onSuccess)
     }
 
     func showLoading(_ visible: Bool) {

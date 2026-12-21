@@ -83,43 +83,50 @@ extension ReaderV2ViewController {
             bookID: book.id,
             repository: repository,
             rules: filterRules,
-            initialSource: initialSource
-        ) { [weak self] rules in
-            guard let self else { throw CancellationError() }
-            return try await self.prepareFilterRules(rules)
-        }
+            initialSource: initialSource,
+            prepareChange: prepareFilterRules
+        )
+        let writes = repository.readerWrites
+        let bookID = book.id
         filterViewController.onErrorAfterReturn = { [weak self] error in
-            guard let self, self.isViewVisible, !self.sessionEnded else { return }
-            self.showError(error)
+            writes.recordFilterFailure(error, bookID: bookID)
+            self?.presentWriteFailureIfNeeded()
         }
         pushReaderPage(filterViewController)
     }
 
-    func prepareFilterRules(_ rules: [TextFilterRule]) async throws -> ReaderFilterRulesViewController.ApplyRules {
-        guard !sessionEnded else { throw CancellationError() }
-        guard let record = recordForCurrentPage() ?? failedOpeningRecord,
-              let size = currentPaginationSize() else { throw ReaderV2Error.layoutUnavailable }
-        let generation = pagination.generation
-        let index = record.chapterIndex
-        var prepared: [Int: ReaderDivisionResult] = [:]
-        // 首屏本就无法排版时仍允许逐条删除错误规则，按原进度重试。
-        if failedOpeningRecord == nil || rules.count >= filterRules.count {
-            let result = try await makeDivisionResult(forChapterAt: index, pageSize: size,
-                                                      returnsHeights: activeTurnPageType == .verticalContinuous,
-                                                      rules: rules)
-            guard !result.pages.isEmpty else { throw ReaderV2Error.pageUnavailable }
-            prepared[index] = result
-        }
-        try Task.checkCancellation()
-        guard !sessionEnded else { throw CancellationError() }
-        guard generation == pagination.generation else { throw ReaderV2Error.layoutUnavailable }
-        return { [weak self, prepared] saved in
-            guard let self, !self.sessionEnded else { return }
-            let target = self.recordForCurrentPage() ?? self.failedOpeningRecord ?? record
-            let reuse = generation == self.pagination.generation && self.currentPaginationSize() == size
-            self.filterRules = saved
-            self.pagination.invalidateLayout(replacingWith: reuse ? prepared : [:])
-            self.open(record: target)
+    // 编辑页持有试排所需的只读数据。退出阅读器后仍要完成已确认的校验和写入。
+    var prepareFilterRules: ReaderFilterRulesViewController.PrepareChange {
+        let record = recordForCurrentPage() ?? failedOpeningRecord
+        let size = currentPaginationSize()
+        let provider = chapterProvider
+        let manager = PaibanManager(layout: layout, theme: theme)
+        let returnsHeights = activeTurnPageType == .verticalContinuous
+        let failedRuleCount = failedOpeningRecord == nil ? 0 : filterRules.count
+        return { [weak self] rules in
+            guard let record, let size, let provider else { throw ReaderV2Error.layoutUnavailable }
+            let index = record.chapterIndex
+            var prepared: [Int: ReaderDivisionResult] = [:]
+            // 首屏无法排版时允许逐条删除错误规则，恢复后继续正常校验。
+            let blockedCount = self.map { $0.failedOpeningRecord == nil ? 0 : $0.filterRules.count } ?? failedRuleCount
+            if rules.count >= blockedCount {
+                let result = try await manager.divideChapter(at: index, provider: provider, rules: rules,
+                    pageSize: size, returnsHeights: returnsHeights)
+                guard !result.pages.isEmpty else { throw ReaderV2Error.pageUnavailable }
+                prepared[index] = result
+            }
+            try Task.checkCancellation()
+            return { [weak self, prepared] saved in
+                guard let self, !self.sessionEnded else { return }
+                let opening = self.pagination.opening
+                let target = opening?.record ?? self.pendingModeRestoreRecord ?? self.recordForCurrentPage()
+                    ?? self.failedOpeningRecord ?? record
+                let reuse = self.layout == manager.layout && self.currentPaginationSize() == size
+                    && (self.activeTurnPageType == .verticalContinuous) == returnsHeights
+                self.filterRules = saved
+                self.pagination.invalidateLayout(replacingWith: reuse ? prepared : [:])
+                self.open(record: target, onSuccess: opening?.onSuccess)
+            }
         }
     }
 
@@ -149,11 +156,8 @@ extension ReaderV2ViewController {
         guard let record = recordBridge?.record(from: target) else {
             return
         }
-        open(
-            record: record,
-            showsLoading: false,
-            closesMenuOnSuccess: true
-        ) { [weak self] in
+        open(record: record, showsLoading: false) { [weak self] in
+            self?.closeReaderMenuOverlays(animated: false)
             self?.closeAuxiliaryReaderPage(animated: true) {}
         }
     }
