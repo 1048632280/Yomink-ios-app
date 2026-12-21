@@ -308,6 +308,32 @@ enum ReaderTextFilter {
             self.ends = ends
         }
 
+        // 拼接可能合并字素，也可能改变后续区域指示符的配对。每个新字素覆盖所有相交片段的原文范围。
+        func realigned() throws -> RuleText {
+            var corrected: RuleText?
+            var first = 0
+            var offset = 0
+            for (index, character) in text.enumerated() {
+                if index & 4095 == 0 { try Task.checkCancellation() }
+                offset += character.utf16.count
+                if corrected == nil {
+                    if boundaries[first + 1] == offset {
+                        first += 1
+                        continue
+                    }
+                    corrected = RuleText(text: text, boundaries: Array(boundaries[...first]),
+                        starts: Array(starts[..<first]), ends: Array(ends[..<first]))
+                }
+                var last = first
+                while boundaries[last + 1] < offset { last += 1 }
+                corrected?.boundaries.append(offset)
+                corrected?.starts.append(starts[first])
+                corrected?.ends.append(ends[last])
+                first = boundaries[last + 1] == offset ? last + 1 : last
+            }
+            return corrected ?? self
+        }
+
         func characterIndex(at offset: Int) -> Int? {
             var low = 0
             var high = boundaries.count
@@ -395,7 +421,8 @@ enum ReaderTextFilter {
         }
         guard didReplace else { return nil }
         try appendUnchanged(until: base.starts.count)
-        return RuleText(text: parts.joined(), boundaries: boundaries, starts: starts, ends: ends)
+        let result = RuleText(text: parts.joined(), boundaries: boundaries, starts: starts, ends: ends)
+        return parts.count > 1 ? try result.realigned() : result
     }
 }
 

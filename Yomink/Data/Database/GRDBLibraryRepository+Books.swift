@@ -437,5 +437,6 @@ extension GRDBLibraryRepository {
                 guard db.changesCount == batch.count else { throw LibraryRepositoryError.staleBookSelection }
             }
         }
+        await readerWrites.discardDeletedBooks(ids)
     }
 }

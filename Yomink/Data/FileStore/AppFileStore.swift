@@ -136,6 +136,7 @@ final class AppFileStore: @unchecked Sendable {
                 return nil
             }
         }
+        guard Int64(data.count) == book.fileSize else { throw CocoaError(.fileReadCorruptFile) }
         let directoryType = try fileType(at: directory)
         if let directoryType {
             guard directoryType == .typeDirectory else { throw CocoaError(.fileReadCorruptFile) }
@@ -153,7 +154,6 @@ final class AppFileStore: @unchecked Sendable {
                 throw CocoaError(.fileReadUnknown)
             }
         }
-        guard Int64(data.count) == book.fileSize else { throw CocoaError(.fileReadCorruptFile) }
         try Task.checkCancellation()
         do {
             if directoryType == nil { try manager.createDirectory(at: directory, withIntermediateDirectories: false) }

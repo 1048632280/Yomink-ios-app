@@ -248,31 +248,36 @@ extension LibraryView {
         let session = readerNavigationSessionID
         Task {
             let repository = services.libraryRepository
-            await repository.readerWrites.waitForFavorite(bookID: id)
-            await ReaderProgressWriter.waitForCommittedProgress(repository: repository, bookID: id)
+            await repository.readerWrites.collectFailures(bookID: id, title: book.title)
+            presentReadingFailureIfNeeded()
             guard readerNavigationSessionID == session, activeReaderBook == nil else { return }
-            let favoriteError = repository.readerWrites.takeFavoriteFailure(bookID: id)
-            if let failure = repository.readerWrites.failedProgress[id] {
-                // 同时失败时只弹一次，重试仅处理未保存的进度。
-                readingSaveAlert = ReadingSaveAlert(bookTitle: book.title, failure: failure,
-                                                    favoriteError: favoriteError?.localizedDescription)
-            } else if let favoriteError {
-                viewModel.showError(favoriteError, title: "library.favorite.error.title")
-            }
             await viewModel.reloadCurrentBooks(repository: repository)
         }
     }
 
-    func retryReadingProgress(_ alert: ReadingSaveAlert) {
-        guard case let .ready(services) = environment.bootstrapState, activeReaderBook == nil else { return }
-        let repository = services.libraryRepository
+    var canReportReadingFailure: Bool {
+        isShelfAtFront && activeDrawer == nil && pendingBookDeletion == nil
+            && readingSaveAlert == nil && viewModel.importErrorMessage == nil
+    }
+
+    func presentReadingFailureIfNeeded() {
+        guard canReportReadingFailure, UIApplication.shared.applicationState == .active,
+              let queue = currentRepository?.readerWrites, queue.hasPendingReports,
+              let navigation = navigationAnchor.navigation,
+              navigation.topViewController === navigation.viewControllers.first,
+              navigationAnchor.readiness.canPresent(from: navigation, retry: presentReadingFailureIfNeeded),
+              let failure = queue.takeNextFailure() else { return }
+        readingSaveAlert = failure
+    }
+
+    func retryReadingProgress(_ failure: ReaderWriteQueue.FailedProgress, title: String) {
+        guard let repository = currentRepository, activeReaderBook == nil else { return }
         let session = readerNavigationSessionID
         Task {
-            await repository.readerWrites.retry(alert.failure, repository: repository)
+            await repository.readerWrites.retry(failure, repository: repository)
+            await repository.readerWrites.collectFailures(bookID: failure.progress.bookID, title: title)
+            presentReadingFailureIfNeeded()
             guard readerNavigationSessionID == session, activeReaderBook == nil else { return }
-            readingSaveAlert = repository.readerWrites.failedProgress[alert.failure.progress.bookID].map {
-                ReadingSaveAlert(bookTitle: alert.bookTitle, failure: $0, favoriteError: nil)
-            }
             await viewModel.reloadCurrentBooks(repository: repository)
         }
     }

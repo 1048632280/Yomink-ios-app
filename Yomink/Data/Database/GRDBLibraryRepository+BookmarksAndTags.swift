@@ -270,7 +270,7 @@ extension GRDBLibraryRepository {
                 SELECT id, bookId, source, replacement, createdAt
                 FROM filter_rules
                 WHERE bookId = ?
-                ORDER BY createdAt ASC
+                ORDER BY createdAt ASC, rowid ASC
                 """,
                 arguments: [bookID.uuidString]
             )

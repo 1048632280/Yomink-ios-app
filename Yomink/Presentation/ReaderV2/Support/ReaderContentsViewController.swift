@@ -10,7 +10,7 @@ private let readerContentsLogger = Logger(
 enum ReaderBookmarkChange {
     case loaded([Bookmark])
     case deleted(UUID)
-    case failed(Error)
+    case failed
 
     func applying(to current: [Bookmark]) -> [Bookmark] {
         switch self {
@@ -70,7 +70,7 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
     }
 
     private enum Layout {
-        static let searchBarHeight: CGFloat = 56
+        static let minimumSearchBarHeight: CGFloat = 56
         static let catalogEstimatedRowHeight: CGFloat = 52
         static let bookmarkEstimatedRowHeight: CGFloat = 118
         static let segmentedControlMinimumWidth: CGFloat = 128
@@ -119,12 +119,14 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
     private var catalogJumpTarget: CatalogJumpTarget = .bottom
     private var ignoresCatalogScrollDirection = false
     private var searchText = ""
+    private var appliedSearchText = ""
     private var needsSelectedChapterScroll = true
 
     private let allChapterItems: [ChapterListItem]
     private var displayedChapterItems: [ChapterListItem]
 
     private func updateDisplayedChapters() {
+        appliedSearchText = searchText
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         displayedChapterItems = query.isEmpty ? allChapterItems : allChapterItems.filter {
             $0.chapter.title.localizedCaseInsensitiveContains(query)
@@ -236,15 +238,18 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
         searchBar.translatesAutoresizingMaskIntoConstraints = false
         searchContainerView.addSubview(searchBar)
 
+        // 保留原有栏位，辅助字号下让容器随系统搜索框增高。
+        let preferredHeight = searchContainerView.heightAnchor.constraint(equalToConstant: Layout.minimumSearchBarHeight)
+        preferredHeight.priority = .defaultLow
         NSLayoutConstraint.activate([
+            preferredHeight,
             searchContainerView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             searchContainerView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             searchContainerView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            searchContainerView.heightAnchor.constraint(equalToConstant: Layout.searchBarHeight),
-            searchBar.leadingAnchor.constraint(equalTo: searchContainerView.safeAreaLayoutGuide.leadingAnchor, constant: 8),
-            searchBar.trailingAnchor.constraint(equalTo: searchContainerView.safeAreaLayoutGuide.trailingAnchor, constant: -8),
-            searchBar.topAnchor.constraint(equalTo: searchContainerView.topAnchor, constant: 4),
-            searchBar.bottomAnchor.constraint(equalTo: searchContainerView.bottomAnchor, constant: -4)
+            searchBar.topAnchor.constraint(greaterThanOrEqualTo: searchContainerView.topAnchor),
+            searchBar.leadingAnchor.constraint(equalTo: searchContainerView.leadingAnchor),
+            searchBar.trailingAnchor.constraint(equalTo: searchContainerView.trailingAnchor),
+            searchBar.centerYAnchor.constraint(equalTo: searchContainerView.centerYAnchor)
         ])
     }
 
@@ -259,12 +264,9 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
         tableView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(tableView)
         // 搜索栏与列表互为同级视图，切换书签时列表直接回到安全区顶部，不保留空栏。
-        let tableTop = tableView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: Layout.searchBarHeight)
-        tableTopConstraint = tableTop
         NSLayoutConstraint.activate([
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            tableTop,
             tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
     }
@@ -325,6 +327,8 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
         let bookID = bookID
         bookmarkLoadTask = Task { [weak self] in
             do {
+                await repository.readerWrites.wait(for: .bookmark, bookID: bookID)
+                try Task.checkCancellation()
                 let loaded = try await repository.fetchBookmarks(bookID: bookID)
                 try Task.checkCancellation()
                 guard let self else { return }
@@ -377,7 +381,7 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
         updateBackgroundView()
         let repository = repository
         let notify = onBookmarksChanged
-        Task { [weak self] in
+        repository.readerWrites.save(.bookmark, bookID: bookID, onFailure: { notify(.failed) }) { [weak self] in
             do {
                 try await repository.deleteBookmark(id: bookmark.id)
                 notify(.deleted(bookmark.id))
@@ -385,7 +389,7 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
                 self.pendingBookmarkDeletions.remove(bookmark.id)
                 self.reloadBookmarksIfNeeded()
             } catch {
-                guard let self else { notify(.failed(error)); return }
+                guard let self else { throw error }
                 self.pendingBookmarkDeletions.remove(bookmark.id)
                 self.bookmarkRevision += 1
                 if !self.bookmarks.contains(where: { $0.id == bookmark.id }) {
@@ -395,8 +399,10 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
                 }
                 self.updateBackgroundView()
                 self.reloadBookmarksIfNeeded()
-                if self.viewIfLoaded?.window != nil { self.showError(error) }
-                else { notify(.failed(error)) }
+                guard self.viewIfLoaded?.window != nil, self.presentedViewController == nil,
+                      !self.isMovingFromParent, !self.isBeingDismissed,
+                      self.navigationController?.transitionCoordinator == nil else { throw error }
+                self.showError(error)
             }
         }
     }
@@ -445,7 +451,10 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
     private func updateSearchBarAvailability() {
         let showsSearch = currentMode == .chapters
         searchContainerView.isHidden = !showsSearch
-        tableTopConstraint?.constant = showsSearch ? Layout.searchBarHeight : 0
+        tableTopConstraint?.isActive = false
+        let top = showsSearch ? searchContainerView.bottomAnchor : view.safeAreaLayoutGuide.topAnchor
+        tableTopConstraint = tableView.topAnchor.constraint(equalTo: top)
+        tableTopConstraint?.isActive = true
     }
 
     private func clearCatalogSearch(animated: Bool) {
@@ -579,6 +588,8 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
 
         switch currentMode {
         case .chapters:
+            // 换词防抖和输入法组词期间，旧行不能触发章节跳转。
+            guard appliedSearchText == searchText, searchBar.searchTextField.markedTextRange == nil else { return }
             let items = displayedChapterItems
             guard items.indices.contains(indexPath.row) else {
                 return
@@ -698,6 +709,10 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
 
     func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
         catalogSearchTask?.cancel()
+        if searchBar.searchTextField.markedTextRange != nil {
+            searchBar.searchTextField.unmarkText()
+            searchText = searchBar.text ?? ""
+        }
         applyCatalogSearch()
         searchBar.resignFirstResponder()
         if searchText.isEmpty {

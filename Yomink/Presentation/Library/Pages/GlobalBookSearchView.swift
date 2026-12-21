@@ -144,7 +144,6 @@ struct GlobalBookSearchView: View {
     @State private var searchFocusToken = 0
     @State private var focusTask: Task<Void, Never>?
     @State private var isVisible = false
-    @ScaledMetric(relativeTo: .body) private var searchBarHeight = SearchFieldStyle.height
 
     init(repository: (any LibraryRepository)?, sortOrder: LibrarySettings.SortOrder, onOpenBook: @escaping (Book) -> Void) {
         _model = StateObject(wrappedValue: GlobalBookSearchModel(repository: repository, sortOrder: sortOrder))
@@ -155,7 +154,7 @@ struct GlobalBookSearchView: View {
         ZStack {
             Color(.systemBackground).ignoresSafeArea()
             VStack(alignment: .leading, spacing: 16) {
-                searchBar.padding(.horizontal, 16).padding(.top, 16)
+                searchBar.padding(.top, 16)
                 if model.trimmedKeyword.isEmpty && !model.historyItems.isEmpty {
                     historySection.padding(.horizontal, 16)
                 }
@@ -181,26 +180,11 @@ struct GlobalBookSearchView: View {
     }
 
     private var searchBar: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 15, weight: .regular)).foregroundColor(.secondary)
-            FocusableSearchTextField(text: Binding(get: { model.keyword }, set: { model.changeKeyword($0) }),
-                placeholder: NSLocalizedString("search.field.placeholder", comment: ""),
-                focusToken: searchFocusToken, isActive: isVisible) {
-                    focusTask?.cancel()
-                    model.submit()
-                }
-                .frame(height: searchBarHeight)
-            if !model.keyword.isEmpty {
-                Button { model.changeKeyword("") } label: {
-                    Image(systemName: "xmark.circle.fill").font(.system(size: 16)).foregroundColor(.secondary)
-                }.accessibilityLabel(Text("search.clearInput"))
-            }
-        }
-        .padding(.horizontal, 10)
-        .frame(height: searchBarHeight)
-        .background(Color(SearchFieldStyle.fillColor))
-        .clipShape(RoundedRectangle(cornerRadius: SearchFieldStyle.cornerRadius, style: .continuous))
+        BookSearchBar(text: Binding(get: { model.keyword }, set: { model.changeKeyword($0) }),
+            focusToken: searchFocusToken, isActive: isVisible,
+            cancelFocus: { focusTask?.cancel() }, onSubmit: { model.submit() })
+            .frame(maxWidth: .infinity)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private var historySection: some View {
@@ -275,94 +259,99 @@ struct GlobalBookSearchView: View {
     }
 }
 
-struct FocusableSearchTextField: UIViewRepresentable {
+struct BookSearchBar: UIViewRepresentable {
     @Binding var text: String
-    let placeholder: String
     let focusToken: Int
     let isActive: Bool
+    let cancelFocus: () -> Void
     let onSubmit: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(text: $text, onSubmit: onSubmit) }
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    func makeUIView(context: Context) -> SearchTextField {
-        let textField = SearchTextField()
-        textField.borderStyle = .none
-        textField.backgroundColor = .clear
-        textField.font = .preferredFont(forTextStyle: .body)
-        textField.adjustsFontForContentSizeCategory = true
-        textField.textColor = .label
-        textField.tintColor = UIColor(named: "AccentColor")
-        textField.returnKeyType = .search
-        textField.autocapitalizationType = .none
-        textField.autocorrectionType = .no
-        textField.clearButtonMode = .never
-        textField.delegate = context.coordinator
-        textField.addTarget(context.coordinator, action: #selector(Coordinator.textDidChange(_:)), for: .editingChanged)
-        return textField
+    func makeUIView(context: Context) -> ReaderSearchBar {
+        let bar = ReaderSearchBar(frame: .zero)
+        bar.placeholder = NSLocalizedString("search.field.placeholder", comment: "")
+        bar.autocapitalizationType = .none
+        bar.autocorrectionType = .no
+        bar.delegate = context.coordinator
+        return bar
     }
 
-    func updateUIView(_ textField: SearchTextField, context: Context) {
-        context.coordinator.update(text: $text, onSubmit: onSubmit)
-        context.coordinator.synchronize(text, into: textField)
-        textField.placeholder = placeholder
-        textField.isSearchActive = isActive
-        guard isActive, focusToken != context.coordinator.lastFocusToken else { return }
-        context.coordinator.lastFocusToken = focusToken
-        textField.focusWhenReady()
+    func updateUIView(_ bar: ReaderSearchBar, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.parent = self
+        coordinator.synchronize(text, into: bar)
+        guard isActive else {
+            coordinator.stopEditing(bar)
+            return
+        }
+        guard focusToken != coordinator.lastFocusToken else { return }
+        coordinator.lastFocusToken = focusToken
+        coordinator.requestFocus(bar)
     }
 
-    static func dismantleUIView(_ uiView: SearchTextField, coordinator: Coordinator) {
-        uiView.isSearchActive = false
+    static func dismantleUIView(_ bar: ReaderSearchBar, coordinator: Coordinator) {
+        bar.delegate = nil
+        coordinator.stopEditing(bar)
     }
 
-    final class Coordinator: NSObject, UITextFieldDelegate {
-        @Binding private var text: String
-        private var onSubmit: () -> Void
-        private var isSynchronizingText = false
+    @MainActor
+    final class Coordinator: NSObject, UISearchBarDelegate {
+        var parent: BookSearchBar
         var lastFocusToken = 0
-        init(text: Binding<String>, onSubmit: @escaping () -> Void) { _text = text; self.onSubmit = onSubmit }
-        func update(text: Binding<String>, onSubmit: @escaping () -> Void) { _text = text; self.onSubmit = onSubmit }
-        func synchronize(_ value: String, into textField: SearchTextField) {
-            isSynchronizingText = true
-            defer { isSynchronizingText = false }
-            textField.synchronizeText(value)
-        }
-        @objc func textDidChange(_ textField: UITextField) {
-            // 只把已提交的文本交给实时搜索，组字期间保留键盘自己的候选状态。
-            guard !isSynchronizingText, textField.markedTextRange == nil else { return }
-            text = textField.text ?? ""
-        }
-        func textFieldDidChangeSelection(_ textField: UITextField) { textDidChange(textField) }
-        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-            (textField as? SearchTextField)?.cancelPendingFocus()
-            // 搜索键显式结束组字并同步最终文本，不依赖收键盘后的编辑事件。
-            textField.unmarkText()
-            textField.resignFirstResponder()
-            text = textField.text ?? ""
-            onSubmit()
-            return true
-        }
-    }
+        private var pendingFocus: Task<Void, Never>?
 
-    final class SearchTextField: UITextField {
-        private var needsFocus = false
-        var isSearchActive = false {
-            didSet { if !isSearchActive { needsFocus = false; resignFirstResponder() } }
-        }
-        func synchronizeText(_ value: String) {
-            guard markedTextRange == nil, text != value else { return }
-            text = value
-        }
-        func cancelPendingFocus() { needsFocus = false }
-        func focusWhenReady() { needsFocus = true; requestFocusIfPossible() }
-        override func didMoveToWindow() { super.didMoveToWindow(); requestFocusIfPossible() }
-        private func requestFocusIfPossible() {
-            guard needsFocus, isSearchActive, window != nil, !isFirstResponder else { return }
-            DispatchQueue.main.async { [weak self] in
-                guard let self, needsFocus, isSearchActive, window != nil else { return }
-                needsFocus = false
-                becomeFirstResponder()
+        init(_ parent: BookSearchBar) { self.parent = parent }
+
+        func requestFocus(_ bar: ReaderSearchBar) {
+            pendingFocus?.cancel()
+            pendingFocus = Task { [weak bar] in
+                guard !Task.isCancelled, let bar, bar.window != nil else { return }
+                bar.becomeFirstResponder()
             }
+        }
+
+        func stopEditing(_ bar: UISearchBar) {
+            pendingFocus?.cancel()
+            bar.resignFirstResponder()
+            (bar as? ReaderSearchBar)?.updateCancelButton(animated: true)
+        }
+
+        func synchronize(_ value: String, into bar: ReaderSearchBar) {
+            guard bar.searchTextField.markedTextRange == nil, bar.text != value else { return }
+            bar.text = value
+            bar.updateCancelButton(animated: false)
+        }
+
+        func searchBarTextDidBeginEditing(_ searchBar: UISearchBar) {
+            parent.cancelFocus()
+            (searchBar as? ReaderSearchBar)?.updateCancelButton(animated: true)
+        }
+
+        func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
+            (searchBar as? ReaderSearchBar)?.updateCancelButton(animated: true)
+            // 输入法组词期间保留候选文本，不触发搜索或用旧关键词覆盖输入框。
+            guard searchBar.searchTextField.markedTextRange == nil else { return }
+            parent.text = searchText
+        }
+
+        func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
+            parent.cancelFocus()
+            searchBar.searchTextField.unmarkText()
+            stopEditing(searchBar)
+            parent.text = searchBar.text ?? ""
+            parent.onSubmit()
+        }
+
+        func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
+            parent.cancelFocus()
+            searchBar.text = nil
+            stopEditing(searchBar)
+            parent.text = ""
+        }
+
+        func searchBarTextDidEndEditing(_ searchBar: UISearchBar) {
+            (searchBar as? ReaderSearchBar)?.updateCancelButton(animated: true)
         }
     }
 }

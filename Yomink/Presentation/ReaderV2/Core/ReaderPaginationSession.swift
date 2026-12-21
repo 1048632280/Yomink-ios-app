@@ -4,6 +4,7 @@ import Foundation
 final class ReaderPaginationSession {
     private(set) var generation = 0
     private(set) var cache: [Int: ReaderDivisionResult] = [:]
+    private(set) var retainedLayout: (layout: ReaderLayout, size: CGSize)?
     var openingRecord: ReaderRecord?
     var openTask: Task<Void, Never>?
     var waitingChapter: Int?
@@ -39,8 +40,17 @@ final class ReaderPaginationSession {
         installLayout(results)
     }
 
+    // 试排期间保留当前缓存及其排版参数。连续调节时始终以最后成功显示的版式为准。
+    func prepareReflow(layout: ReaderLayout, size: CGSize) {
+        cancelAll()
+        if retainedLayout == nil, !cache.isEmpty {
+            retainedLayout = (layout, size)
+        }
+    }
+
     func installLayout(_ results: [Int: ReaderDivisionResult]) {
         cancelAll()
+        retainedLayout = nil
         cache = results
     }
 

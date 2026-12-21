@@ -48,6 +48,13 @@ enum BookExportService {
         url.resolvingSymlinksInPath().standardizedFileURL.path
     }
 
+    private struct InvalidContent: LocalizedError {
+        let title: String
+        var errorDescription: String? {
+            String(format: NSLocalizedString("library.export.invalidContent", comment: ""), title)
+        }
+    }
+
     struct ExportedFiles: Sendable {
         let urls: [URL]
         let directoryURL: URL
@@ -95,6 +102,11 @@ enum BookExportService {
                 isDirectory: false
             )
             try FileManager.default.copyItem(at: contentURL, to: destinationURL)
+            let values = try destinationURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            guard values.isRegularFile == true, values.isSymbolicLink != true,
+                  let size = values.fileSize, Int64(size) == book.fileSize else {
+                throw InvalidContent(title: book.title)
+            }
             return destinationURL
         }
         try Task.checkCancellation()

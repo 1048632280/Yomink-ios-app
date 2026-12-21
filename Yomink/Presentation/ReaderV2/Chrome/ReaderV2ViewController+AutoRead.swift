@@ -13,9 +13,14 @@ extension ReaderV2ViewController {
     func requestStartAutoReading() {
         guard isViewVisible, isApplicationActive, !sessionEnded, !isPreparingAutoRead,
               pagination.openingRecord == nil, pendingInitialRecord == nil,
+              (activeContainer as? ReaderPageContainer)?.isTransitioning != true,
               !isRestoringAutoReadMode, !autoReadController.isReading else { return }
         if let pendingModeRestoreRecord {
             restoreEntryPageMode(record: pendingModeRestoreRecord)
+            return
+        }
+        if pagination.retainedLayout != nil, let record = recordForCurrentPage() {
+            open(record: record) { [weak self] in self?.requestStartAutoReading() }
             return
         }
         clearTextSelection()
@@ -53,7 +58,7 @@ extension ReaderV2ViewController {
                 let chapterIndex = page.chapterIndex
                 let result = try await self.makeDivisionResult(forChapterAt: chapterIndex, pageSize: pageSize, returnsHeights: true)
                 try Task.checkCancellation()
-                guard self.canFinishAutoReadPreparation(generation: generation), !result.pages.isEmpty else { return }
+                guard self.canFinishAutoReadPreparation(generation: generation, from: page), !result.pages.isEmpty else { return }
                 guard result.pages.indices.contains(page.pageIndex) else { throw ReaderV2Error.pageUnavailable }
                 let model = self.makePageModel(chapterIndex: chapterIndex, pageIndex: page.pageIndex, result: result)
                 let insets = ReaderScrollContainer.readingInsets(in: self.view.bounds.size, layout: self.layout,
@@ -79,7 +84,7 @@ extension ReaderV2ViewController {
                     }
                 }
                 try Task.checkCancellation()
-                guard self.canFinishAutoReadPreparation(generation: generation) else { return }
+                guard self.canFinishAutoReadPreparation(generation: generation, from: page) else { return }
                 try self.installPreparedContainer(model: model, results: results, turnPageType: .verticalContinuous)
                 self.startAutoReadingIfPossible()
             } catch is CancellationError {
@@ -116,8 +121,9 @@ extension ReaderV2ViewController {
         updateSystemAppearance()
     }
 
-    private func canFinishAutoReadPreparation(generation: Int) -> Bool {
-        !Task.isCancelled && isPreparingAutoRead && pagination.generation == generation && isViewVisible && isApplicationActive
+    private func canFinishAutoReadPreparation(generation: Int, from page: ReaderPageModel) -> Bool {
+        currentPageModel == page && (activeContainer as? ReaderPageContainer)?.isTransitioning != true
+            && !Task.isCancelled && isPreparingAutoRead && pagination.generation == generation && isViewVisible && isApplicationActive
     }
 
     func cancelPendingAutoRead() {

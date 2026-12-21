@@ -2,18 +2,18 @@ import Combine
 import SwiftUI
 import UIKit
 
-struct ReadingSaveAlert: Identifiable {
-    let bookTitle: String
-    let failure: ReaderWriteQueue.FailedProgress
-    let favoriteError: String?
-    var id: UUID { failure.id }
-
+extension ReaderWriteQueue.SaveFailure {
     var message: String {
-        let progress = String(format: NSLocalizedString("reader.progress.saveFailed.message", comment: ""),
-                              bookTitle, failure.message)
-        guard let favoriteError else { return progress }
-        let favorite = NSLocalizedString("library.favorite.error.title", comment: "")
-        return "\(progress)\n\n\(favorite) · \(favoriteError)"
+        var lines = [progress.map {
+            String(format: NSLocalizedString("reader.progress.saveFailed.message", comment: ""), bookTitle, $0.message)
+        } ?? "《\(bookTitle)》"]
+        if let favoriteError {
+            lines.append(NSLocalizedString("library.favorite.error.title", comment: "") + " · " + favoriteError)
+        }
+        if let bookmarkError {
+            lines.append(NSLocalizedString("reader.bookmark.saveFailed", comment: "") + " · " + bookmarkError)
+        }
+        return lines.joined(separator: "\n\n")
     }
 }
 
@@ -24,7 +24,7 @@ struct LibraryView: View {
     @StateObject var viewModel = LibraryViewModel()
     @State var activeDrawer: LibraryDrawerSide?
     @State var activeReaderBook: Book?
-    @State var readingSaveAlert: ReadingSaveAlert?
+    @State var readingSaveAlert: ReaderWriteQueue.SaveFailure?
     @State var isImportPickerPresented = false
     @State var isBatchImportPickerPresented = false
     @State var isDrawerOpen = false
@@ -64,6 +64,7 @@ struct LibraryView: View {
             onRootReady: { navigation in
                 navigationAnchor.navigation = navigation
                 openPendingDestination()
+                presentReadingFailureIfNeeded()
             },
             onRootCovered: resetDrawerAfterPresentation,
             onNavigationBarHeightChange: { navigationBarHeight = $0 }
@@ -138,9 +139,14 @@ struct LibraryView: View {
             requestNavigation(.external(route))
         }
         .alert(item: $readingSaveAlert) { alert in
-            Alert(title: Text("reader.progress.saveFailed"), message: Text(verbatim: alert.message),
-                  primaryButton: .default(Text("reader.progress.retry")) { retryReadingProgress(alert) },
-                  secondaryButton: .cancel(Text("common.cancel")))
+            if let progress = alert.progress {
+                return Alert(title: Text("reader.progress.saveFailed"), message: Text(verbatim: alert.message),
+                    primaryButton: .default(Text("reader.progress.retry")) {
+                        retryReadingProgress(progress, title: alert.bookTitle)
+                    }, secondaryButton: .cancel(Text("common.cancel")))
+            }
+            return Alert(title: Text("reader.error.title"), message: Text(verbatim: alert.message),
+                         dismissButton: .default(Text("common.ok")))
         }
         .alert(
             viewModel.importErrorTitle,
@@ -161,17 +167,20 @@ struct LibraryView: View {
         }
         .onAppear {
             viewModel.setShelfVisible(isShelfAtFront)
+            presentReadingFailureIfNeeded()
             if UIApplication.shared.applicationState == .active { viewModel.resumeBatchImportIfNeeded() }
             else if UIApplication.shared.applicationState == .background { viewModel.batchImportDidEnterBackground() }
             else { viewModel.batchImportWillResignActive() }
         }
         .onChange(of: isShelfAtFront) { viewModel.setShelfVisible($0) }
+        .onChange(of: canReportReadingFailure) { if $0 { presentReadingFailureIfNeeded() } }
         .onChange(of: viewModel.batchRefreshRevision) { _ in reloadBooksIfReady(coalescingBatchUpdates: true) }
         // AppDelegate 窗口使用 UIKit 生命周期；不能依赖 SwiftUI Scene 的默认环境值。
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             viewModel.resumeBatchImportIfNeeded()
             resumeStartupReadingIfNeeded()
             openPendingDestination()
+            presentReadingFailureIfNeeded()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
             viewModel.batchImportWillResignActive()

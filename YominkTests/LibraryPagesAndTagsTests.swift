@@ -807,42 +807,65 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
     func testBookSearchTextFieldPreservesMarkedTextAndCancelsPendingFocus() async throws {
         var draft = ""
         var submittedKeywords: [String] = []
-        let controller = UIHostingController(rootView: FocusableSearchTextField(
-            text: Binding(get: { draft }, set: { draft = $0 }), placeholder: "搜索书籍", focusToken: 0,
-            isActive: true, onSubmit: { submittedKeywords.append(draft) }).frame(height: 44))
+        let controller = UIHostingController(rootView: BookSearchBar(
+            text: Binding(get: { draft }, set: { draft = $0 }), focusToken: 0,
+            isActive: true, cancelFocus: {}, onSubmit: { submittedKeywords.append(draft) })
+            .fixedSize(horizontal: false, vertical: true))
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = controller
         window.makeKeyAndVisible()
         defer { controller.view.endEditing(true); window.isHidden = true; window.rootViewController = nil }
-        func fields(_ view: UIView) -> [FocusableSearchTextField.SearchTextField] {
-            (view as? FocusableSearchTextField.SearchTextField).map { [$0] } ?? view.subviews.flatMap { fields($0) }
+        func fields(_ view: UIView) -> [ReaderSearchBar] {
+            (view as? ReaderSearchBar).map { [$0] } ?? view.subviews.flatMap { fields($0) }
         }
         try await waitForImportUI { !fields(controller.view).isEmpty }
-        let field = try XCTUnwrap(fields(controller.view).first)
-        let coordinator = try XCTUnwrap(field.delegate as? FocusableSearchTextField.Coordinator)
+        let bar = try XCTUnwrap(fields(controller.view).first)
+        let field = bar.searchTextField
+        let coordinator = try XCTUnwrap(bar.delegate as? BookSearchBar.Coordinator)
+        XCTAssertEqual(field.clearButtonMode, .whileEditing)
+        XCTAssertEqual(bar.searchFieldBackgroundImage(for: .normal)?.size.height, SearchFieldStyle.height)
         XCTAssertTrue(field.adjustsFontForContentSizeCategory)
         XCTAssertEqual(field.tintColor, UIColor(named: "AccentColor"))
-        XCTAssertTrue(field.becomeFirstResponder())
+        controller.view.layoutIfNeeded()
+        bar.layoutIfNeeded()
+        XCTAssertGreaterThanOrEqual(field.bounds.height, SearchFieldStyle.height - 1)
+        coordinator.requestFocus(bar)
+        try await waitForImportUI { field.isFirstResponder }
         field.setMarkedText("nvdi", selectedRange: NSRange(location: 4, length: 0))
         XCTAssertNotNil(field.markedTextRange)
-        coordinator.textDidChange(field)
-        field.synchronizeText("历史加载导致重绘")
+        coordinator.searchBar(bar, textDidChange: field.text ?? "")
+        coordinator.synchronize("历史加载导致重绘", into: bar)
         XCTAssertEqual(field.text, "nvdi")
         XCTAssertEqual(draft, "")
-        XCTAssertTrue(coordinator.textFieldShouldReturn(field))
+        coordinator.searchBarSearchButtonClicked(bar)
         XCTAssertNil(field.markedTextRange)
         XCTAssertFalse(field.isFirstResponder)
         XCTAssertEqual(draft, "nvdi")
         XCTAssertEqual(submittedKeywords, ["nvdi"], "组字中直接按搜索也必须先同步关键词再提交")
         XCTAssertTrue(field.becomeFirstResponder())
         field.text = "女帝"
-        coordinator.textDidChange(field)
+        coordinator.searchBar(bar, textDidChange: field.text ?? "")
         XCTAssertEqual(draft, "女帝")
-        XCTAssertTrue(coordinator.textFieldShouldReturn(field))
+        coordinator.searchBarSearchButtonClicked(bar)
         XCTAssertFalse(field.isFirstResponder)
         XCTAssertEqual(submittedKeywords, ["nvdi", "女帝"])
-        field.focusWhenReady()
-        field.isSearchActive = false
+        XCTAssertTrue(field.becomeFirstResponder())
+        coordinator.searchBarTextDidBeginEditing(bar)
+        XCTAssertTrue(bar.showsCancelButton)
+        bar.text = ""
+        coordinator.searchBar(bar, textDidChange: "")
+        XCTAssertEqual(draft, "")
+        XCTAssertTrue(field.isFirstResponder)
+        XCTAssertFalse(bar.showsCancelButton)
+        bar.text = "不记录"
+        coordinator.searchBar(bar, textDidChange: "不记录")
+        coordinator.searchBarCancelButtonClicked(bar)
+        XCTAssertEqual(draft, "")
+        XCTAssertFalse(field.isFirstResponder)
+        XCTAssertFalse(bar.showsCancelButton)
+        XCTAssertEqual(submittedKeywords, ["nvdi", "女帝"])
+        coordinator.requestFocus(bar)
+        coordinator.stopEditing(bar)
         for _ in 0..<20 { await Task.yield() }
         XCTAssertFalse(field.isFirstResponder, "离场后不得被队列内的聚焦回调唤起")
     }

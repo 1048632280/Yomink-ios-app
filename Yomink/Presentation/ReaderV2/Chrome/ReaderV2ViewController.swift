@@ -116,7 +116,6 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     deinit {
         loadTask?.cancel()
         saveTask?.cancel()
-        bookmarkTask?.cancel()
         NotificationCenter.default.removeObserver(self)
         let autoReadController = autoReadController
         let appearance = systemAppearanceController
@@ -211,7 +210,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        presentFavoriteFailureIfNeeded()
+        presentWriteFailureIfNeeded()
         rememberReaderNavigation()
         DispatchQueue.main.async { [weak self] in self?.presentSettingsSaveErrorIfNeeded() }
         // 返回真正完成后再收回底层菜单；取消侧滑不会进入这里，菜单保持原来的展开状态。
@@ -267,10 +266,10 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         rememberReaderNavigation()
         let previousLayout = layout
         layout = resolvedReaderLayout()
-        if previousLayout != layout {
+        reopenIfPaginationSizeChanged(previousLayout: previousLayout)
+        if previousLayout != layout, pagination.retainedLayout == nil {
             activeContainer?.updateWidgetLayout(layout)
         }
-        reopenIfPaginationSizeChanged()
         openPendingInitialRecordIfPossible()
     }
 

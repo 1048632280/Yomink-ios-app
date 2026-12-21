@@ -172,6 +172,7 @@ extension ReaderV2ViewController {
             ? ReaderTurnPageType.verticalContinuous
             : ReaderThemeManager.turnPageType(from: normalizedSettings)
         if !autoReadController.isReading, activeTurnPageType != targetTurnPageType, let currentRecord {
+            pagination.prepareReflow(layout: previousLayout, size: lastPaginationSize)
             if persists { settingsModel?.changeNormalized(normalizedSettings) }
             restoreEntryPageMode(record: currentRecord)
             return
@@ -188,9 +189,10 @@ extension ReaderV2ViewController {
         let changesPageBounds = activeTurnPageType != .verticalContinuous
             && previousLayout.contentRect(in: view.bounds) != layout.contentRect(in: view.bounds)
         if needsRepagination || changesPageBounds {
+            pagination.prepareReflow(layout: previousLayout, size: lastPaginationSize)
             lastPaginationSize = currentPaginationSize() ?? .zero
             reopenCurrentPageAfterSettingsChange(record: currentRecord)
-        } else if layout != previousLayout {
+        } else if layout != previousLayout, pagination.retainedLayout == nil {
             activeContainer?.updateWidgetLayout(layout)
         }
     }
@@ -217,7 +219,6 @@ extension ReaderV2ViewController {
     }
 
     private func reopenCurrentPageAfterSettingsChange(record: ReaderRecord?) {
-        pagination.invalidateLayout()
         guard let record else { return }
         if currentPaginationSize() == nil {
             pendingInitialRecord = record

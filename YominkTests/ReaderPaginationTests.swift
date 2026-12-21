@@ -67,6 +67,65 @@ final class ReaderPaginationTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testBookmarkWriteSurvivesReaderReleaseAndReopenWaitsForCommit() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: base)
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let chapters = try await base.fetchChapters(bookID: book.id)
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: base, bookmarkCreateGate: gate)
+        @MainActor func makeReader() -> ReaderV2ViewController {
+            ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: delayed,
+                onClose: {}, onStatusBarHiddenChange: { _ in })
+        }
+        weak var released: ReaderV2ViewController?
+        do {
+            let first = makeReader()
+            released = first
+            first.progressBridge = ReaderProgressBridge(book: book, chapters: chapters)
+            first.currentPageModel = ReaderPageModel(chapterCount: chapters.count, chapterIndex: 0,
+                pageCount: 1, pageIndex: 0, chapterProgress: 0, originalByteOffset: 0)
+            first.toggleBookmark()
+            try await waitForReviewGate(gate)
+            first.endSession()
+        }
+        try await waitForImportUI { released == nil }
+        let reopened = makeReader()
+        reopened.loadViewIfNeeded()
+        defer { reopened.endSession() }
+        await gate.release()
+        await reopened.loadTask?.value
+        let saved = try await base.fetchBookmarks(bookID: book.id)
+        XCTAssertEqual(saved.count, 1)
+        XCTAssertEqual(reopened.bookmarks.map(\.id), saved.map(\.id))
+    }
+
+    @MainActor
+    func testShelfCollectsFailuresAcrossBooksAndDropsResolvedOrDeletedEntries() async throws {
+        let queue = ReaderWriteQueue()
+        let a = UUID(), b = UUID()
+        let error = NSError(domain: "测试", code: 1)
+        await queue.save(.bookmark, bookID: a) { throw error }.value
+        await queue.save(.favorite, bookID: a) { throw error }.value
+        await queue.collectFailures(bookID: a, title: "前一本")
+        await queue.save(.favorite, bookID: b) { throw error }.value
+        await queue.collectFailures(bookID: b, title: "后一本")
+        await queue.save(.favorite, bookID: b) {}.value
+        let report = try XCTUnwrap(queue.takeNextFailure())
+        XCTAssertEqual(report.bookTitle, "前一本")
+        XCTAssertNotNil(report.bookmarkError)
+        XCTAssertNotNil(report.favoriteError)
+        XCTAssertNil(report.progress)
+        XCTAssertNil(queue.takeNextFailure())
+        await queue.save(.bookmark, bookID: a) { throw error }.value
+        await queue.collectFailures(bookID: a, title: "待删除")
+        queue.discardDeletedBooks([a])
+        XCTAssertNil(queue.takeNextFailure())
+    }
+
+    @MainActor
     func testShelfWaitsForFavoriteAfterReaderIsReleased() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
@@ -81,10 +140,10 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         try await waitForReviewGate(gate)
         reader?.endSession()
         reader = nil
-        let pending = Task { await repository.readerWrites.waitForFavorite(bookID: book.id) }
+        let pending = Task { await repository.readerWrites.wait(for: .favorite, bookID: book.id) }
         await gate.release()
         await pending.value
-        let error = repository.readerWrites.takeFavoriteFailure(bookID: book.id)
+        let error = repository.readerWrites.takeFailure(.favorite, bookID: book.id)
         XCTAssertNil(error)
         let books = try await repository.fetchBooks(scope: .favorites, sortOrder: .importedAt)
         XCTAssertEqual(books.map(\.id), [book.id])
@@ -206,10 +265,15 @@ final class ReaderPaginationTests: ReaderV2TestCase {
         let failure = try XCTUnwrap(queue.failedProgress[book.id])
         XCTAssertEqual(failure.progress, moved)
         XCTAssertNil(failure.openedAt)
-        let alert = ReadingSaveAlert(bookTitle: book.title, failure: failure, favoriteError: "收藏写入错误")
+        await queue.save(.favorite, bookID: book.id) {
+            throw NSError(domain: "收藏", code: 1, userInfo: [NSLocalizedDescriptionKey: "收藏写入错误"])
+        }.value
+        await queue.collectFailures(bookID: book.id, title: book.title)
+        let alert = try XCTUnwrap(queue.takeNextFailure())
         XCTAssertTrue(alert.message.contains(failure.message))
         XCTAssertTrue(alert.message.contains("收藏写入错误"))
-        XCTAssertEqual(alert.id, failure.id)
+        XCTAssertEqual(alert.progress?.id, failure.id)
+        XCTAssertNil(queue.takeNextFailure())
         try await database.writer.write { db in try db.execute(sql: "DROP TRIGGER reject_progress") }
         await queue.retry(failure, repository: repository)
         XCTAssertNil(queue.failedProgress[book.id])

@@ -381,7 +381,7 @@ final class ImportService {
         return try result.get()
     }
 
-    fileprivate static func contentHashForReadableFile(at url: URL) async throws -> String {
+    fileprivate static func contentHashForReadableFile(at url: URL, expectedSize: Int64) async throws -> String {
         return try await Self.runInBackground(priority: .utility) {
             let data: Data
             do {
@@ -389,6 +389,7 @@ final class ImportService {
             } catch {
                 throw ImportError.cannotReadFile
             }
+            guard Int64(data.count) == expectedSize else { throw ImportError.cannotReadFile }
             return Self.sha256Hex(for: data)
         }
     }
@@ -505,7 +506,7 @@ private actor ImportContentHashIndex {
     }
 
     private var conflicts: [String: Set<UUID>] = [:]
-    private var unreadable: [UUID: URL] = [:]
+    private var unreadable: [UUID: (url: URL, size: Int64)] = [:]
 
     // 同一本旧书可能没有可写入的唯一哈希。持有者被删除后只提升该哈希的候选书。
     func existingBook(for hash: String) async throws -> Book? {
@@ -541,13 +542,13 @@ private actor ImportContentHashIndex {
                 if !prepared {
                     for book in try await repository.fetchBooksMissingContentHash() {
                         if let url = try? fileStore.url(forRelativePath: book.sourcePath) {
-                            unreadable[book.id] = url
+                            unreadable[book.id] = (url, book.fileSize)
                         }
                     }
                 }
-                for (id, url) in unreadable {
+                for (id, file) in unreadable {
                     let hash: String
-                    do { hash = try await ImportService.contentHashForReadableFile(at: url) }
+                    do { hash = try await ImportService.contentHashForReadableFile(at: file.url, expectedSize: file.size) }
                     catch { continue }
                     if try await repository.saveBookContentHash(id: id, contentHash: hash) == false {
                         conflicts[hash, default: []].insert(id)

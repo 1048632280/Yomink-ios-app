@@ -48,6 +48,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
     private var nextScanPosition = SearchPosition.start
     private var state: SearchState = .idle
     private var isClearingSearchTextForCancel = false
+    private var didFocusSearch = false
     private var scannedChapterCache: SearchChapterCache?
 
     private struct SearchResultSection {
@@ -105,6 +106,12 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         configureViews()
         updateFooter()
         applyInitialKeywordIfNeeded()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard !didFocusSearch else { return }
+        didFocusSearch = searchBar.becomeFirstResponder()
     }
 
     override func viewDidLayoutSubviews() {
@@ -357,12 +364,12 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
     }
 
     func searchBarTextDidBeginEditing(_ searchBar: UISearchBar) {
-        updateSearchCancelButton(animated: true)
+        self.searchBar.updateCancelButton(animated: true)
     }
 
     func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
         keyword = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        updateSearchCancelButton(animated: true)
+        self.searchBar.updateCancelButton(animated: true)
         guard !isClearingSearchTextForCancel else {
             return
         }
@@ -371,7 +378,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
 
     func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
         searchBar.resignFirstResponder()
-        updateSearchCancelButton(animated: true)
+        self.searchBar.updateCancelButton(animated: true)
     }
 
     func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
@@ -380,12 +387,12 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         searchBar.text = nil
         isClearingSearchTextForCancel = false
         searchBar.resignFirstResponder()
-        updateSearchCancelButton(animated: true)
+        self.searchBar.updateCancelButton(animated: true)
         restartSearch()
     }
 
     func searchBarTextDidEndEditing(_ searchBar: UISearchBar) {
-        updateSearchCancelButton(animated: true)
+        self.searchBar.updateCancelButton(animated: true)
     }
 
     private func restartSearch(debounced: Bool = false) {
@@ -486,13 +493,6 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
                 }
             }
         }
-    }
-
-    private func updateSearchCancelButton(animated: Bool) {
-        searchBar.setShowsCancelButton(
-            searchBar.isFirstResponder && !(searchBar.text ?? "").isEmpty,
-            animated: animated
-        )
     }
 
     private func appendResults(_ results: [ReaderSearchResult]) {

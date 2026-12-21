@@ -37,6 +37,7 @@ struct ModuleReviewRepository: LibraryRepository {
     var groupOrderGate: ModuleReviewGate? = nil
     var groupOrderAttempts: StartupSettingsReads? = nil
     var groupWriteEvents: GroupWriteEvents? = nil
+    var bookmarkCreateGate: ModuleReviewGate? = nil
     var bookmarkReadGate: ModuleReviewGate? = nil
     var bookmarkReadAttempts: TagLoadAttempts? = nil
     var filterDeleteGate: ModuleReviewGate? = nil
@@ -233,6 +234,8 @@ struct ModuleReviewRepository: LibraryRepository {
     }
 
     func createBookmark(bookID: UUID, chapterID: UUID?, offset: Int, replacementOffset: Int, preview: String) async throws -> Bookmark {
+        await bookmarkCreateGate?.wait()
+        try Task.checkCancellation()
         return try await base.createBookmark(bookID: bookID, chapterID: chapterID, offset: offset, replacementOffset: replacementOffset, preview: preview)
     }
 

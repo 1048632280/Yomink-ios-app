@@ -10,7 +10,7 @@ final class ReaderFilterRulesViewController: UITableViewController {
     private var rules: [TextFilterRule]
     private let prepareChange: @MainActor ([TextFilterRule]) async throws -> ApplyRules
     private var didShowInitialRuleEditor = false
-    private var isSaving = false
+    private var isSaving: Bool { repository.readerWrites.isSavingFilters(bookID: bookID) }
 
     init(
         bookID: UUID,
@@ -113,6 +113,11 @@ final class ReaderFilterRulesViewController: UITableViewController {
             Task {
                 defer { self.setSaving(false) }
                 do {
+                    try await self.refreshRules()
+                    guard self.rules.contains(where: { $0.id == ruleID }) else {
+                        completion(false)
+                        return
+                    }
                     let remaining = self.rules.reversed().filter { $0.id != ruleID }
                     let apply = try await self.prepareChange(remaining)
                     try await self.repository.deleteFilterRule(id: ruleID)
@@ -141,11 +146,27 @@ final class ReaderFilterRulesViewController: UITableViewController {
     }
 
     private func setSaving(_ saving: Bool) {
-        isSaving = saving
+        if saving { repository.readerWrites.beginFilterChange(bookID: bookID) }
+        else { repository.readerWrites.endFilterChange(bookID: bookID) }
         navigationItem.rightBarButtonItem?.isEnabled = !saving
+        navigationItem.leftBarButtonItem?.isEnabled = !saving
+        navigationItem.setHidesBackButton(saving, animated: false)
+        if navigationController?.viewControllers.first === self {
+            navigationController?.isModalInPresentation = saving
+        }
+    }
+
+    // 试排、写入和应用共用同一份最新规则，旧页面只按规则 ID 定位操作目标。
+    private func refreshRules() async throws {
+        let latest = try await repository.fetchFilterRules(bookID: bookID)
+        guard !rules.reversed().elementsEqual(latest) else { return }
+        rules = Array(latest.reversed())
+        tableView.reloadData()
+        updateEmptyState()
     }
 
     @objc private func closeButtonTapped() {
+        guard !isSaving else { return }
         readerPopOrDismiss(animated: true)
     }
 
@@ -216,6 +237,7 @@ final class ReaderFilterRulesViewController: UITableViewController {
         setSaving(true)
         defer { setSaving(false) }
 
+        try await refreshRules()
         var candidates = rules
         let index: Int
         if let rule {

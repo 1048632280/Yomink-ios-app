@@ -410,15 +410,13 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         XCTAssertEqual(table.numberOfRows(inSection: 0), 0)
         // B 的旧行号已越界，再点同一个动作也只能安全拒绝。
         b.handler(b, UIView()) { XCTAssertFalse($0) }
-        var persisted = try await repository.fetchBookmarks(bookID: book.id)
-        for _ in 0..<200 {
-            if !persisted.contains(where: { $0.id == succeeded.id }) { break }
-            try await Task.sleep(nanoseconds: 10_000_000)
-            persisted = try await repository.fetchBookmarks(bookID: book.id)
-        }
-        XCTAssertFalse(persisted.contains { $0.id == succeeded.id })
-        try await waitForImportUI { latest?.map(\.id) == [failed.id] }
+        let pending = try await repository.fetchBookmarks(bookID: book.id)
+        XCTAssertTrue(pending.contains { $0.id == succeeded.id }, "同一本书的写入应按提交顺序完成")
         await gate.release()
+        await repository.readerWrites.wait(for: .bookmark, bookID: book.id)
+        let persisted = try await repository.fetchBookmarks(bookID: book.id)
+        XCTAssertEqual(persisted.map(\.id), [failed.id])
+        try await waitForImportUI { latest?.map(\.id) == [failed.id] }
         try await waitForImportUI { table.numberOfRows(inSection: 0) == 1 }
         XCTAssertEqual(latest?.map(\.id), [failed.id])
     }
@@ -498,6 +496,11 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
             var completions: [Bool] = []
             action.handler(action, UIView()) { completions.append($0) }
             try await waitForReviewGate(gate)
+            let reopened = ReaderFilterRulesViewController(bookID: book.id, repository: delayed,
+                rules: [first, second], prepareChange: { _ in { updates.append($0) } })
+            try await reopened.saveRule(nil, source: "并发", replacement: nil)
+            XCTAssertTrue(updates.isEmpty)
+            XCTAssertTrue(controller.navigationItem.hidesBackButton)
             action.handler(action, UIView()) { completions.append($0) }
             XCTAssertEqual(completions, [false])
             XCTAssertNil(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: path))
@@ -506,6 +509,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
             XCTAssertEqual(table.numberOfRows(inSection: 0), 2)
             await gate.release()
             try await waitForImportUI { completions.count == 2 }
+            XCTAssertFalse(controller.navigationItem.hidesBackButton)
             let attempts = await gate.entries
             XCTAssertEqual(attempts, 1)
             if fails {
@@ -524,6 +528,8 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
                 try await waitForImportUI { table.numberOfRows(inSection: 0) == 0 }
                 XCTAssertEqual(updates.last?.count, 0)
                 XCTAssertNotNil(table.backgroundView)
+                try await reopened.saveRule(nil, source: "新规则", replacement: nil)
+                XCTAssertEqual(updates.last?.map(\.source), ["新规则"], "旧页面提交前必须重新读取规则")
             }
         }
     }
@@ -537,20 +543,35 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
             repository: PreviewLibraryRepository(), chapters: fixture.chapters,
             selectedChapterIndex: 0, onBookmarksChanged: { _ in }, onSelect: { selections.append($0) }
         )
-        controller.loadViewIfNeeded()
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
         let table = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UITableView }.first)
         XCTAssertNil(table.tableHeaderView)
-        let search = try XCTUnwrap(controller.view.subviews.flatMap(\.subviews).compactMap { $0 as? UISearchBar }.first)
+        let search = try XCTUnwrap(controller.view.subviews.flatMap(\.subviews).compactMap { $0 as? ReaderSearchBar }.first)
+        XCTAssertFalse(search.searchTextField.isFirstResponder)
+        XCTAssertTrue(search.searchTextField.becomeFirstResponder())
+        search.searchTextField.setMarkedText("zhang", selectedRange: NSRange(location: 5, length: 0))
+        XCTAssertNotNil(search.searchTextField.markedTextRange)
+        controller.tableView(table, didSelectRowAt: IndexPath(row: 0, section: 0))
+        XCTAssertTrue(selections.isEmpty, "组词期间不能跳转到旧章节")
+        search.searchTextField.unmarkText()
+        search.text = fixture.chapters[1].title
         controller.searchBar(search, textDidChange: fixture.chapters[1].title)
+        controller.tableView(table, didSelectRowAt: IndexPath(row: 0, section: 0))
+        XCTAssertTrue(selections.isEmpty, "不能在防抖期间选中旧结果")
         try await waitForImportUI { controller.tableView(table, numberOfRowsInSection: 0) == 1 }
         XCTAssertEqual(controller.tableView(table, numberOfRowsInSection: 0), 1)
         let cell = controller.tableView(table, cellForRowAt: IndexPath(row: 0, section: 0))
         XCTAssertEqual(cell.textLabel?.text, "2.\(fixture.chapters[1].title)")
         let first = IndexPath(row: 0, section: 0)
         controller.tableView(table, didSelectRowAt: first)
+        search.text = ""
         controller.searchBar(search, textDidChange: "")
         XCTAssertEqual(controller.tableView(table, numberOfRowsInSection: 0), fixture.chapters.count)
         controller.tableView(table, didSelectRowAt: first)
+        search.text = fixture.chapters[1].title
         controller.searchBar(search, textDidChange: fixture.chapters[1].title)
         try await waitForImportUI { controller.tableView(table, numberOfRowsInSection: 0) == 1 }
         controller.tableView(table, didSelectRowAt: first)
@@ -1067,9 +1088,10 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         controller.view.layoutIfNeeded()
         let bar = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UISearchBar }.first)
         let table = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UITableView }.first)
+        try await waitForImportUI { bar.searchTextField.isFirstResponder }
         bar.text = "目标"
         controller.searchBar(bar, textDidChange: "目标")
-        bar.searchTextField.becomeFirstResponder()
+        XCTAssertTrue(bar.showsCancelButton)
         bar.searchTextField.setMarkedText("mubiao", selectedRange: NSRange(location: 6, length: 0))
         XCTAssertNotNil(bar.searchTextField.markedTextRange)
         controller.searchBar(bar, textDidChange: "mubiao")
@@ -1661,13 +1683,22 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let equivalent = try apply("é", [("e\u{301}", "A")])
         XCTAssertEqual(equivalent.displayText, "A")
         XCTAssertEqual(equivalent.originalByteOffsetsByUTF16Index, [0, 2])
+        let flag = try apply("🇨X🇳", [("X", nil), ("🇨🇳", "中国")])
+        XCTAssertEqual(flag.displayText, "中国")
+        XCTAssertEqual(flag.originalByteOffsetsByUTF16Index, [0, 0, 9])
+        let regrouped = try apply("🇨X🇳🇺🇸", [("X", nil), ("🇺🇸", "美")])
+        XCTAssertEqual(regrouped.displayText, "🇨🇳美")
+        XCTAssertEqual(regrouped.originalByteOffsetsByUTF16Index, [0, 0, 0, 0, 5, 17])
+        let accented = try apply("eX", [("X", "\u{301}"), ("é", "音")])
+        XCTAssertEqual(accented.displayText, "音")
+        XCTAssertEqual(accented.originalByteOffsetsByUTF16Index, [0, 2])
         let unsplittable = try apply("👨‍👩‍👧‍👦", [("👨", nil)])
         XCTAssertEqual(unsplittable.displayText, "👨‍👩‍👧‍👦")
     }
 
-    func testFilterOptimizationMatchesLegacyTextAndEveryOffset() throws {
-        // 保留旧算法仅作为测试判定基准，对比原始字节及每个 UTF-16 位置，而不只比较显示文本。
-        func legacy(_ text: String, _ rules: [TextFilterRule]) -> FilteredReaderText {
+    func testFilterMatchesReferenceTextAndEveryOffset() throws {
+        // 独立按原文范围逐字匹配，每轮重新按完整字符分段。
+        func reference(_ text: String, _ rules: [TextFilterRule]) -> FilteredReaderText {
             var byteOffset = 0
             var values: [(text: String, start: Int, end: Int)] = text.map {
                 let value = String($0)
@@ -1691,13 +1722,18 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
                         index += 1
                     }
                 }
-                values = result
+                let spans = result.flatMap { Array(repeating: ($0.start, $0.end), count: $0.text.utf8.count) }
+                var cursor = 0
+                values = result.map(\.text).joined().map { character in
+                    let start = spans[cursor].0
+                    cursor += character.utf8.count
+                    return (String(character), start, spans[cursor - 1].1)
+                }
             }
             var offsets = values.flatMap { value in Array(repeating: value.start, count: value.text.utf16.count) }
             offsets.append(values.last?.end ?? byteOffset)
             return FilteredReaderText(displayText: values.map(\.text).joined(), originalByteOffsetsByUTF16Index: offsets)
         }
-        // 对比完整字符的顺序替换；不要求替换出孤立组合标记后继续按旧字符片段匹配。
         let sources = ["", "A", "B", "AB", "广告", "提示", "唐三", "🙂", "👨", "👨‍👩‍👧‍👦", "é", "e\u{301}", "\r", "\n", "\r\n"]
         let replacements: [String?] = [nil, "", "提示", "AB", "🙂", "e\u{301}", "\r", "\n"]
         let texts = ["", "ABC", "ABABABA", "唐广告三广告", "é e\u{301}🙂👨‍👩‍👧‍👦", "A\r\nB\n", "eX", "👨X👩"]
@@ -1713,7 +1749,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
                 TextFilterRule(id: UUID(), bookID: UUID(), source: sources[next(sources.count)],
                                replacement: replacements[next(replacements.count)], createdAt: Date())
             }
-            let expected = legacy(text, rules)
+            let expected = reference(text, rules)
             let actual = try ReaderTextFilter.apply(rules: rules, to: text)
             XCTAssertEqual(Array(actual.displayText.utf8), Array(expected.displayText.utf8), "case \(iteration)")
             XCTAssertEqual(actual.originalByteOffsetsByUTF16Index, expected.originalByteOffsetsByUTF16Index, "case \(iteration)")
@@ -1723,7 +1759,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         }
         let large = String(repeating: "正文🙂e\u{301}。\n", count: 4_000)
         let actual = try ReaderTextFilter.apply(rules: noMatches, to: large)
-        let expected = legacy(large, noMatches)
+        let expected = reference(large, noMatches)
         XCTAssertEqual(Array(actual.displayText.utf8), Array(expected.displayText.utf8))
         XCTAssertEqual(actual.originalByteOffsetsByUTF16Index, expected.originalByteOffsetsByUTF16Index)
     }

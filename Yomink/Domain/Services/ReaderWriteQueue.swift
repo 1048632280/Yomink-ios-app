@@ -12,10 +12,26 @@ final class ReaderWriteQueue {
         let message: String
     }
 
+    struct SaveFailure: Identifiable {
+        let id = UUID()
+        let bookTitle: String
+        let progress: FailedProgress?
+        let favoriteError: String?
+        let bookmarkError: String?
+    }
+
+    enum Change: Hashable { case favorite, bookmark }
+    private struct WriteKey: Hashable {
+        let bookID: UUID
+        let change: Change
+    }
+
     fileprivate var progress: [UUID: Task<Void, Error>] = [:]
     fileprivate(set) var failedProgress: [UUID: FailedProgress] = [:]
-    private var favorites: [UUID: (id: UUID, task: Task<Void, Never>)] = [:]
-    private var favoriteFailures: [UUID: Error] = [:]
+    private var writes: [WriteKey: (id: UUID, task: Task<Void, Never>)] = [:]
+    private var errors: [WriteKey: Error] = [:]
+    private var pendingReports: [(id: UUID, title: String)] = []
+    var hasPendingReports: Bool { !pendingReports.isEmpty }
 
     // 离场时保留最后一份未写入的位置；新会话或新快照接手后，不再接受旧提示的重试。
     func retry(_ failure: FailedProgress, repository: any ReadingRepository) async {
@@ -25,27 +41,93 @@ final class ReaderWriteQueue {
         _ = await writer.save(failure.progress).result
     }
 
-    func saveFavorite(bookID: UUID, operation: @escaping @MainActor () async -> Error?) -> Task<Void, Never> {
-        let previous = favorites[bookID]?.task
+    @discardableResult
+    func save(
+        _ change: Change, bookID: UUID, onFailure: (@MainActor () -> Void)? = nil,
+        operation: @escaping @MainActor () async throws -> Void
+    ) -> Task<Void, Never> {
+        let key = WriteKey(bookID: bookID, change: change)
+        let previous = writes[key]?.task
         let id = UUID()
         let task = Task {
             await previous?.value
-            let error = await operation()
-            if favorites[bookID]?.id == id {
-                favoriteFailures[bookID] = error
-                favorites[bookID] = nil
+            do {
+                try await operation()
+                if change == .favorite { errors[key] = nil }
+            } catch {
+                // 不同书签的操作相互独立，后一次成功不能掩盖另一个书签的失败。
+                if writes[key] != nil {
+                    errors[key] = error
+                    onFailure?()
+                }
             }
+            if writes[key]?.id == id { writes[key] = nil }
         }
-        favorites[bookID] = (id, task)
+        writes[key] = (id, task)
         return task
     }
 
-    func waitForFavorite(bookID: UUID) async {
-        while let task = favorites[bookID]?.task { await task.value }
+    func wait(for change: Change, bookID: UUID) async {
+        let key = WriteKey(bookID: bookID, change: change)
+        while let task = writes[key]?.task { await task.value }
     }
 
-    func takeFavoriteFailure(bookID: UUID) -> Error? {
-        return favoriteFailures.removeValue(forKey: bookID)
+    func takeFailure(_ change: Change, bookID: UUID) -> Error? {
+        errors.removeValue(forKey: WriteKey(bookID: bookID, change: change))
+    }
+
+    // 离开阅读器后独立于导航会话等待。这里只登记书籍，展示时再读取尚未解决的失败。
+    func collectFailures(bookID: UUID, title: String) async {
+        await wait(for: .favorite, bookID: bookID)
+        await wait(for: .bookmark, bookID: bookID)
+        while let task = progress[bookID] { _ = await task.result }
+        guard failedProgress[bookID] != nil || errors.keys.contains(where: { $0.bookID == bookID }) else { return }
+        if !pendingReports.contains(where: { $0.id == bookID }) { pendingReports.append((bookID, title)) }
+    }
+
+    func takeNextFailure() -> SaveFailure? {
+        while let index = pendingReports.firstIndex(where: { report in
+            progress[report.id] == nil && !writes.keys.contains { $0.bookID == report.id }
+        }) {
+            let book = pendingReports.remove(at: index)
+            let progress = failedProgress[book.id]
+            let favorite = takeFailure(.favorite, bookID: book.id)
+            let bookmark = takeFailure(.bookmark, bookID: book.id)
+            if progress != nil || favorite != nil || bookmark != nil {
+                return SaveFailure(bookTitle: book.title, progress: progress,
+                    favoriteError: favorite?.localizedDescription, bookmarkError: bookmark?.localizedDescription)
+            }
+        }
+        return nil
+    }
+
+    func discardDeletedBooks(_ ids: Set<UUID>) {
+        pendingReports.removeAll { ids.contains($0.id) }
+        errors = errors.filter { !ids.contains($0.key.bookID) }
+        writes = writes.filter { !ids.contains($0.key.bookID) }
+        for id in ids {
+            sessions.removeValue(forKey: id)?.writer?.superseded = true
+            progress[id] = nil
+            failedProgress[id] = nil
+        }
+    }
+
+    private var filterWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
+
+    func isSavingFilters(bookID: UUID) -> Bool { filterWaiters[bookID] != nil }
+
+    func beginFilterChange(bookID: UUID) {
+        filterWaiters[bookID] = []
+    }
+
+    func endFilterChange(bookID: UUID) {
+        for waiter in filterWaiters.removeValue(forKey: bookID) ?? [] { waiter.resume() }
+    }
+
+    func waitForFilterChange(bookID: UUID) async {
+        while isSavingFilters(bookID: bookID) {
+            await withCheckedContinuation { filterWaiters[bookID]?.append($0) }
+        }
     }
 
     fileprivate var sessions: [UUID: Session] = [:]
@@ -93,7 +175,7 @@ final class ReaderWriteQueue {
 @MainActor
 final class ReaderProgressWriter {
     private let repository: any ReadingRepository
-    private var superseded = false
+    fileprivate var superseded = false
     private let openedAt: Date?
     private var lastSavedProgress: ReadingProgress?
     private var pending: Task<Void, Error>?

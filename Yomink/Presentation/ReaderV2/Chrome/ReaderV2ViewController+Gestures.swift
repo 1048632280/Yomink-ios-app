@@ -224,8 +224,9 @@ extension ReaderV2ViewController {
     func pageTurnCompleted(to pageModel: ReaderPageModel) {
         guard !sessionEnded, pagination.openingRecord == nil, pagination.cache[pageModel.chapterIndex] != nil else { return }
         // 翻页手势提交后，即使再滑回原页也不能执行先前的点按。保留共用的邻章预读。
-        if activeTurnPageType != .verticalContinuous, !isPreparingAutoRead {
-            pagination.openTask?.cancel()
+        if activeTurnPageType != .verticalContinuous {
+            if isPreparingAutoRead { cancelPendingAutoRead() }
+            else { pagination.openTask?.cancel() }
         }
         clearTextSelection()
         if !autoReadController.isReading {

@@ -64,7 +64,8 @@ extension ReaderV2ViewController {
         let repository = repository
         let bookID = book.id
         menuView.setBookmarkButtonEnabled(false)
-        bookmarkTask = Task { [weak self] in
+        bookmarkTask = repository.readerWrites.save(.bookmark, bookID: bookID,
+            onFailure: { [weak self] in self?.presentWriteFailureIfNeeded() }) { [weak self] in
             defer {
                 self?.bookmarkTask = nil
                 if let self, !self.sessionEnded {
@@ -72,23 +73,17 @@ extension ReaderV2ViewController {
                     self.updateBookmarkState()
                 }
             }
-            do {
-                if let removing {
-                    try await repository.deleteBookmark(id: removing.id)
-                    self?.bookmarks.removeAll { $0.id == removing.id }
-                } else {
-                    let bookmark = try await repository.createBookmark(
-                        bookID: bookID, chapterID: chapterID, offset: Int(progress.chapterOffset),
-                        replacementOffset: progress.replacementOffset, preview: preview
-                    )
-                    guard let self else { return }
-                    self.bookmarks.removeAll { $0.id == bookmark.id }
-                    self.bookmarks.insert(bookmark, at: 0)
-                }
-            } catch is CancellationError {
-            } catch {
-                readerV2Logger.error("ReaderV2 bookmark update failed: \(error.localizedDescription, privacy: .public)")
-                if let self, !self.sessionEnded { self.showError(error) }
+            if let removing {
+                try await repository.deleteBookmark(id: removing.id)
+                if let self, !self.sessionEnded { self.bookmarks.removeAll { $0.id == removing.id } }
+            } else {
+                let bookmark = try await repository.createBookmark(
+                    bookID: bookID, chapterID: chapterID, offset: Int(progress.chapterOffset),
+                    replacementOffset: progress.replacementOffset, preview: preview
+                )
+                guard let self, !self.sessionEnded else { return }
+                self.bookmarks.removeAll { $0.id == bookmark.id }
+                self.bookmarks.insert(bookmark, at: 0)
             }
         }
     }
@@ -100,7 +95,7 @@ extension ReaderV2ViewController {
         let bookID = book.id
         menuView.setFavoriteButtonEnabled(false)
         favoriteTask = Task { [weak self] in
-            await repository.readerWrites.waitForFavorite(bookID: bookID)
+            await repository.readerWrites.wait(for: .favorite, bookID: bookID)
             guard let self, !self.sessionEnded else { return }
             defer {
                 self.favoriteTask = nil
@@ -111,16 +106,22 @@ extension ReaderV2ViewController {
                 guard !self.sessionEnded else { return }
                 self.book.favoriteAt = date
                 self.updateFavoriteState()
-                self.presentFavoriteFailureIfNeeded()
+                self.presentWriteFailureIfNeeded()
             } catch {
                 if !self.sessionEnded { self.showError(error) }
             }
         }
     }
 
-    func presentFavoriteFailureIfNeeded() {
-        guard !sessionEnded, isViewVisible, viewIfLoaded?.window != nil, presentedViewController == nil,
-              let error = repository.readerWrites.takeFavoriteFailure(bookID: book.id) else { return }
+    private var canReportWriteFailure: Bool {
+        !sessionEnded && isViewVisible && isApplicationActive && viewIfLoaded?.window != nil
+            && presentedViewController == nil && navigationController?.transitionCoordinator == nil
+    }
+
+    func presentWriteFailureIfNeeded() {
+        guard canReportWriteFailure,
+              let error = repository.readerWrites.takeFailure(.favorite, bookID: book.id)
+                ?? repository.readerWrites.takeFailure(.bookmark, bookID: book.id) else { return }
         showError(error)
     }
 
@@ -134,7 +135,8 @@ extension ReaderV2ViewController {
 
         let repository = repository
         let bookID = book.id
-        favoriteTask = repository.readerWrites.saveFavorite(bookID: bookID) { [weak self] in
+        favoriteTask = repository.readerWrites.save(.favorite, bookID: bookID,
+            onFailure: { [weak self] in self?.presentWriteFailureIfNeeded() }) { [weak self] in
             defer {
                 self?.favoriteTask = nil
                 if let self, !self.sessionEnded {
@@ -146,13 +148,9 @@ extension ReaderV2ViewController {
                 let updated = try await repository.setBookFavorite(id: bookID, isFavorite: shouldFavorite)
                 // 收藏写入期间可能从详情页更新书名或简介，仅合并本次操作拥有的字段。
                 self?.book.favoriteAt = updated.favoriteAt
-                return nil
             } catch {
                 self?.book.favoriteAt = previous
-                guard let self, !self.sessionEnded else { return error }
-                readerV2Logger.error("ReaderV2 favorite update failed: \(error.localizedDescription, privacy: .public)")
-                self.showError(error)
-                return nil
+                throw error
             }
         }
     }

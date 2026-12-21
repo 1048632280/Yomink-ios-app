@@ -25,6 +25,7 @@
 "library.delete.error.title" = "删除失败";
 "library.delete.stale" = "书籍范围已变化，请刷新后重新选择。";
 "library.export.error.title" = "导出失败";
+"library.export.invalidContent" = "《%@》的正文文件异常，请检查原书后重试。";
 "library.favorite.error.title" = "收藏操作失败";
 "library.favorite.cancel" = "取消收藏";
 "library.favorite.addedAt" = "收藏时间";
@@ -37,7 +38,6 @@
 
 "search.title" = "搜索";
 "search.field.placeholder" = "搜索书名";
-"search.clearInput" = "清空输入";
 "search.history.title" = "搜索历史";
 "search.history.clear" = "清空";
 "search.empty.message" = "没有找到匹配的书籍";
@@ -177,6 +177,7 @@
 
 "reader.close" = "返回书架";
 "reader.bookmark.add" = "添加书签";
+"reader.bookmark.saveFailed" = "书签操作失败";
 "reader.bookmark.remove" = "取消书签";
 "reader.favorite.add" = "收藏本书";
 "reader.favorite.remove" = "取消收藏";

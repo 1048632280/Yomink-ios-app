@@ -288,6 +288,64 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testFailedFontOrSizeReflowKeepsOldPagesAndRetriesFromCurrentPosition() async throws {
+        for resize in [false, true] {
+            let (reader, window) = try await makeReadyAutoReadReader(mode: .paged)
+            defer { window.isHidden = true; window.rootViewController = nil }
+            let url = try reader.fileStore.url(forRelativePath: reader.book.sourcePath)
+            let data = try Data(contentsOf: url)
+            let original = try XCTUnwrap(reader.currentPageModel)
+            let layout = reader.layout
+            let size = reader.lastPaginationSize
+            try FileManager.default.removeItem(at: url)
+            if resize {
+                reader.view.frame.size.width -= 40
+                reader.view.setNeedsLayout()
+                reader.view.layoutIfNeeded()
+            } else {
+                var settings = reader.readerSettings
+                settings.fontSize += 2
+                reader.applyReaderSettings(settings)
+            }
+            await reader.pagination.openTask?.value
+            try await waitForImportUI { reader.presentedViewController is UIAlertController && reader.transitionCoordinator == nil }
+            let alert = try XCTUnwrap(reader.presentedViewController as? UIAlertController)
+            XCTAssertTrue(alert.actions.contains { $0.title == NSLocalizedString("common.retry", comment: "") })
+            XCTAssertEqual(reader.currentPageModel, original)
+            XCTAssertEqual(reader.pagination.retainedLayout?.layout, layout)
+            XCTAssertEqual(reader.pagination.retainedLayout?.size, size)
+            let next = try XCTUnwrap(reader.adjacentPageModel(from: original, delta: 1))
+            alert.dismiss(animated: false)
+            try await waitForImportUI { reader.presentedViewController == nil }
+            reader.goToAdjacentPage(delta: 1)
+            await reader.pagination.openTask?.value
+            XCTAssertEqual(reader.currentPageModel, next)
+            try data.write(to: url)
+            reader.open(record: try XCTUnwrap(reader.recordForCurrentPage()))
+            await reader.pagination.openTask?.value
+            XCTAssertNil(reader.pagination.retainedLayout)
+            XCTAssertEqual(reader.currentPageModel?.originalByteOffset, next.originalByteOffset)
+        }
+    }
+
+    @MainActor
+    func testCompletedSwipeSupersedesAutoReadPreparation() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .paged)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let page = try XCTUnwrap(reader.currentPageModel)
+        let next = try XCTUnwrap(reader.adjacentPageModel(from: page, delta: 1))
+        reader.requestStartAutoReading()
+        XCTAssertTrue(reader.isPreparingAutoRead)
+        let preparing = reader.pagination.openTask
+        reader.pageTurnCompleted(to: next)
+        await preparing?.value
+        XCTAssertFalse(reader.isPreparingAutoRead)
+        XCTAssertFalse(reader.isAutoReading)
+        XCTAssertEqual(reader.currentPageModel, next)
+        XCTAssertTrue(reader.activeContainer is ReaderPageContainer)
+    }
+
+    @MainActor
     func testCancelledReflowClearsSpinnerAndFailedModeRestoreCanRetrySameSetting() async throws {
         var contentURL: URL?
         var bookID: UUID?

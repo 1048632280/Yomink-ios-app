@@ -4,7 +4,7 @@ extension ReaderV2ViewController {
 
     private func applyBookmarkChange(_ change: ReaderBookmarkChange) {
         guard !sessionEnded else { return }
-        if case .failed(let error) = change { showError(error); return }
+        if case .failed = change { presentWriteFailureIfNeeded(); return }
         bookmarks = change.applying(to: bookmarks)
         updateBookmarkState()
     }
@@ -78,7 +78,7 @@ extension ReaderV2ViewController {
     }
 
     func showFilterRules(initialSource: String?) {
-        guard settingsModel != nil, !sessionEnded else { return }
+        guard settingsModel != nil, !sessionEnded, !repository.readerWrites.isSavingFilters(bookID: book.id) else { return }
         let filterViewController = ReaderFilterRulesViewController(
             bookID: book.id,
             repository: repository,

@@ -1,6 +1,6 @@
 import UIKit
 
-/// 先合成不透明底色，SwiftUI 与 UISearchBar 共用同一填充，避免系统搜索框再叠一层半透明底图。
+/// 先合成不透明底色，避免系统搜索框再叠一层半透明底图。
 enum SearchFieldStyle {
     static let height: CGFloat = 36
     static let cornerRadius: CGFloat = 10
@@ -38,6 +38,9 @@ final class ReaderSearchBar: UISearchBar {
         backgroundColor = .systemBackground
         barTintColor = .systemBackground
         backgroundImage = UIImage()
+        searchTextField.adjustsFontForContentSizeCategory = true
+        searchTextField.tintColor = UIColor(named: "AccentColor")
+        searchTextField.clearButtonMode = .whileEditing
         searchTextField.backgroundColor = .clear
         searchTextField.layer.cornerRadius = SearchFieldStyle.cornerRadius
         searchTextField.clipsToBounds = true
@@ -58,6 +61,11 @@ final class ReaderSearchBar: UISearchBar {
         if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) != false {
             updateFieldBackground()
         }
+    }
+
+    func updateCancelButton(animated: Bool) {
+        let show = searchTextField.isFirstResponder && !(text ?? "").isEmpty
+        if showsCancelButton != show { setShowsCancelButton(show, animated: animated) }
     }
 
     private func updateFieldBackground() {

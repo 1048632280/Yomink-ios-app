@@ -1130,6 +1130,11 @@ final class BookExportServiceTests: XCTestCase {
         let before = Set(try FileManager.default.contentsOfDirectory(atPath: temporaryURL.path)
             .filter { $0.hasPrefix("YominkExports-") })
         XCTAssertThrowsError(try BookExportService.exportURLs(for: [first, missing], fileStore: fileStore))
+        let truncated = try makeBook(title: "截断的书", content: "完整正文", fileStore: fileStore)
+        try Data("完整".utf8).write(to: fileStore.contentURL(for: truncated.id))
+        XCTAssertThrowsError(try BookExportService.exportURLs(for: [first, truncated], fileStore: fileStore)) {
+            XCTAssertTrue($0.localizedDescription.contains(truncated.title))
+        }
         let after = Set(try FileManager.default.contentsOfDirectory(atPath: temporaryURL.path)
             .filter { $0.hasPrefix("YominkExports-") })
         XCTAssertEqual(after, before)
@@ -1860,7 +1865,8 @@ final class ImportServiceDuplicateTests: XCTestCase {
         let progress = ReadingProgress(bookID: other.id, chapterID: nil, chapterOffset: 3, globalProgress: 0.15)
         try await repository.saveReadingProgress(progress)
         try await database.writer.write { db in
-            try db.execute(sql: "UPDATE books SET contentHash = NULL WHERE id = ?", arguments: [other.id.uuidString])
+            try db.execute(sql: "UPDATE books SET contentHash = NULL, fileSize = ? WHERE id = ?",
+                arguments: [owner.fileSize, other.id.uuidString])
         }
         let service = ImportService(fileStore: store, libraryRepository: repository)
         guard case let .duplicate(first) = try await service.importBookCheckingDuplicate(from: input) else {
@@ -1881,6 +1887,38 @@ final class ImportServiceDuplicateTests: XCTestCase {
         XCTAssertEqual(tags.map(\.id), [tag.id])
         XCTAssertEqual(bookmarks.map(\.id), [bookmark.id])
         XCTAssertEqual(saved, progress)
+    }
+
+    func testMissingHashSkipsTruncatedBookUntilContentIsRestored() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try AppFileStore.preview(rootURL: root)
+        let database = try AppDatabase.inMemory()
+        let repository = GRDBLibraryRepository(database: database)
+        let source = root.appendingPathComponent("原书.txt")
+        let short = root.appendingPathComponent("短篇.txt")
+        let prefix = Data("第一章 原书\n前半段正文。".utf8)
+        let full = prefix + Data("后半段正文。".utf8)
+        try full.write(to: source)
+        try prefix.write(to: short)
+        let book = try await ImportService(fileStore: store, libraryRepository: repository).importFixture(from: source)
+        try await database.writer.write { db in
+            try db.execute(sql: "UPDATE books SET contentHash = NULL WHERE id = ?", arguments: [book.id.uuidString])
+        }
+        let content = store.contentURL(for: book.id)
+        try prefix.write(to: content)
+        XCTAssertThrowsError(try store.restoreBookContentIfNeeded(book, data: prefix))
+        let reopened = ImportService(fileStore: store, libraryRepository: repository)
+        guard case .imported = try await reopened.importBookCheckingDuplicate(from: short) else {
+            return XCTFail("不能把独立短篇误认为残缺原书")
+        }
+        let missing = try await repository.fetchBooksMissingContentHash()
+        XCTAssertEqual(missing.map(\.id), [book.id])
+        try full.write(to: content)
+        guard case let .duplicate(existing) = try await reopened.importBookCheckingDuplicate(from: source) else {
+            return XCTFail("原文修复后应重新回填哈希")
+        }
+        XCTAssertEqual(existing.id, book.id)
     }
 
     func testMissingContentHashIsSavedAndDuplicateLookupUsesTheIndex() async throws {
