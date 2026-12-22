@@ -57,6 +57,7 @@ struct ModuleReviewRepository: LibraryRepository {
     var favoriteGate: ModuleReviewGate? = nil
     var deletionGate: ModuleReviewGate? = nil
     var pickerSaveGate: ModuleReviewGate? = nil
+    var pickerSaveAttempts: StartupSettingsReads? = nil
     var pickerReadAttempts: StartupSettingsReads? = nil
     var pickerReadGate: ModuleReviewGate? = nil
     var settingsReadGate: ModuleReviewGate? = nil
@@ -67,6 +68,7 @@ struct ModuleReviewRepository: LibraryRepository {
     var storageReadAttempts: StartupSettingsReads? = nil
     var librarySettingsWrites: LibrarySettingsWrites? = nil
     var failedLibraryAppearance: LibrarySettings.Appearance? = nil
+    var readerSettingsReadGate: ModuleReviewGate? = nil
     var readerSettingsReads: StartupSettingsReads? = nil
     var progressSaveGate: ModuleReviewGate? = nil
     var historyDeleteGate: ModuleReviewGate? = nil
@@ -89,6 +91,7 @@ struct ModuleReviewRepository: LibraryRepository {
     var bookInsertions: BookInsertions { base.bookInsertions }
     var readerWrites: ReaderWriteQueue { base.readerWrites }
     var pickerWrites: RandomPickerWrites { base.pickerWrites }
+    var searchState: LibrarySearchState { base.searchState }
 
     func fetchGroupCounts() async throws -> LibraryCounts {
         try await groupReadAttempts?.read()
@@ -120,7 +123,7 @@ struct ModuleReviewRepository: LibraryRepository {
         return books
     }
 
-    func fetchBooksMissingContentHash() async throws -> [Book] {
+    func fetchBooksMissingContentHash() async throws -> [ImportHashCandidate] {
         if let missingHashGate { await missingHashGate.wait() }
         return try await base.fetchBooksMissingContentHash()
     }
@@ -219,7 +222,7 @@ struct ModuleReviewRepository: LibraryRepository {
         try await base.fetchFavoriteDate(bookID: bookID)
     }
 
-    func setBookFavorite(id: UUID, isFavorite: Bool) async throws -> Book {
+    func setBookFavorite(id: UUID, isFavorite: Bool) async throws -> Date? {
         if let favoriteGate { await favoriteGate.wait() }
         return try await base.setBookFavorite(id: id, isFavorite: isFavorite)
     }
@@ -292,11 +295,11 @@ struct ModuleReviewRepository: LibraryRepository {
         return items
     }
 
-    func deleteReadingHistory(bookID: UUID) async throws {
+    func deleteReadingHistory(id: UUID) async throws -> Bool {
         if let historyDeleteCalls { try await historyDeleteCalls.read() }
         if let historyDeleteGate { await historyDeleteGate.wait() }
         if failsHistoryDelete { throw NSError(domain: "测试足迹删除失败", code: 1) }
-        try await base.deleteReadingHistory(bookID: bookID)
+        return try await base.deleteReadingHistory(id: id)
     }
 
     func clearReadingHistory() async throws {
@@ -327,10 +330,12 @@ struct ModuleReviewRepository: LibraryRepository {
 
     func saveRandomPickerState(_ state: RandomPickerState) async throws {
         if let pickerSaveGate { await pickerSaveGate.wait() }
+        try await pickerSaveAttempts?.read()
         try await base.saveRandomPickerState(state)
     }
 
     func fetchReaderSettings() async throws -> ReaderSettings {
+        await readerSettingsReadGate?.wait()
         if let readerSettingsReads { try await readerSettingsReads.read() }
         return try await base.fetchReaderSettings()
     }

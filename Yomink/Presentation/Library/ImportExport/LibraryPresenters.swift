@@ -2,457 +2,6 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// 页面共用原生导航栏；抽屉只改变书架与导航栏的位置，不切换系统栏显隐。
-struct LibraryNavigationContainer<Content: View, Destinations: View>: View {
-    private let content: (CGFloat) -> Content
-    private let destinations: Destinations
-    private let drawerOffset: CGFloat
-    private let opensFromLeft: Bool
-    private let onRootReady: (UINavigationController) -> Void
-    private let onRootCovered: () -> Void
-    private let onNavigationBarHeightChange: (CGFloat) -> Void
-
-    init(
-        drawerOffset: CGFloat,
-        opensFromLeft: Bool,
-        onRootReady: @escaping (UINavigationController) -> Void = { _ in },
-        onRootCovered: @escaping () -> Void,
-        onNavigationBarHeightChange: @escaping (CGFloat) -> Void,
-        @ViewBuilder content: @escaping (CGFloat) -> Content,
-        @ViewBuilder destinations: () -> Destinations
-    ) {
-        self.drawerOffset = drawerOffset
-        self.opensFromLeft = opensFromLeft
-        self.onRootReady = onRootReady
-        self.onRootCovered = onRootCovered
-        self.onNavigationBarHeightChange = onNavigationBarHeightChange
-        self.content = content
-        self.destinations = destinations()
-    }
-
-    var body: some View {
-        NavigationView {
-            LibraryDrawerFrame(offset: drawerOffset, opensFromLeft: opensFromLeft,
-                               onRootReady: onRootReady, onCovered: onRootCovered, onBarHeightChange: onNavigationBarHeightChange,
-                               content: content, destinations: destinations)
-                .navigationBarHidden(false)
-                .navigationBarTitleDisplayMode(.inline)
-        }
-        .navigationViewStyle(.stack)
-    }
-}
-
-/// SwiftUI 只插值一次，正文和原生导航栏都读取当前帧的同一个位移。
-private struct LibraryDrawerFrame<Content: View, Destinations: View>: View, Animatable {
-    var offset: CGFloat
-    let opensFromLeft: Bool
-    let onRootReady: (UINavigationController) -> Void
-    let onCovered: () -> Void
-    let onBarHeightChange: (CGFloat) -> Void
-    let content: (CGFloat) -> Content
-    let destinations: Destinations
-
-    var animatableData: CGFloat {
-        get { offset }
-        set { offset = newValue }
-    }
-
-    var body: some View {
-        content(offset)
-            .background {
-                destinations
-                LibraryNavigationObserver(drawerOffset: offset, opensFromLeft: opensFromLeft,
-                                          onRootReady: onRootReady, onCovered: onCovered, onBarHeightChange: onBarHeightChange)
-                    .frame(width: 0, height: 0)
-            }
-    }
-}
-
-private struct LibraryNavigationObserver: UIViewControllerRepresentable {
-    let drawerOffset: CGFloat
-    let opensFromLeft: Bool
-    let onRootReady: (UINavigationController) -> Void
-    let onCovered: () -> Void
-    let onBarHeightChange: (CGFloat) -> Void
-
-    func makeUIViewController(context: Context) -> Controller { Controller() }
-
-    func updateUIViewController(_ controller: Controller, context: Context) {
-        controller.transitions.onRootReady = onRootReady
-        controller.onCovered = onCovered
-        controller.onBarHeightChange = onBarHeightChange
-        controller.transitions.opensFromLeft = opensFromLeft
-        controller.drawerOffset = drawerOffset
-        controller.updateNavigation()
-    }
-
-    final class Controller: UIViewController {
-        let transitions = LibraryNavigationTransitions()
-        var onCovered: (() -> Void)?
-        var onBarHeightChange: ((CGFloat) -> Void)?
-        var drawerOffset: CGFloat = 0
-        private var lastReportedHeight: CGFloat = 0
-        private var lastOffset: CGFloat?
-
-        override func loadView() {
-            view = UIView()
-            view.backgroundColor = .clear
-            view.isUserInteractionEnabled = false
-        }
-
-        override func didMove(toParent parent: UIViewController?) {
-            super.didMove(toParent: parent)
-            updateNavigation()
-        }
-
-        override func viewDidLayoutSubviews() {
-            super.viewDidLayoutSubviews()
-            updateNavigation()
-        }
-
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            updateNavigation()
-            transitions.reportRootIfVisible()
-        }
-
-        override func viewDidDisappear(_ animated: Bool) {
-            super.viewDidDisappear(animated)
-            onCovered?()
-        }
-
-        func updateNavigation() {
-            guard let navigation = navigationController else { return }
-            var ancestor = parent
-            while let current = ancestor, !navigation.viewControllers.contains(where: { $0 === current }) {
-                ancestor = current.parent
-            }
-            guard let root = ancestor else { return }
-            // 书架的 UIKit 根视图同样覆盖底部安全区，避免桥接视图外露系统白底。
-            root.viewIfLoaded?.backgroundColor = .systemGray6
-            navigation.view.backgroundColor = .systemGray6
-            transitions.install(on: navigation, root: root)
-            transitions.rootDrawerOffset = drawerOffset
-            let height = navigation.navigationBar.bounds.height
-            if height > 0, abs(height - lastReportedHeight) > 0.5 {
-                lastReportedHeight = height
-                DispatchQueue.main.async { [weak self] in self?.onBarHeightChange?(height) }
-            }
-            guard navigation.topViewController === root, navigation.transitionCoordinator == nil,
-                  lastOffset != drawerOffset else { return }
-            lastOffset = drawerOffset
-            // 使用当前帧的位移，不再启动另一套 UIKit 动画。
-            UIView.performWithoutAnimation {
-                navigation.navigationBar.transform = CGAffineTransform(translationX: drawerOffset, y: 0)
-            }
-        }
-    }
-}
-
-/// 只接管抽屉进入首层页面的动画，返回与二级页面继续交给系统。
-@MainActor
-final class LibraryNavigationTransitions: NSObject, UINavigationControllerDelegate, UIGestureRecognizerDelegate {
-    private weak var root: UIViewController?
-    private weak var navigation: UINavigationController?
-    private weak var previousDelegate: UINavigationControllerDelegate?
-    private weak var popGesture: UIGestureRecognizer?
-    private weak var previousPopDelegate: UIGestureRecognizerDelegate?
-    var onRootReady: ((UINavigationController) -> Void)?
-
-    func reportRootIfVisible() {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, let navigation = self.navigation, navigation.topViewController === self.root else { return }
-            self.onRootReady?(navigation)
-        }
-    }
-
-    var opensFromLeft = false
-    var rootDrawerOffset: CGFloat = 0
-    private var drawerPushAnimator: LibraryDrawerPagePushAnimator?
-
-    func install(on navigation: UINavigationController, root: UIViewController) {
-        let isNewNavigation = self.navigation !== navigation
-        self.root = root
-        self.navigation = navigation
-        // 返回文字属于上一页的导航项，仅覆盖书架，不修改二级页面的默认标题。
-        root.navigationItem.backButtonTitle = NSLocalizedString("common.back", comment: "")
-        if popGesture !== navigation.interactivePopGestureRecognizer {
-            popGesture = navigation.interactivePopGestureRecognizer
-            previousPopDelegate = popGesture?.delegate
-        }
-        // 子页面可临时接管代理并转发给本对象，重复安装不能反过来保存子页面形成闭环。
-        if navigation.delegate !== self,
-           isNewNavigation || navigation.delegate == nil || navigation.delegate === previousDelegate {
-            previousDelegate = navigation.delegate
-            navigation.delegate = self
-        }
-        if navigation.transitionCoordinator == nil {
-            updatePopGesture(in: navigation)
-        }
-    }
-
-    private func updatePopGesture(in navigation: UINavigationController) {
-        guard let gesture = popGesture else { return }
-        if navigation.topViewController === root || navigation.isNavigationBarHidden {
-            if gesture.delegate === self { gesture.delegate = previousPopDelegate }
-            return
-        }
-        // 保留系统手势的识别器和返回动画，只接管普通页面的启动条件。
-        // 阅读页和全屏九宫格有自己的代理，不能被书架的更新覆盖。
-        guard gesture.delegate == nil || gesture.delegate === previousPopDelegate || gesture.delegate === self else { return }
-        gesture.delegate = self
-        gesture.isEnabled = true
-    }
-
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard gestureRecognizer === popGesture, let navigation else { return false }
-        return navigation.viewControllers.count > 1
-            && !navigation.isNavigationBarHidden
-            && navigation.transitionCoordinator == nil
-            && !navigation.isBeingDismissed
-    }
-
-    func navigationControllerSupportedInterfaceOrientations(_ navigationController: UINavigationController) -> UIInterfaceOrientationMask {
-        previousDelegate?.navigationControllerSupportedInterfaceOrientations?(navigationController)
-            ?? navigationController.topViewController?.supportedInterfaceOrientations ?? .all
-    }
-
-    func navigationControllerPreferredInterfaceOrientationForPresentation(_ navigationController: UINavigationController) -> UIInterfaceOrientation {
-        previousDelegate?.navigationControllerPreferredInterfaceOrientationForPresentation?(navigationController)
-            ?? navigationController.topViewController?.preferredInterfaceOrientationForPresentation ?? .portrait
-    }
-
-    private func prepareDrawerPush(in navigation: UINavigationController) -> LibraryDrawerPagePushAnimator {
-        if let drawerPushAnimator { return drawerPushAnimator }
-        let animator = LibraryDrawerPagePushAnimator(opensFromLeft: opensFromLeft, navigation: navigation)
-        drawerPushAnimator = animator
-        return animator
-    }
-
-    func navigationController(_ navigationController: UINavigationController, willShow viewController: UIViewController, animated: Bool) {
-        // 在 SwiftUI 更新导航项目之前保存离场栏，避免把目标标题误当成书架标题。
-        if animated, viewController !== root, abs(rootDrawerOffset) > 0.5 {
-            _ = prepareDrawerPush(in: navigationController)
-        }
-        previousDelegate?.navigationController?(navigationController, willShow: viewController, animated: animated)
-        root?.navigationItem.backButtonTitle = NSLocalizedString("common.back", comment: "")
-        if let drawerPushAnimator {
-            drawerPushAnimator.showSourceBar()
-            return
-        }
-        let offset = viewController === root ? rootDrawerOffset : 0
-        navigationController.navigationBar.transform = CGAffineTransform(translationX: offset, y: 0)
-    }
-
-    func navigationController(_ navigationController: UINavigationController, didShow viewController: UIViewController, animated: Bool) {
-        previousDelegate?.navigationController?(navigationController, didShow: viewController, animated: animated)
-        drawerPushAnimator?.finish(cancelled: viewController === root)
-        drawerPushAnimator = nil
-        navigationController.navigationBar.transform = CGAffineTransform(translationX: viewController === root ? rootDrawerOffset : 0, y: 0)
-        updatePopGesture(in: navigationController)
-        if viewController === root { reportRootIfVisible() }
-    }
-
-    func navigationController(_ navigationController: UINavigationController, animationControllerFor operation: UINavigationController.Operation,
-                              from fromVC: UIViewController, to toVC: UIViewController) -> UIViewControllerAnimatedTransitioning? {
-        if operation == .push, fromVC === root, abs(rootDrawerOffset) > 0.5 {
-            return prepareDrawerPush(in: navigationController)
-        }
-        return previousDelegate?.navigationController?(navigationController, animationControllerFor: operation, from: fromVC, to: toVC)
-    }
-
-    func navigationController(_ navigationController: UINavigationController,
-                              interactionControllerFor animationController: UIViewControllerAnimatedTransitioning) -> UIViewControllerInteractiveTransitioning? {
-        if animationController is LibraryDrawerPagePushAnimator { return nil }
-        return previousDelegate?.navigationController?(navigationController, interactionControllerFor: animationController)
-    }
-}
-
-/// 离场导航栏的快照与书架共用同一动画块、曲线和位移，目标原生栏保持原位淡入。
-@MainActor
-final class LibraryDrawerPagePushAnimator: NSObject, UIViewControllerAnimatedTransitioning {
-    let opensFromLeft: Bool
-    private weak var navigation: UINavigationController?
-    private let sourceBar: UIView?
-    private let sourceBarFrame: CGRect
-    private let originalBarTransform: CGAffineTransform
-    private let originalBarAlpha: CGFloat
-
-    init(opensFromLeft: Bool, navigation: UINavigationController) {
-        self.opensFromLeft = opensFromLeft
-        self.navigation = navigation
-        let bar = navigation.navigationBar
-        sourceBar = bar.snapshotView(afterScreenUpdates: false)
-        sourceBarFrame = bar.convert(bar.bounds, to: navigation.view)
-        originalBarTransform = bar.transform
-        originalBarAlpha = bar.alpha
-        super.init()
-        sourceBar?.accessibilityIdentifier = "drawer-push-source-bar"
-        sourceBar?.isUserInteractionEnabled = false
-    }
-
-    func showSourceBar() {
-        guard let navigation else { return }
-        if let sourceBar, sourceBar.superview == nil {
-            sourceBar.frame = sourceBarFrame
-            navigation.view.addSubview(sourceBar)
-        }
-        // 原生栏先在快照后面准备目标项目，不显示独立的横向回中过程。
-        UIView.performWithoutAnimation {
-            navigation.navigationBar.alpha = 0
-            navigation.navigationBar.transform = .identity
-        }
-    }
-
-    func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval {
-        UIAccessibility.isReduceMotionEnabled ? 0.15 : 0.35
-    }
-
-    func animateTransition(using context: UIViewControllerContextTransitioning) {
-        guard let from = context.view(forKey: .from), let to = context.view(forKey: .to),
-              let destination = context.viewController(forKey: .to) else {
-            finish(cancelled: true)
-            context.completeTransition(false)
-            return
-        }
-        showSourceBar()
-        let container = context.containerView
-        let fromTransform = from.transform
-        let toTransform = to.transform
-        let fromAlpha = from.alpha
-        let toAlpha = to.alpha
-        let direction: CGFloat = opensFromLeft ? -1 : 1
-        let reduced = UIAccessibility.isReduceMotionEnabled
-        let departure = -direction * container.bounds.width * 0.3
-        to.frame = context.finalFrame(for: destination)
-        container.addSubview(to)
-        // 离场栏快照遮盖期间完成目标页与导航项目布局，再一同淡入，避免按钮晚一帧跳出。
-        to.layoutIfNeeded()
-        navigation?.navigationBar.layoutIfNeeded()
-        to.transform = reduced ? toTransform : toTransform.translatedBy(x: direction * container.bounds.width, y: 0)
-        if reduced { to.alpha = 0 }
-        UIView.animate(withDuration: transitionDuration(using: context), delay: 0,
-                       options: [.curveEaseInOut, .allowUserInteraction], animations: {
-            to.transform = toTransform
-            self.navigation?.navigationBar.alpha = self.originalBarAlpha
-            if reduced {
-                from.alpha = 0
-                to.alpha = toAlpha
-                self.sourceBar?.alpha = 0
-            } else {
-                from.transform = fromTransform.translatedBy(x: departure, y: 0)
-                self.sourceBar?.transform = CGAffineTransform(translationX: departure, y: 0)
-                self.sourceBar?.alpha = 0
-            }
-        }, completion: { _ in
-            from.transform = fromTransform
-            to.transform = toTransform
-            from.alpha = fromAlpha
-            to.alpha = toAlpha
-            self.finish(cancelled: context.transitionWasCancelled)
-            context.completeTransition(!context.transitionWasCancelled)
-        })
-    }
-
-    func finish(cancelled: Bool) {
-        sourceBar?.removeFromSuperview()
-        navigation?.navigationBar.transform = cancelled ? originalBarTransform : .identity
-        navigation?.navigationBar.alpha = originalBarAlpha
-    }
-}
-
-/// 同一展示者只保留一个等待事件。观察公开的转场容器，不改动系统弹窗的代理或内部视图。
-@MainActor
-final class LibraryPresentationReadiness {
-    private var generation = 0
-    private weak var observer: WindowObserver?
-
-    func cancel() {
-        generation += 1
-        observer?.onChange = nil
-        observer?.removeFromSuperview()
-    }
-
-    func canPresent(from controller: UIViewController, retry: @escaping () -> Void) -> Bool {
-        cancel()
-        var ancestor: UIViewController? = controller
-        while let current = ancestor {
-            if let blocker = current.presentedViewController {
-                afterDismissal(of: blocker, perform: retry)
-                return false
-            }
-            if afterTransition(of: current, perform: retry) { return false }
-            ancestor = current.parent
-        }
-        if controller.viewIfLoaded?.window == nil {
-            observe(controller.view, attached: true, perform: retry)
-            return false
-        }
-        return true
-    }
-
-    @discardableResult
-    func afterTransition(of controller: UIViewController, perform action: @escaping () -> Void) -> Bool {
-        guard let coordinator = controller.transitionCoordinator else { return false }
-        cancel()
-        let token = generation
-        return coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-            DispatchQueue.main.async {
-                guard self?.generation == token else { return }
-                action()
-            }
-        }
-    }
-
-    func afterDismissal(of controller: UIViewController, perform action: @escaping () -> Void) {
-        if afterTransition(of: controller, perform: action) { return }
-        if let presenter = controller.presentingViewController, afterTransition(of: presenter, perform: action) { return }
-        if let container = controller.presentationController?.containerView, container.window != nil {
-            observe(container, attached: false, perform: action)
-            return
-        }
-        // 自定义展示可能没有转场容器。系统弹窗只观察外层，不能修改其内部视图。
-        let host = controller is UIAlertController ? controller.viewIfLoaded?.superview : controller.viewIfLoaded
-        if let host, host.window != nil {
-            observe(host, attached: false, perform: action)
-            return
-        }
-        // 视图已离窗时 presentingViewController 可能尚未清空，下一轮重新确认展示树。
-        cancel()
-        let token = generation
-        DispatchQueue.main.async { [weak self] in
-            guard self?.generation == token else { return }
-            action()
-        }
-    }
-
-    private func observe(_ view: UIView, attached: Bool, perform action: @escaping () -> Void) {
-        cancel()
-        let token = generation
-        let observer = WindowObserver()
-        observer.isUserInteractionEnabled = false
-        observer.onChange = { [weak self, weak observer] in
-            guard (observer?.window != nil) == attached else { return }
-            observer?.onChange = nil
-            DispatchQueue.main.async {
-                observer?.removeFromSuperview()
-                guard self?.generation == token else { return }
-                action()
-            }
-        }
-        self.observer = observer
-        view.addSubview(observer)
-    }
-
-    private final class WindowObserver: UIView {
-        var onChange: (() -> Void)?
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            onChange?()
-        }
-    }
-}
-
 struct DocumentPickerPresenter: UIViewControllerRepresentable {
     @Binding fileprivate var isPresented: Bool
     fileprivate let allowedContentTypes: [UTType]
@@ -553,22 +102,57 @@ struct DocumentPickerPresenter: UIViewControllerRepresentable {
     }
 }
 
-struct ActivityPresenter: UIViewControllerRepresentable {
-    fileprivate let activityItems: [Any]
-    fileprivate var onComplete: () -> Void
+/// 导出文件跟随分享会话存活，尚未呈现就被取消时也会释放临时目录。
+final class ExportPayload: Identifiable {
+    let id = UUID()
+    let urls: [URL]
+    let directoryURL: URL
+    private var needsCleanup = true
 
-    init(activityItems: [Any], onComplete: @escaping () -> Void = {}) {
-        self.activityItems = activityItems
-        self.onComplete = onComplete
+    init(urls: [URL], directoryURL: URL) {
+        self.urls = urls
+        self.directoryURL = directoryURL
     }
+
+    /// 准备阶段由发起页面取消。交付后由分享面板持有文件，直到系统完成分享。
+    @MainActor
+    static func prepare(books: [Book], fileStore: AppFileStore,
+                        completion: @escaping @MainActor (Result<ExportPayload, Error>) -> Void) -> Task<Void, Never> {
+        Task {
+            guard !Task.isCancelled else { return }
+            do {
+                let files = try await BookExportService.prepareExport(for: books, fileStore: fileStore)
+                let payload = ExportPayload(urls: files.urls, directoryURL: files.directoryURL)
+                guard !Task.isCancelled else { return }
+                completion(.success(payload))
+            } catch {
+                guard !Task.isCancelled else { return }
+                completion(.failure(error))
+            }
+        }
+    }
+
+    func cleanup() {
+        guard needsCleanup else { return }
+        needsCleanup = false
+        BookExportService.scheduleCleanup(of: directoryURL)
+    }
+
+    deinit {
+        if needsCleanup { BookExportService.scheduleCleanup(of: directoryURL) }
+    }
+}
+
+struct ActivityPresenter: UIViewControllerRepresentable {
+    let payload: ExportPayload
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
         let viewController = UIActivityViewController(
-            activityItems: activityItems,
+            activityItems: payload.urls,
             applicationActivities: nil
         )
         viewController.completionWithItemsHandler = { _, _, _, _ in
-            onComplete()
+            payload.cleanup()
         }
         return viewController
     }

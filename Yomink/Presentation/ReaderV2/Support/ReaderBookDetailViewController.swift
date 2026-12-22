@@ -9,8 +9,7 @@ final class ReaderBookDetailViewController: UIViewController {
     private let chapters: [Chapter]
     private let selectedChapterIndex: Int
     private let onBookUpdated: (Book) -> Void
-    private let onBookmarksChanged: (ReaderBookmarkChange) -> Void
-    private var bookmarks: [Bookmark]?
+    private let bookmarkStore: ReaderBookmarkStore
     private let onSelectCatalogTarget: (ReaderContentTarget) -> Void
     private let scrollView = UIScrollView()
     private let stackView = UIStackView()
@@ -24,10 +23,9 @@ final class ReaderBookDetailViewController: UIViewController {
         repository: any ReaderRepository,
         chapters: [Chapter],
         selectedChapterIndex: Int,
-        initialBookmarks: [Bookmark]? = nil,
+        bookmarkStore: ReaderBookmarkStore,
         coverMode: BookCoverMode = .classic,
         onBookUpdated: @escaping (Book) -> Void,
-        onBookmarksChanged: @escaping (ReaderBookmarkChange) -> Void,
         onSelectCatalogTarget: @escaping (ReaderContentTarget) -> Void
     ) {
         self.book = book
@@ -35,9 +33,8 @@ final class ReaderBookDetailViewController: UIViewController {
         self.repository = repository
         self.chapters = chapters
         self.selectedChapterIndex = selectedChapterIndex
-        self.bookmarks = initialBookmarks
+        self.bookmarkStore = bookmarkStore
         self.onBookUpdated = onBookUpdated
-        self.onBookmarksChanged = onBookmarksChanged
         self.onSelectCatalogTarget = onSelectCatalogTarget
         super.init(nibName: nil, bundle: nil)
         navigationItem.largeTitleDisplayMode = .never
@@ -349,15 +346,9 @@ final class ReaderBookDetailViewController: UIViewController {
 
     @objc private func showCatalogButtonTapped() {
         let contentsViewController = ReaderContentsViewController(
-            bookID: book.id,
-            repository: repository,
+            bookmarkStore: bookmarkStore,
             chapters: chapters,
             selectedChapterIndex: selectedChapterIndex,
-            initialBookmarks: bookmarks,
-            onBookmarksChanged: { [weak self, onBookmarksChanged] change in
-                if let self { self.bookmarks = change.applying(to: self.bookmarks ?? []) }
-                onBookmarksChanged(change)
-            },
             onSelect: onSelectCatalogTarget
         )
         navigationController?.pushViewController(contentsViewController, animated: true)

@@ -2,13 +2,6 @@ import UIKit
 
 extension ReaderV2ViewController {
 
-    private func applyBookmarkChange(_ change: ReaderBookmarkChange) {
-        guard !sessionEnded else { return }
-        if case .failed = change { presentWriteFailureIfNeeded(); return }
-        bookmarks = change.applying(to: bookmarks)
-        updateBookmarkState()
-    }
-
     private func showChapterPage(_ show: @escaping (ReaderV2ViewController, [Chapter]) -> Void) {
         guard !sessionEnded, !chapters.isEmpty else { return }
         chapterPageTask?.cancel()
@@ -28,12 +21,9 @@ extension ReaderV2ViewController {
 
     private func pushContents(chapters: [Chapter]) {
         let listViewController = ReaderContentsViewController(
-            bookID: book.id,
-            repository: repository,
+            bookmarkStore: bookmarkStore,
             chapters: chapters,
-            selectedChapterIndex: selectedChapterIndex(),
-            initialBookmarks: bookmarks,
-            onBookmarksChanged: { [weak self] change in self?.applyBookmarkChange(change) }
+            selectedChapterIndex: selectedChapterIndex()
         ) { [weak self] target in
             guard let self else {
                 return
@@ -51,7 +41,7 @@ extension ReaderV2ViewController {
             book: book,
             fileStore: fileStore,
             chapters: chapters,
-            filterRules: filterRules,
+            filter: textFilter,
             initialKeyword: initialKeyword
         ) { [weak self] target in
             guard let self else {
@@ -72,7 +62,7 @@ extension ReaderV2ViewController {
             repository: repository,
             chapters: chapters,
             selectedChapterIndex: selectedChapterIndex(),
-            initialBookmarks: bookmarks,
+            bookmarkStore: bookmarkStore,
             coverMode: coverMode,
             onBookUpdated: { [weak self] updatedBook in
                 guard let self else {
@@ -82,7 +72,6 @@ extension ReaderV2ViewController {
                 self.menuView.configure(bookTitle: updatedBook.title)
                 (self.activeContainer as? ReaderPageContainer)?.updateBookTitle(updatedBook.title)
             },
-            onBookmarksChanged: { [weak self] change in self?.applyBookmarkChange(change) },
             onSelectCatalogTarget: { [weak self] target in
                 guard let self else {
                     return
@@ -117,7 +106,7 @@ extension ReaderV2ViewController {
         let size = currentPaginationSize()
         let provider = chapterProvider
         let manager = PaibanManager(layout: layout, theme: theme)
-        let returnsHeights = activeTurnPageType == .verticalContinuous
+        let returnsHeights = activePageMode == .scroll
         let failedRuleCount = failedOpeningRecord == nil ? 0 : filterRules.count
         return { [weak self] rules in
             guard let record, let size, let provider else { throw ReaderV2Error.layoutUnavailable }
@@ -126,7 +115,7 @@ extension ReaderV2ViewController {
             // 首屏无法排版时允许逐条删除错误规则，恢复后继续正常校验。
             let blockedCount = self.map { $0.failedOpeningRecord == nil ? 0 : $0.filterRules.count } ?? failedRuleCount
             if rules.count >= blockedCount {
-                let result = try await manager.divideChapter(at: index, provider: provider, rules: rules,
+                let result = try await manager.divideChapter(at: index, provider: provider, filter: ReaderTextFilter(rules),
                     pageSize: size, returnsHeights: returnsHeights)
                 guard !result.pages.isEmpty else { throw ReaderV2Error.pageUnavailable }
                 prepared[index] = result
@@ -138,9 +127,9 @@ extension ReaderV2ViewController {
                 let target = opening?.record ?? self.pendingModeRestoreRecord ?? self.recordForCurrentPage()
                     ?? self.failedOpeningRecord ?? record
                 let reuse = self.layout == manager.layout && self.currentPaginationSize() == size
-                    && (self.activeTurnPageType == .verticalContinuous) == returnsHeights
+                    && (self.activePageMode == .scroll) == returnsHeights
                 self.filterRules = saved
-                self.pagination.invalidateLayout(replacingWith: reuse ? prepared : [:])
+                if reuse { self.pagination.installLayout(prepared) }
                 self.open(record: target, onSuccess: opening?.onSuccess)
             }
         }
@@ -168,7 +157,7 @@ extension ReaderV2ViewController {
 
     private func jumpToAndReturnToReader(_ target: ReaderContentTarget) {
         let navigation = navigationController ?? (presentedViewController as? UINavigationController)
-        guard let source = navigation?.topViewController, let record = recordBridge?.record(from: target) else { return }
+        guard let source = navigation?.topViewController, let record = progressBridge?.record(from: target) else { return }
         stopAutoReading(animated: false)
         setMenuVisible(false, animated: false)
         open(record: record, showsLoading: false) { [weak self, weak source, weak navigation] in

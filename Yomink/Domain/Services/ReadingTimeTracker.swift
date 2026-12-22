@@ -11,7 +11,12 @@ protocol ReadingStatisticsRepository: Sendable {
 final class ReadingStatisticsStore {
     private let repository: any ReadingStatisticsRepository
     private var pending: Task<Void, Never>?
-    private var unsaved: [ReadingTimeEntry] = []
+    private struct TimeKey: Hashable {
+        let day: Int
+        let bookID: UUID
+    }
+
+    private var unsaved: [TimeKey: TimeInterval] = [:]
 
     nonisolated init(repository: any ReadingStatisticsRepository) {
         self.repository = repository
@@ -22,7 +27,9 @@ final class ReadingStatisticsStore {
         let previous = pending
         pending = Task {
             await previous?.value
-            unsaved.append(contentsOf: entries)
+            for entry in entries {
+                unsaved[TimeKey(day: entry.day, bookID: entry.bookID), default: 0] += entry.seconds
+            }
             // 数据库事务失败时保留整批，下一次写入或用户查看统计时再尝试。
             do {
                 try await flush()
@@ -36,7 +43,9 @@ final class ReadingStatisticsStore {
 
     private func flush() async throws {
         guard !unsaved.isEmpty else { return }
-        try await repository.addReadingTime(unsaved)
+        try await repository.addReadingTime(unsaved.map { key, seconds in
+            ReadingTimeEntry(bookID: key.bookID, day: key.day, seconds: seconds)
+        })
         unsaved.removeAll(keepingCapacity: true)
     }
 

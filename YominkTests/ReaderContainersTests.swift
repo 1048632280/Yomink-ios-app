@@ -6,7 +6,72 @@ import SwiftUI
 import UniformTypeIdentifiers
 @testable import Yomink
 
+extension ReaderScrollSection {
+    struct Row {
+        let page: ReaderDivisionPage
+        let model: ReaderPageModel
+    }
+
+    init(chapterIndex: Int, title: String, rows: [Row],
+         positionMap: FilteredReaderText? = nil, chapterByteLength: Int = 0) {
+        self.init(chapterIndex: chapterIndex, title: title, pages: rows.map(\.page),
+                  positionMap: positionMap, chapterByteLength: chapterByteLength, modelAt: { rows[$0].model })
+    }
+}
+
 final class ReaderContainersTests: ReaderV2TestCase {
+
+    @MainActor
+    func testScrollPruneKeepsReducedRadiusUntilViewportMoves() throws {
+        let map = try ReaderTextFilter.identityFilteredText(for: "正文")
+        let result = ReaderDivisionResult(pages: [], positionMap: map)
+        let session = ReaderPaginationSession(cacheBudget: result.estimatedBytes * 2)
+        session.installLayout([0: result, 1: result, 2: result])
+        let retained = session.prune(around: 0, chapterCount: 5, visible: [0])
+        XCTAssertFalse(retained.contains(2))
+        XCTAssertNil(session.cache[2])
+        XCTAssertEqual(session.preloadRadius(current: 0, visible: [0]), 1)
+        XCTAssertEqual(session.preloadRadius(current: 0, visible: [0]), 1)
+        XCTAssertEqual(session.preloadRadius(current: 1, visible: [1]), 2)
+        session.installLayout([0: result])
+        XCTAssertEqual(session.preloadRadius(current: 0, visible: [0]), 2)
+    }
+
+    @MainActor
+    func testScrollBuildsModelsOnlyForRequestedCellsAndPageChanges() {
+        let page = ReaderDivisionPage(attributedText: NSAttributedString(string: "正文"),
+            displayRange: NSRange(location: 0, length: 2), usedHeight: 1000)
+        var built: [Int] = []
+        let section = ReaderScrollSection(chapterIndex: 0, title: "章节", pages: Array(repeating: page, count: 200),
+            positionMap: nil, chapterByteLength: 1200) { index in
+                built.append(index)
+                return self.readerV2PageModel(pageIndex: index, pageCount: 200)
+            }
+        let container = ReaderScrollContainer()
+        container.loadViewIfNeeded()
+        container.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        container.reload(sections: [section], layout: .phone, theme: .standard)
+        container.view.layoutIfNeeded()
+        container.display(pageModel: readerV2PageModel(pageIndex: 0, pageCount: 200))
+        built.removeAll()
+        let path = IndexPath(row: 199, section: 0)
+        XCTAssertEqual(container.tableView(container.tableView, heightForRowAt: path), 1000)
+        XCTAssertEqual(container.indexPath(for: readerV2PageModel(pageIndex: 199, pageCount: 200)), path)
+        XCTAssertTrue(built.isEmpty)
+        _ = container.tableView(container.tableView, cellForRowAt: path)
+        XCTAssertEqual(built, [199])
+
+        let table = container.tableView
+        for row in [0, 1] {
+            let top = table.rectForRow(at: IndexPath(row: row, section: 0)).minY - table.adjustedContentInset.top
+            table.setContentOffset(CGPoint(x: 0, y: top + 20), animated: false)
+            table.layoutIfNeeded()
+            built.removeAll()
+            for _ in 0..<30 { container.notifyVisiblePageFromAutoRead() }
+            XCTAssertEqual(container.currentPageModel?.pageIndex, row)
+            XCTAssertEqual(built, row == 0 ? [] : [1])
+        }
+    }
 
     @MainActor
     func testScrollReloadAppendingChapterPreservesVisiblePosition() {
@@ -107,7 +172,6 @@ final class ReaderContainersTests: ReaderV2TestCase {
             theme: .standard
         )
 
-        XCTAssertNil(cell.textView.contentRectOverride)
         XCTAssertNil(cell.textView.frameRef)
 
         cell.frame = CGRect(x: 0, y: 0, width: 320, height: 420)
@@ -115,7 +179,6 @@ final class ReaderContainersTests: ReaderV2TestCase {
         cell.setNeedsLayout()
         cell.layoutIfNeeded()
 
-        XCTAssertNil(cell.textView.contentRectOverride)
         XCTAssertEqual(cell.textView.activeContentRect, cell.textView.bounds)
         XCTAssertNil(cell.textView.frameRef, "复用配置和最终布局不应提前构建排版")
         cell.textView.ensureFrameForCurrentLayout()
@@ -141,7 +204,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
         pageContainer.loadViewIfNeeded()
         pageContainer.apply(theme: .standard)
 
-        XCTAssertEqual(pageContainer.turnPageType, .horizontalScroll)
+        XCTAssertEqual(pageContainer.turnPageType, .paged)
         XCTAssertFalse(pageContainer.pageViewController.isDoubleSided)
         XCTAssertTrue(pageContainer.view.isOpaque)
         XCTAssertTrue(pageContainer.pageViewController.view.isOpaque)
@@ -150,7 +213,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
         curlContainer.loadViewIfNeeded()
         curlContainer.apply(theme: .standard)
 
-        XCTAssertEqual(curlContainer.turnPageType, .pageCurl)
+        XCTAssertEqual(curlContainer.turnPageType, .curl)
         XCTAssertTrue(curlContainer.pageViewController.isDoubleSided)
         XCTAssertEqual(curlContainer.pageViewController.viewControllers?.count, 1)
         XCTAssertNil(curlContainer.currentPageController())
@@ -427,23 +490,71 @@ final class ReaderContainersTests: ReaderV2TestCase {
 
     @MainActor
     func testCurlDefersLatestJumpUntilSwipeEnds() async throws {
-        let curl = ReaderPageCurlContainer()
-        curl.loadViewIfNeeded()
-        curl.view.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
-        curl.view.layoutIfNeeded()
-        let pages = (0..<4).map { readerV2PageController(pageModel: readerV2PageModel(pageIndex: $0, pageCount: 4)) }
-        curl.display(pageModel: pages[0].pageModel!, pageController: pages[0], direction: .forward)
-        try await waitForImportUI { !curl.isTransitioning }
-        curl.onPageTurnCompleted = { _ in XCTFail("跳转已接管进度，不能提交被覆盖的手势") }
-        curl.readerWillTransition(to: [pages[1]])
-        for page in pages.suffix(2) {
-            curl.display(pageModel: page.pageModel!, pageController: page, direction: .forward)
+        for cancel in [false, true] {
+            let (reader, window) = try await makeReadyAutoReadReader(mode: .curl)
+            defer { window.isHidden = true; window.rootViewController = nil }
+            let curl = try XCTUnwrap(reader.activeContainer as? ReaderPageCurlContainer)
+            try await waitForImportUI { !curl.isTransitioning }
+            let original = try XCTUnwrap(reader.currentPageModel)
+            let result = try XCTUnwrap(reader.pagination.cache[original.chapterIndex])
+            XCTAssertGreaterThan(result.pages.count, 3)
+            let pages = (1...3).map {
+                reader.makePageModel(chapterIndex: original.chapterIndex, pageIndex: $0, result: result)
+            }
+            curl.readerWillTransition(to: [try XCTUnwrap(reader.makePageViewController(for: pages[0]))])
+            var completions: [Int] = []
+            for page in pages.suffix(2) {
+                reader.open(record: ReaderRecord(chapterIndex: page.chapterIndex, originalByteOffset: page.originalByteOffset)) {
+                    completions.append(page.pageIndex)
+                }
+                try await waitForImportUI { curl.hasPendingDisplay }
+                XCTAssertEqual(reader.currentPageModel, original)
+                XCTAssertEqual(curl.currentPageController()?.pageModel, original)
+                XCTAssertTrue(completions.isEmpty)
+            }
+            await ReaderProgressWriter.waitForCommittedProgress(repository: reader.repository, bookID: reader.book.id)
+            let before = try await reader.repository.fetchReadingProgress(bookID: reader.book.id)
+            XCTAssertEqual(before?.chapterOffset, Int64(try XCTUnwrap(original.originalByteOffset)))
+            let pending = reader.pagination.openTask
+            if cancel { reader.applicationDidEnterBackground() }
+            curl.readerDidFinishPageTurn(in: curl.pageViewController, transitionCompleted: !cancel)
+            await pending?.value
+            XCTAssertFalse(curl.hasPendingDisplay)
+            let expected = cancel ? original : pages[2]
+            XCTAssertEqual(curl.currentPageController()?.pageModel, expected)
+            XCTAssertEqual(reader.currentPageModel, expected)
+            XCTAssertEqual(completions, cancel ? [] : [expected.pageIndex])
+            await ReaderProgressWriter.waitForCommittedProgress(repository: reader.repository, bookID: reader.book.id)
+            let after = try await reader.repository.fetchReadingProgress(bookID: reader.book.id)
+            XCTAssertEqual(after?.chapterOffset, Int64(try XCTUnwrap(expected.originalByteOffset)))
         }
-        XCTAssertTrue(curl.currentPageController() === pages[0])
-        curl.readerDidFinishPageTurn(in: curl.pageViewController, transitionCompleted: true)
+    }
+
+    @MainActor
+    func testCancelledCurlReflowResumesAtVisibleAnchor() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .curl)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let curl = try XCTUnwrap(reader.activeContainer as? ReaderPageCurlContainer)
         try await waitForImportUI { !curl.isTransitioning }
-        XCTAssertTrue(curl.currentPageController() === pages[3])
-        XCTAssertEqual(curl.currentPageModel, pages[3].pageModel)
+        let original = try XCTUnwrap(reader.currentPageModel)
+        let next = try XCTUnwrap(reader.adjacentPageModel(from: original, delta: 1))
+        curl.readerWillTransition(to: [try XCTUnwrap(reader.makePageViewController(for: next))])
+        var settings = reader.readerSettings
+        settings.fontSize += 2
+        reader.applyReaderSettings(settings, persists: false)
+        try await waitForImportUI { curl.hasPendingDisplay }
+        let cancelled = reader.pagination.openTask
+        reader.applicationDidEnterBackground()
+        await cancelled?.value
+        XCTAssertFalse(curl.hasPendingDisplay)
+        XCTAssertEqual(reader.currentPageModel, original)
+        XCTAssertNotNil(reader.pagination.retainedLayout)
+        curl.readerDidFinishPageTurn(in: curl.pageViewController, transitionCompleted: false)
+        reader.applicationDidBecomeActive()
+        await reader.pagination.openTask?.value
+        XCTAssertNil(reader.pagination.retainedLayout)
+        XCTAssertEqual(reader.currentPageModel?.originalByteOffset, original.originalByteOffset)
+        XCTAssertEqual(reader.currentPageModel, curl.currentPageController()?.pageModel)
     }
 
     @MainActor
@@ -794,7 +905,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
             defer { window.isHidden = true; window.rootViewController = nil }
             let result = try XCTUnwrap(reader.pagination.cache[0])
             XCTAssertGreaterThan(result.pageCount, 1)
-            let last = reader.pageModel(from: ReaderRecord(chapterIndex: 0, progress: 1), chapterIndex: 0, result: result)
+            let last = reader.makePageModel(chapterIndex: 0, pageIndex: result.pageCount - 1, result: result)
             let previous = try XCTUnwrap(reader.adjacentPageModel(from: last, delta: -1))
             reader.currentPageModel = last
             reader.pagination.retainChapters([0])
@@ -854,7 +965,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
         let sections = [section(1, page: 0), section(2, page: 1)]
         container.reload(sections: sections, layout: .phone, theme: .dark)
         container.view.layoutIfNeeded()
-        container.display(pageModel: sections[0].rows[0].model)
+        container.display(pageModel: sections[0].modelAt(0))
         container.scrollByPage(delta: 1)
         let table = container.tableView
         container.scrollViewWillBeginDragging(table)
@@ -953,7 +1064,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
             chapterByteLength: (text + text + text).utf8.count)]
         container.reload(sections: sections, layout: .notchedPhone, theme: .dark)
         container.view.layoutIfNeeded()
-        let model = sections[0].rows[1].model
+        let model = sections[0].modelAt(1)
         container.display(pageModel: model)
         let expected = container.tableView.rectForRow(at: IndexPath(row: 1, section: 0)).minY - container.tableView.adjustedContentInset.top
         XCTAssertEqual(container.tableView.contentOffset.y, expected, accuracy: 0.001)
@@ -1000,7 +1111,7 @@ final class ReaderContainersTests: ReaderV2TestCase {
         container.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         container.view.layoutIfNeeded()
 
-        XCTAssertEqual(container.turnPageType, .verticalContinuous)
+        XCTAssertEqual(container.turnPageType, .scroll)
         XCTAssertFalse(container.tableView.showsVerticalScrollIndicator)
         XCTAssertNil(container.tableView.layer.mask)
         XCTAssertEqual(container.tableView.contentInset.top, ReaderLayout.phone.topMargin, accuracy: 0.1)
@@ -1146,7 +1257,6 @@ final class ReaderContainersTests: ReaderV2TestCase {
 
         XCTAssertEqual(cell.pageModel, Optional(model))
         XCTAssertEqual(cell.textView.attributedText.string, "visible")
-        XCTAssertNil(cell.textView.displayRange)
         var layout = ReaderLayout.phone
         layout.leftMargin = 16.4
         layout.rightMargin = 16.5

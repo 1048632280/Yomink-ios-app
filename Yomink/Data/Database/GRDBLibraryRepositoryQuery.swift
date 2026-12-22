@@ -16,8 +16,7 @@ enum BookQuery {
     static func booksSQL(
         where whereClause: String? = nil,
         sortOrder: LibrarySettings.SortOrder? = nil,
-        usesFavoriteDateForImportedAt: Bool = false,
-        limit: Int? = nil
+        usesFavoriteDateForImportedAt: Bool = false
     ) -> String {
         var sql = """
         SELECT
@@ -31,9 +30,6 @@ enum BookQuery {
         }
         if let sortOrder = sortOrder {
             sql += "\n\(orderClause(for: sortOrder, usesFavoriteDateForImportedAt: usesFavoriteDateForImportedAt))"
-        }
-        if let limit = limit {
-            sql += "\nLIMIT \(limit)"
         }
         return sql
     }
@@ -62,11 +58,7 @@ extension GRDBLibraryRepository {
 
         guard let row = try Row.fetchOne(
             db,
-            sql: BookQuery.booksSQL(
-                where: "books.contentHash = ?",
-                sortOrder: .importedAt,
-                limit: 1
-            ),
+            sql: BookQuery.booksSQL(where: "books.contentHash = ?"),
             arguments: [normalizedHash]
         ) else {
             return nil

@@ -162,7 +162,7 @@ extension ReaderV2ViewController {
 
     func goToAdjacentPage(delta: Int, fromBoundarySwipe: Bool = false) {
         // 相对翻页必须基于已提交的版式，不能抢占首屏、重排或绝对跳转。
-        guard isViewVisible, isApplicationActive, !sessionEnded, !isPreparingAutoRead, !isReflowingAutoRead, !isRestoringAutoReadMode,
+        guard isViewVisible, isApplicationActive, !sessionEnded, autoReadTransition == .idle,
               pagination.openingRecord == nil, pendingInitialRecord == nil,
               (activeContainer as? ReaderPageContainer)?.isTransitioning != true,
               let currentPageModel, let result = pagination.cache[currentPageModel.chapterIndex],
@@ -214,7 +214,7 @@ extension ReaderV2ViewController {
     func pageTurnCompleted(to pageModel: ReaderPageModel) {
         guard !sessionEnded, pagination.openingRecord == nil, pagination.cache[pageModel.chapterIndex] != nil else { return }
         // 翻页手势提交后，即使再滑回原页也不能执行先前的点按。保留共用的邻章预读。
-        if activeTurnPageType != .verticalContinuous {
+        if activePageMode != .scroll {
             readingTime?.interact()
             if isPreparingAutoRead { cancelPendingAutoRead() }
             else { pagination.openTask?.cancel() }
@@ -225,10 +225,10 @@ extension ReaderV2ViewController {
         }
         currentPageModel = pageModel
         updatePageStatus(pageModel)
-        if activeTurnPageType == .verticalContinuous { schedulePaginationPrune() }
+        if activePageMode == .scroll { schedulePaginationPrune() }
         else { prunePaginationCache() }
         if menuView.isMenuVisible { updateMenuState() }
-        if activeTurnPageType == .verticalContinuous {
+        if activePageMode == .scroll {
             loadNextScrollChapterIfNeeded()
         } else {
             preloadAround(chapterIndex: pageModel.chapterIndex)

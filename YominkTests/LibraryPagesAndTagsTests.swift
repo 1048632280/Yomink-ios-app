@@ -176,7 +176,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         // 首次读取已经拿到空书库，入库事件必须等这轮扫描发布后再统一补扫。
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: base)
             .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
-        for _ in 0..<5 { base.bookInsertions.publish() }
+        for _ in 0..<5 { base.bookInsertions.publish(book) }
         await gate.release()
         await first.value
         XCTAssertEqual(publishedCounts.first, 0)
@@ -201,7 +201,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         let first = loader.cached
         let service = ImportService(fileStore: fixture.fileStore, libraryRepository: base)
         let book = try await service.importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
-        for _ in 0..<5 { base.bookInsertions.publish() }
+        for _ in 0..<5 { base.bookInsertions.publish(book) }
         XCTAssertEqual(loader.cached, first)
         try await waitForImportUI { loader.cached?.bookCount == 1 }
         let reads = await attempts.count
@@ -240,7 +240,118 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         XCTAssertEqual(loader.totalText, first)
         try await waitForImportUI { loader.totalText != first && loader.cached == nil }
         let reads = await attempts.count
-        XCTAssertEqual(reads, 3)
+        XCTAssertEqual(reads, 2, "离开设置后只读取变化的正文和数据库文件")
+    }
+
+    @MainActor
+    func testLeavingFirstStorageScanDiscardsPendingChangesUntilReentry() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let fileStore = fixture.fileStore
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: fileStore, libraryRepository: base)
+        let removed = try await service.importFixture(from: fileStore.contentURL(for: fixture.book.id))
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let reads = StartupSettingsReads()
+        let repository = ModuleReviewRepository(base: base, storageReadGate: gate, storageReadAttempts: reads)
+        let loader = StorageUsageLoader(repository: repository, fileStore: fileStore)
+        loader.beginSettingsAccess()
+        try await waitForReviewGate(gate)
+        let source = fileStore.applicationSupportURL.appendingPathComponent("新提交.txt")
+        try Data("第一章\n首次统计期间导入".utf8).write(to: source)
+        let added = try await service.importFixture(from: source)
+        loader.endSettingsAccess()
+        await gate.release()
+        try await BookDeletionService.deleteBooks(ids: [removed.id], scope: .all, fileStore: fileStore, repository: base)
+        loader.didDeleteBooks(ids: [removed.id])
+        let unexpected = expectation(description: "尚无基线时离开设置不能发布后台扫描")
+        unexpected.isInverted = true
+        let observer = loader.snapshotUpdates.sink { _ in unexpected.fulfill() }
+        await fulfillment(of: [unexpected], timeout: 0.7)
+        observer.cancel()
+        XCTAssertNil(loader.cached)
+        XCTAssertNil(loader.totalText)
+        let backgroundReads = await reads.count
+        XCTAssertEqual(backgroundReads, 1)
+        loader.beginSettingsAccess()
+        try await waitForImportUI { loader.cached?.books.map(\.id) == [added.id] }
+        let afterReentry = await reads.count
+        XCTAssertEqual(afterReentry, 2)
+    }
+
+    @MainActor
+    func testStorageScanBeforeImportCommitCountsContentOnlyAfterCommit() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let fileStore = fixture.fileStore
+        let source = fileStore.applicationSupportURL.appendingPathComponent("等待提交.txt")
+        try Data(String(repeating: "等待提交的正文\n", count: 10_000).utf8).write(to: source)
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let reads = StartupSettingsReads()
+        let repository = ModuleReviewRepository(base: base, storageReadAttempts: reads,
+            importInsertGate: gate, gatedImportFileName: source.lastPathComponent)
+        let loader = StorageUsageLoader(repository: repository, fileStore: fileStore)
+        let before = try await StorageUsageScanner.snapshot(fileStore: fileStore, books: [], groups: [])
+        let service = ImportService(fileStore: fileStore, libraryRepository: repository)
+        let importing = Task { try await service.importFixture(from: source) }
+        try await waitForReviewGate(gate)
+        XCTAssertEqual(try fileStore.pendingImports().count, 1)
+        loader.beginSettingsAccess()
+        try await waitForImportUI { loader.cached != nil }
+        let during = try XCTUnwrap(loader.cached)
+        XCTAssertTrue(during.books.isEmpty)
+        for kind in [StorageUsageKind.txt, .indexCache, .other] {
+            XCTAssertEqual(during.categories.first { $0.kind == kind }, before.categories.first { $0.kind == kind })
+        }
+        XCTAssertGreaterThan(during.categories.first { $0.kind == .indexCache }?.bytes ?? 0, 0,
+                             "未登记待提交标记的独立正文仍应归入缓存")
+        loader.endSettingsAccess()
+        await gate.release()
+        let book = try await importing.value
+        let full = try await StorageUsageScanner.snapshot(fileStore: fileStore, books: [book], groups: [])
+        let expected = StorageByteCountFormatter.string(from: full.totalBytes)
+        try await waitForImportUI { loader.totalText == expected }
+        XCTAssertNil(loader.cached)
+        let completedReads = await reads.count
+        XCTAssertEqual(completedReads, 1, "提交后只需更新摘要，不再遍历书库")
+    }
+
+    @MainActor
+    func testStorageSummaryMatchesFullScanAfterRestoreRepeatedCommitsAndDeletion() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let fileStore = fixture.fileStore
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: fileStore, libraryRepository: base)
+        let source = fileStore.applicationSupportURL.appendingPathComponent("待恢复.txt")
+        try Data(String(repeating: "待恢复正文\n", count: 10_000).utf8).write(to: source)
+        let original = try await service.importFixture(from: source)
+        let removed = try await service.importFixture(from: fileStore.contentURL(for: fixture.book.id))
+        try FileManager.default.removeItem(at: fileStore.contentURL(for: original.id))
+        let attempts = StartupSettingsReads()
+        let repository = ModuleReviewRepository(base: base, storageReadAttempts: attempts)
+        let loader = StorageUsageLoader(repository: repository, fileStore: fileStore)
+        loader.beginSettingsAccess()
+        try await waitForImportUI { loader.cached != nil }
+        XCTAssertEqual(loader.cached?.books.first(where: { $0.id == original.id })?.bytes, 0)
+        loader.endSettingsAccess()
+
+        let restored = try await service.importFixture(from: source)
+        XCTAssertEqual(restored.id, original.id)
+        for _ in 0..<5 { base.bookInsertions.publish(restored) }
+        base.bookInsertions.publish(removed)
+        try await BookDeletionService.deleteBooks(ids: [removed.id], scope: .all, fileStore: fileStore, repository: base)
+        loader.didDeleteBooks(ids: [removed.id])
+        let full = try await StorageUsageScanner.snapshot(fileStore: fileStore, books: [restored], groups: [])
+        let expected = StorageByteCountFormatter.string(from: full.totalBytes)
+        try await waitForImportUI { loader.totalText == expected }
+        XCTAssertNil(loader.cached)
+        let reads = await attempts.count
+        XCTAssertEqual(reads, 1, "恢复、重复提交及另一本书删除只更新摘要")
+        loader.beginSettingsAccess()
+        try await waitForImportUI { loader.cached != nil }
+        XCTAssertEqual(loader.cached?.books, full.books)
+        XCTAssertEqual(loader.totalText, expected)
     }
 
     @MainActor
@@ -334,6 +445,30 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         XCTAssertFalse(model.isDeleting)
         XCTAssertEqual(model.snapshot?.bookCount, 0)
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.fileStore.contentURL(for: book.id).path))
+    }
+
+    @MainActor
+    func testDelayedHistoryDeletionKeepsReopenedBook() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: base)
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let progress = ReadingProgress(bookID: book.id, chapterID: nil, chapterOffset: 0, globalProgress: 0)
+        try await base.saveReadingProgress(progress, openedAt: Date())
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let model = ReadingHistoryModel(repository: ModuleReviewRepository(base: base, historyDeleteGate: gate))
+        await model.reload()
+        let previous = try XCTUnwrap(model.items.first)
+        model.delete(previous)
+        try await waitForReviewGate(gate)
+        try await base.saveReadingProgress(progress, openedAt: Date())
+        await gate.release()
+        await model.waitForPendingMutations()
+        let current = try await base.fetchReadingHistory(limit: 2)
+        XCTAssertEqual(current.count, 1)
+        XCTAssertNotEqual(current.first?.id, previous.id)
+        XCTAssertEqual(model.items, current)
     }
 
     @MainActor
@@ -479,7 +614,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
     func testHistoryLongTitleIsDisplayOnlyAndLeavesTimeVisibleOnNarrowScreen() throws {
         var book = makeBookFixture().book
         book.title = String(repeating: "超长小说书名🙂", count: 12)
-        let item = ReadingHistoryItem(id: UUID(), book: book, chapterTitle: nil, offset: 0, readAt: Date())
+        let item = ReadingHistoryItem(id: UUID(), book: book, readAt: Date())
         let cell = ReadingHistoryCell(style: .default, reuseIdentifier: nil)
         cell.configure(item: item, dateText: "3分钟前")
         cell.frame = CGRect(x: 0, y: 0, width: 320, height: 60)
@@ -553,7 +688,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
             ("设置", AnyView(LibrarySettingsPage(repository: repository, statisticsStore: ReadingStatisticsStore(repository: repository),
                 fileStore: fixture.fileStore,
                 storageLoader: StorageUsageLoader(repository: repository, fileStore: fixture.fileStore),
-                settings: .default, onOpenBook: { _ in }, onLibraryChanged: {}, onChange: { _ in }))),
+                settings: .constant(.default), onOpenBook: { _ in }, onLibraryChanged: {}))),
             ("阅读设置", AnyView(GlobalReaderSettingsPage(repository: repository))),
             ("存储管理", AnyView(StorageManagementPage(repository: repository, fileStore: fixture.fileStore,
                                                     onOpenBook: { _ in }, onLibraryChanged: {}))),
@@ -567,7 +702,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
             ("关于", AnyView(SettingsAboutPage())),
             ("搜索", AnyView(GlobalBookSearchView(repository: repository, sortOrder: .lastReadAt, onOpenBook: { _ in }))),
             ("导入编辑", AnyView(ImportBookEditPage(preview: ImportBookPreview(sourceURL: fixture.fileStore.contentURL(for: fixture.book.id),
-                                                                             fileName: "测试.txt", title: "测试", author: nil, intro: nil),
+                                                                             fileName: "测试.txt", title: "测试"),
                                                  importService: service, repository: repository, onCommitted: {}, onImported: {}, onOpenExistingBook: { _ in })))
         ]
         func descendants(_ controller: UIViewController) -> [UIViewController] {
@@ -787,6 +922,11 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         try await waitForImportUI { model.settledKeyword == "douluo" }
         let firstRequests = await requests.values
         XCTAssertEqual(firstRequests, ["douluo"])
+        model.submit()
+        await model.waitForPendingHistory()
+        let sameRequests = await requests.values
+        XCTAssertEqual(sameRequests, firstRequests)
+        XCTAssertEqual(model.settledKeyword, "douluo")
         model.changeKeyword("旧查询")
         model.submit()
         try await waitForReviewGate(gate)
@@ -804,6 +944,26 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         model.changeKeyword("")
         XCTAssertTrue(model.results.isEmpty)
         XCTAssertNil(model.settledKeyword)
+    }
+
+    @MainActor
+    func testSearchHistoryClearOrdersWritesFromPreviousScreen() async throws {
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let old = GlobalBookSearchModel(repository: ModuleReviewRepository(base: base, searchHistoryGate: gate),
+                                        sortOrder: .lastReadAt)
+        old.selectHistory("先前搜索")
+        try await waitForReviewGate(gate)
+        old.stopSearching()
+        let next = GlobalBookSearchModel(repository: GRDBLibraryRepository(database: base.database),
+                                         sortOrder: .lastReadAt)
+        next.clearHistory()
+        await gate.release()
+        await next.waitForPendingHistory()
+        let rows = try await base.fetchSearchHistory()
+        XCTAssertTrue(rows.isEmpty)
+        XCTAssertTrue(next.historyItems.isEmpty)
     }
 
     @MainActor
@@ -1608,10 +1768,17 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
             return false
         }
         XCTAssertEqual(environment.appearance, .dark)
+        var changes: [LibrarySettings.Appearance] = []
+        let observation = environment.$appearance.dropFirst().sink { changes.append($0) }
+        defer { observation.cancel() }
+        environment.setAppearance(.dark)
+        XCTAssertTrue(changes.isEmpty)
         for (appearance, style) in [(LibrarySettings.Appearance.light, UIUserInterfaceStyle.light), (.system, .unspecified)] {
             environment.setAppearance(appearance)
             try await waitForImportUI { window.overrideUserInterfaceStyle == style }
+            environment.setAppearance(appearance)
         }
+        XCTAssertEqual(changes, [.light, .system])
         let readerSettings = try await repository.fetchReaderSettings()
         XCTAssertEqual(readerSettings.theme, .paper)
     }
@@ -1947,8 +2114,8 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
             ))),
             ("settings", AnyView(LibrarySettingsPage(
                 repository: repository, statisticsStore: statisticsStore, fileStore: fixture.fileStore,
-                storageLoader: StorageUsageLoader(repository: repository, fileStore: fixture.fileStore), settings: .default,
-                onOpenBook: { _ in }, onLibraryChanged: {}, onChange: { _ in }
+                storageLoader: StorageUsageLoader(repository: repository, fileStore: fixture.fileStore), settings: .constant(.default),
+                onOpenBook: { _ in }, onLibraryChanged: {}
             ))),
             ("tag_picker_empty", AnyView(BookTagPickerPage(repository: repository, selection: BookTagSelection()))),
             ("storage_empty", AnyView(StorageBookManagementCard(
@@ -1957,7 +2124,7 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
             ).navigationTitle("storage.title"))),
             ("import", AnyView(ImportBookEditPage(
                 preview: ImportBookPreview(sourceURL: fixture.fileStore.contentURL(for: fixture.book.id),
-                                           fileName: "测试书籍.txt", title: "测试书籍", author: "作者", intro: "简介"),
+                                           fileName: "测试书籍.txt", title: "测试书籍"),
                 importService: service, repository: repository, onCommitted: {}, onImported: {}, onOpenExistingBook: { _ in }
             ))),
             ("sort_options", AnyView(LibraryGroupedList {
@@ -2051,6 +2218,30 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testStatisticsCoalesceTimeChangesWhileFirstReadIsPending() async throws {
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let store = ReadingStatisticsStore(repository: DelayedStatisticsReads(gate: gate))
+        let window = makeTestWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = UIHostingController(rootView: ReadingStatisticsPage(store: store))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        try await waitForReviewGate(gate)
+        for _ in 0..<5 {
+            NotificationCenter.default.post(name: UIApplication.significantTimeChangeNotification, object: nil)
+        }
+        await gate.release()
+        for _ in 0..<500 {
+            let count = await gate.entries
+            if count > 1 { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        await store.waitForPendingWrites()
+        let reads = await gate.entries
+        XCTAssertEqual(reads, 2)
+    }
+
+    @MainActor
     func testNativeTextPromptValidatesInputAndUpdatesDraft() async throws {
         var draft = ""
         let prompt = LibraryTextPrompt(
@@ -2060,11 +2251,13 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         )
         let coordinator = LibraryTextPrompt.Coordinator(parent: prompt)
         let controller = LibraryTextPrompt.Controller()
+        coordinator.present(from: controller)
+        XCTAssertNil(controller.presentedViewController)
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = controller
         window.makeKeyAndVisible()
         defer { controller.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
-        coordinator.present(from: controller)
+        try await waitForImportUI { controller.presentedViewController != nil }
         let alert = try XCTUnwrap(controller.presentedViewController as? UIAlertController)
         XCTAssertEqual(alert.preferredStyle, .alert)
         let save = try XCTUnwrap(alert.actions.last)
@@ -2079,6 +2272,26 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         XCTAssertEqual(draft, "新标签")
         coordinator.present(from: controller)
         XCTAssertTrue(controller.presentedViewController === alert)
+    }
+
+    @MainActor
+    func testDismantledTextPromptDoesNotAppearWhenWindowAttaches() async {
+        let prompt = LibraryTextPrompt(
+            titleKey: "tags.new", messageKey: "tags.name.message",
+            text: .constant("已经取消"), placeholder: "标签名",
+            confirmAction: {}, cancelAction: {}
+        )
+        let coordinator = LibraryTextPrompt.Coordinator(parent: prompt)
+        let controller = LibraryTextPrompt.Controller()
+        coordinator.present(from: controller)
+        coordinator.tearDown()
+        let window = makeTestWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        coordinator.present(from: controller)
+        await Task.yield()
+        XCTAssertNil(controller.presentedViewController)
     }
 
     @MainActor
@@ -2939,6 +3152,34 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testRandomPickerBoundsHistoryBeforeSavingWhileRetainingAllCounts() async throws {
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let count = max(RandomPickerState.historyLimit, RandomPickerState.cooldownLimit) + 1
+        for index in 0..<count {
+            let id = UUID()
+            _ = try await repository.insertImportedBook(ImportedBookDraft(
+                id: id, title: "抽取\(index)", author: nil, intro: nil, fileName: "\(id).txt",
+                fileSize: 10, encoding: "utf-8", wordCount: 10, contentHash: id.uuidString, chapters: [],
+                importedAt: Date(), sourcePath: "Books/\(id)/content.txt"
+            ))
+        }
+        let model = RandomBookPickerModel(repository: repository)
+        await model.loadPickerData()
+        var winners: [UUID] = []
+        for _ in 0..<count {
+            model.startDraw()
+            model.skipAnimation()
+            winners.insert(try XCTUnwrap(model.resultBook?.id), at: 0)
+        }
+        XCTAssertEqual(model.pickerState.recentBookIDs, Array(winners.prefix(RandomPickerState.historyLimit)))
+        XCTAssertEqual(model.pickerState.cooldownBookIDs, Array(winners.prefix(RandomPickerState.cooldownLimit)))
+        XCTAssertEqual(model.pickerState.drawCounts.values.reduce(0, +), count)
+        await repository.pickerWrites.pending?.value
+        let saved = try await repository.fetchRandomPickerState()
+        XCTAssertEqual(saved, model.pickerState)
+    }
+
+    @MainActor
     func testReopenedRandomPickerWaitsForPreviousPageSave() async throws {
         let fixture = try makeFileBackedBookFixture()
         let database = try AppDatabase.inMemory()
@@ -2953,6 +3194,11 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
             first.startDraw()
             first.skipAnimation()
             try await waitForReviewGate(gate)
+            // 第一次保存已经开始，后续连续抽取只需落最后一份包含完整次数的快照。
+            for _ in 0..<5 {
+                first.startDraw()
+                first.skipAnimation()
+            }
         }
         let repository = GRDBLibraryRepository(database: database)
         XCTAssertNotNil(repository.pickerWrites.pending)
@@ -2962,14 +3208,38 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         XCTAssertFalse(reopened.hasLoadedData)
         await gate.release()
         await loading.value
-        XCTAssertEqual(reopened.pickerState.drawCounts[book.id], 1)
+        let completedSaves = await gate.entries
+        XCTAssertEqual(completedSaves, 2)
+        XCTAssertEqual(reopened.pickerState.drawCounts[book.id], 6)
         reopened.startDraw()
         reopened.skipAnimation()
         await repository.pickerWrites.pending?.value
         let saved = try await base.fetchRandomPickerState()
-        XCTAssertEqual(saved.drawCounts[book.id], 2)
+        XCTAssertEqual(saved.drawCounts[book.id], 7)
         XCTAssertEqual(saved.recentBookIDs, [book.id])
         XCTAssertEqual(saved.cooldownBookIDs, [book.id])
+    }
+
+    @MainActor
+    func testFailedPickerSaveLeavesLastPersistedScopeAndAllowsNextWrite() async throws {
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let saves = StartupSettingsReads(failsFirst: true)
+        let repository = ModuleReviewRepository(base: base, pickerSaveAttempts: saves)
+        let first = RandomBookPickerModel(repository: repository)
+        await first.loadPickerData()
+        first.toggleScope(.ungrouped)
+        await base.pickerWrites.pending?.value
+        XCTAssertNotNil(first.errorMessage)
+        let reopened = RandomBookPickerModel(repository: repository)
+        await reopened.loadPickerData()
+        XCTAssertEqual(reopened.selectedScopes, [.ungrouped], "重新打开只能读取已成功保存的状态")
+        reopened.toggleScope(.ungrouped)
+        await base.pickerWrites.pending?.value
+        let saved = try await base.fetchRandomPickerState()
+        XCTAssertEqual(saved.selectedScopes, [])
+        XCTAssertNil(reopened.errorMessage)
+        let attempts = await saves.count
+        XCTAssertEqual(attempts, 2)
     }
 
     @MainActor
@@ -2992,9 +3262,21 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         XCTAssertEqual(pendingSaves, 1)
         await gate.release()
         await model.loadPickerData()
+        let completedSaves = await gate.entries
+        XCTAssertEqual(completedSaves, 1, "尚未启动的中间快照无需重复落盘")
         let persisted = try await repository.fetchRandomPickerState()
         XCTAssertEqual(persisted.selectedScopes, [.ungrouped])
         XCTAssertEqual(model.selectedScopes, [.ungrouped])
+    }
+}
+
+private struct DelayedStatisticsReads: ReadingStatisticsRepository {
+    let gate: ModuleReviewGate
+    func addReadingTime(_ entries: [ReadingTimeEntry]) async throws {}
+    func clearReadingStatistics() async throws {}
+    func fetchReadingStatistics() async throws -> ReadingStatistics {
+        await gate.wait()
+        return ReadingStatistics(daily: [:], ranking: [])
     }
 }
 
@@ -3010,8 +3292,8 @@ private struct SettingsNavigationReturnTestPage: View {
                 .background {
                     NavigationLink(isActive: $state.isActive) {
                         LibrarySettingsPage(repository: repository, statisticsStore: ReadingStatisticsStore(repository: repository),
-                                            fileStore: fileStore, storageLoader: loader, settings: .default,
-                                            onOpenBook: { _ in }, onLibraryChanged: {}, onChange: { _ in })
+                                            fileStore: fileStore, storageLoader: loader, settings: .constant(.default),
+                                            onOpenBook: { _ in }, onLibraryChanged: {})
                     } label: { EmptyView() }
                     .hidden().frame(width: 0, height: 0)
                 }
@@ -3082,8 +3364,8 @@ private struct SettingsStorageLifetimeTestPage: View {
         Group {
             if state.isActive {
                 LibrarySettingsPage(repository: repository, statisticsStore: ReadingStatisticsStore(repository: repository),
-                    fileStore: fileStore, storageLoader: loader, settings: .default,
-                    onOpenBook: { _ in }, onLibraryChanged: {}, onChange: { _ in })
+                    fileStore: fileStore, storageLoader: loader, settings: .constant(.default),
+                    onOpenBook: { _ in }, onLibraryChanged: {})
             } else {
                 Text("设置之外")
             }

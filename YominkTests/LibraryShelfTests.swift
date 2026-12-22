@@ -26,6 +26,8 @@ final class LibraryShelfTests: ReaderV2TestCase {
         model.beginSelection(with: book.id)
         model.beginSelection(with: other.id)
         XCTAssertEqual(model.selectedBookIDs, [book.id])
+        XCTAssertFalse(model.moveTargets.ungrouped)
+        XCTAssertEqual(model.moveTargets.groups.map(\.id), [group.id])
         model.moveSelectedBooks(to: group.id, repository: delayed)
         XCTAssertTrue(model.isMutating)
         try await waitForReviewGate(gate)
@@ -42,6 +44,59 @@ final class LibraryShelfTests: ReaderV2TestCase {
         let saved = try await repository.fetchBooks(scope: .group(group.id), sortOrder: .lastReadAt)
         XCTAssertEqual(saved.map(\.id), [book.id])
         XCTAssertFalse(try XCTUnwrap(saved.first).isFavorite)
+        await model.loadBooks(repository: delayed, scope: .all)
+        model.beginSelection(with: book.id)
+        XCTAssertTrue(model.moveTargets.ungrouped)
+        XCTAssertTrue(model.moveTargets.groups.isEmpty)
+        model.toggleSelection(for: other.id)
+        XCTAssertTrue(model.moveTargets.ungrouped)
+        XCTAssertEqual(model.moveTargets.groups.map(\.id), [group.id])
+    }
+
+    @MainActor
+    func testShelfCoalescesCommitsDuringReadAndPublishesLatestSnapshot() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let reads = StartupSettingsReads()
+        let repository = ModuleReviewRepository(base: base, storageReadGate: gate, storageReadAttempts: reads)
+        let model = LibraryViewModel()
+        let first = Task { await model.loadBooks(repository: repository, scope: .all) }
+        try await waitForReviewGate(gate)
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: base)
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        for _ in 0..<5 { base.bookInsertions.publish(book) }
+        let duringRead = await reads.count
+        XCTAssertEqual(duringRead, 1)
+        await gate.release()
+        await first.value
+        try await waitForImportUI { model.books.map(\.id) == [book.id] }
+        let afterRead = await reads.count
+        XCTAssertEqual(afterRead, 2, "在途读取结束后只补读一次")
+    }
+
+    @MainActor
+    func testCancellingExportLeavesNextShareSessionIntact() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let model = LibraryViewModel()
+        await model.reloadCurrentBooks(repository: repository)
+        model.beginSelection(with: book.id)
+        model.exportSelection(fileStore: fixture.fileStore) { _ in XCTFail("取消的导出不能再交付") }
+        XCTAssertTrue(model.isExporting)
+        model.cancelExport()
+        XCTAssertFalse(model.isExporting)
+        var shared: ExportPayload?
+        model.exportSelection(fileStore: fixture.fileStore) { shared = $0 }
+        try await waitForImportUI { !model.isExporting }
+        XCTAssertNil(model.importErrorMessage)
+        let payload = try XCTUnwrap(shared)
+        defer { payload.cleanup() }
+        let copy = try XCTUnwrap(payload.urls.first)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copy.path))
     }
 
     @MainActor
@@ -749,7 +804,7 @@ final class LibraryShelfTests: ReaderV2TestCase {
         XCTAssertEqual(environment.consumeStartupReading(settings: settings, latestBook: latest)?.id, latest.id)
         XCTAssertNil(environment.consumeStartupReading(settings: settings, latestBook: latest))
         let shareLaunch = AppEnvironment(bootstrapState: .bootstrapping)
-        shareLaunch.receivedDocument()
+        shareLaunch.cancelStartupReading()
         XCTAssertNil(shareLaunch.consumeStartupReading(settings: settings, latestBook: latest))
         let disabled = AppEnvironment(bootstrapState: .bootstrapping)
         XCTAssertNil(disabled.consumeStartupReading(settings: .default, latestBook: latest))
@@ -996,10 +1051,10 @@ final class LibraryShelfTests: ReaderV2TestCase {
         XCTAssertEqual(model.currentScope, .favorites)
         model.beginSelection(with: book.id)
         XCTAssertFalse(model.isSelecting)
-        await model.loadBooks(repository: base, scope: .all)
+        model.selectScope(.all, repository: base)
         await gate.release()
         await stale.value
-        XCTAssertEqual(model.currentScope, .all)
+        try await waitForImportUI { model.currentScope == .all }
         XCTAssertFalse(model.isBusy)
         XCTAssertEqual(model.books.map(\.id), [book.id])
         model.deleteBooks(original, repository: base, fileStore: fixture.fileStore)
@@ -1032,14 +1087,15 @@ final class LibraryShelfTests: ReaderV2TestCase {
         let lookup = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0) })
         var updated = books
         updated[0].progressPercentage = 0.7
-        XCTAssertTrue(ShelfBookUpdate(previous: books, lookup: lookup, next: updated).changedRows.isEmpty)
+        XCTAssertTrue(ShelfBookUpdate(previous: books, lookup: lookup, next: updated, gridColumns: 3).changedRows.isEmpty)
         updated[3].title += "改名"
-        XCTAssertEqual(ShelfBookUpdate(previous: books, lookup: lookup, next: updated).changedRows, IndexSet(integer: 1))
+        XCTAssertEqual(ShelfBookUpdate(previous: books, lookup: lookup, next: updated, gridColumns: 3).changedRows, IndexSet(integer: 1))
+        XCTAssertTrue(ShelfBookUpdate(previous: books, lookup: lookup, next: updated).changedRows.isEmpty, "列表不应计算网格行高")
         let shorter = Array(books.dropLast())
-        let removed = ShelfBookUpdate(previous: books, lookup: lookup, next: shorter)
+        let removed = ShelfBookUpdate(previous: books, lookup: lookup, next: shorter, gridColumns: 3)
         XCTAssertEqual(removed.changedRows, IndexSet(integer: 1))
         XCTAssertFalse(removed.isInsertion)
-        let insertion = ShelfBookUpdate(previous: shorter, lookup: removed.lookup, next: books)
+        let insertion = ShelfBookUpdate(previous: shorter, lookup: removed.lookup, next: books, gridColumns: 3)
         XCTAssertTrue(insertion.isInsertion)
         XCTAssertEqual(insertion.changedRows, IndexSet(integer: 1))
     }

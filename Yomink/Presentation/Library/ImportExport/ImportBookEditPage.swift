@@ -12,8 +12,8 @@ struct ImportBookEditPage: View {
     let onOpenExistingBook: (Book) -> Void
 
     @State private var title: String
-    @State private var author: String
-    @State private var intro: String
+    @State private var author = ""
+    @State private var intro = ""
     @StateObject private var tagSelection = BookTagSelection()
     @State private var isImporting = false
     @State private var activeAlert: ImportEditAlert?
@@ -25,7 +25,7 @@ struct ImportBookEditPage: View {
         importService: ImportService,
         repository: any BookDetailsRepository,
         targetGroupID: UUID? = nil,
-        onCommitted: @escaping () -> Void,
+        onCommitted: @escaping () -> Void = {},
         onImported: @escaping () -> Void,
         onOpenExistingBook: @escaping (Book) -> Void
     ) {
@@ -37,8 +37,6 @@ struct ImportBookEditPage: View {
         self.onImported = onImported
         self.onOpenExistingBook = onOpenExistingBook
         _title = State(initialValue: preview.title)
-        _author = State(initialValue: preview.author ?? "")
-        _intro = State(initialValue: preview.intro ?? "")
     }
 
     var body: some View {
@@ -176,7 +174,7 @@ struct ImportBookEditPage: View {
                     isImporting = false
                     activeAlert = .existing(book, restored: true)
                 case .imported:
-                    // 事务已经落库。即使页面刚离场，书架也应收到提交事件，只有导航需要检查取消。
+                    // 仓储已发布提交事件。外部导入只负责切换范围，页面离场后不再导航。
                     onCommitted()
                     try Task.checkCancellation()
                     isImporting = false

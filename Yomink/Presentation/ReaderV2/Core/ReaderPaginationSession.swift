@@ -14,6 +14,14 @@ final class ReaderPaginationSession {
     private var pruneScheduled = false
     private var tasks: [Int: (id: UUID, task: Task<ReaderDivisionResult, Error>)] = [:]
 
+    private let cacheBudget: Int
+    private var reducedViewport: Set<Int>?
+    var hasPendingLoads: Bool { !tasks.isEmpty }
+
+    init(cacheBudget: Int = 32 * 1024 * 1024) {
+        self.cacheBudget = cacheBudget
+    }
+
     deinit {
         openTask?.cancel()
         tasks.values.forEach { $0.task.cancel() }
@@ -36,10 +44,10 @@ final class ReaderPaginationSession {
     }
 
     // 同一会话只持有一本书、一套正文规则和一种有效版式。任一变化都使旧结果和在途任务失效。
-    func invalidateLayout(replacingWith results: [Int: ReaderDivisionResult] = [:]) {
+    func invalidateLayout() {
         beginOpen()
         failures.removeAll()
-        installLayout(results)
+        installLayout([:])
     }
 
     // 试排期间保留当前缓存及其排版参数。连续调节时始终以最后成功显示的版式为准。
@@ -53,11 +61,20 @@ final class ReaderPaginationSession {
     func installLayout(_ results: [Int: ReaderDivisionResult]) {
         cancelAll()
         retainedLayout = nil
+        reducedViewport = nil
         cache = results
     }
 
-    var exceedsCacheBudget: Bool {
-        cache.values.reduce(0) { $0 + $1.estimatedBytes } > 32 * 1024 * 1024
+    // 预算触发淘汰后，用同一视口锁住缩小的半径，防止下一帧重新装载刚淘汰的大章。
+    func preloadRadius(current: Int, visible: Set<Int>) -> Int {
+        let viewport = visible.union([current])
+        if reducedViewport == viewport { return 1 }
+        if cache.values.reduce(0, { $0 + $1.estimatedBytes }) > cacheBudget {
+            reducedViewport = viewport
+            return 1
+        }
+        reducedViewport = nil
+        return 2
     }
 
     func schedulePrune(_ prune: @escaping @MainActor () -> Void) {
@@ -75,7 +92,7 @@ final class ReaderPaginationSession {
         var retained = ReaderPageCalculator.cachedChapterIndexes(
             around: current, chapterCount: chapterCount, visibleIndexes: visible
         )
-        if exceedsCacheBudget {
+        if preloadRadius(current: current, visible: visible) == 1 {
             // 只收缩远端缓存，保护同屏章节及直接邻居，避免反复读取大章。
             let protected = visible.union([current])
             retained = retained.filter { index in protected.contains { abs($0 - index) <= 1 } }

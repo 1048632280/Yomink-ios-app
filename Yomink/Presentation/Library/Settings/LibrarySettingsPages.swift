@@ -6,34 +6,10 @@ struct LibrarySettingsPage: View {
     let repository: any LibraryRepository
     let statisticsStore: ReadingStatisticsStore
     let fileStore: AppFileStore
+    let storageLoader: StorageUsageLoader
+    @Binding var settings: LibrarySettings
     let onOpenBook: (Book) -> Void
     let onLibraryChanged: () -> Void
-    let onChange: (LibrarySettings) -> Void
-    let currentSettings: LibrarySettings
-
-    @State private var settings: LibrarySettings
-    private let storageLoader: StorageUsageLoader
-
-    init(
-        repository: any LibraryRepository,
-        statisticsStore: ReadingStatisticsStore,
-        fileStore: AppFileStore,
-        storageLoader: StorageUsageLoader,
-        settings: LibrarySettings,
-        onOpenBook: @escaping (Book) -> Void,
-        onLibraryChanged: @escaping () -> Void,
-        onChange: @escaping (LibrarySettings) -> Void
-    ) {
-        self.repository = repository
-        self.statisticsStore = statisticsStore
-        self.fileStore = fileStore
-        self.onOpenBook = onOpenBook
-        self.onLibraryChanged = onLibraryChanged
-        self.onChange = onChange
-        self.currentSettings = settings
-        _settings = State(initialValue: settings)
-        self.storageLoader = storageLoader
-    }
 
     var body: some View {
         ZStack {
@@ -69,12 +45,6 @@ struct LibrarySettingsPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationTitle("settings.title")
         .onAppear { storageLoader.beginSettingsAccess() }
-        .onChange(of: settings) { nextSettings in
-            onChange(nextSettings)
-        }
-        .onChange(of: currentSettings) { nextSettings in
-            settings = nextSettings
-        }
     }
 
     private var librarySection: some View {

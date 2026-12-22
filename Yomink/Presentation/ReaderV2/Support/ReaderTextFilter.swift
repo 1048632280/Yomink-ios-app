@@ -64,7 +64,41 @@ struct FilteredReaderText: Sendable {
     }
 }
 
-enum ReaderTextFilter {
+struct ReaderTextFilter: Sendable {
+    private let rules: [Rule]
+    var isEmpty: Bool { rules.isEmpty }
+
+    init(_ rules: [TextFilterRule] = []) {
+        self.rules = rules.compactMap { $0.source.isEmpty ? nil : Rule($0) }
+    }
+
+    // 正文、目录和搜索共用同一批规则。仅首次命中时拆分字素，未命中不展开替换串。
+    private final class Rule: @unchecked Sendable {
+        let source: String
+        let replacement: String
+        private let lock = NSLock()
+        private var prepared: ([String], [Int])?
+
+        init(_ rule: TextFilterRule) {
+            source = rule.source
+            replacement = rule.replacement ?? ""
+        }
+
+        func characters() throws -> ([String], [Int]) {
+            lock.lock()
+            defer { lock.unlock() }
+            if let prepared { return prepared }
+            var lengths: [Int] = []
+            for character in replacement {
+                if lengths.count & 4095 == 0 { try Task.checkCancellation() }
+                lengths.append(character.utf16.count)
+            }
+            let result = (source.map(String.init), lengths)
+            prepared = result
+            return result
+        }
+    }
+
     enum FilterError: LocalizedError {
         case expandedTextTooLarge
 
@@ -108,15 +142,14 @@ enum ReaderTextFilter {
         )
     }
 
-    static func filteredTitle(_ title: String, rules: [TextFilterRule]) throws -> String {
+    func filteredTitle(_ title: String) throws -> String {
         guard !rules.isEmpty else { return title.trimmingCharacters(in: .whitespacesAndNewlines) }
-        let filtered = try apply(rules: rules, to: title)
+        let filtered = try apply(to: title)
         // 替换结果可能包含换行，目录与正文使用相同的空行和缩进处理。
         return try removingBlankLines(from: filtered).trimmingWhitespace().normalizingLineBreaks().displayText
     }
 
-    static func readingFilteredText(
-        rules: [TextFilterRule],
+    func readingFilteredText(
         to originalText: String,
         chapterTitle: String? = nil
     ) throws -> FilteredReaderText {
@@ -128,7 +161,7 @@ enum ReaderTextFilter {
                 titleEnd = firstLine.utf8.count
             }
         }
-        let filtered = try apply(rules: rules, to: originalText, titleEnd: titleEnd)
+        let filtered = try apply(to: originalText, titleEnd: titleEnd)
         var body = try removingBlankLines(from: filtered).trimmingWhitespace().normalizingLineBreaks()
         if let titleEnd {
             // 按原文字节范围取出滤后标题，删除时不能把下一行升为标题。
@@ -136,7 +169,7 @@ enum ReaderTextFilter {
             body.chapterTitle = (body.displayText as NSString).substring(to: end)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         } else if let chapterTitle {
-            body.chapterTitle = try filteredTitle(chapterTitle, rules: rules)
+            body.chapterTitle = try filteredTitle(chapterTitle)
         }
         return body
     }
@@ -187,29 +220,25 @@ enum ReaderTextFilter {
         )
     }
 
-    static func apply(
-        rules: [TextFilterRule],
+    func apply(
         to originalText: String,
         titleEnd: Int? = nil
     ) throws -> FilteredReaderText {
         try Task.checkCancellation()
-        let activeRules = rules.filter { !$0.source.isEmpty }
-        guard activeRules.isEmpty == false else {
-            return try identityFilteredText(for: originalText)
-        }
 
         var current: RuleText?
         let originalSearch = originalText as NSString
-        let limit = originalSearch.length + expansionLimit
-        for rule in activeRules {
+        let limit = originalSearch.length + Self.expansionLimit
+        for rule in rules {
             try Task.checkCancellation()
             let text = current.map { $0.text as NSString } ?? originalSearch
             // 未命中不创建字符位置数组，也不复制正文和位置映射。
-            guard text.range(of: rule.source).location != NSNotFound else { continue }
+            let match = text.range(of: rule.source)
+            guard match.location != NSNotFound else { continue }
             let base = try current ?? RuleText(originalText)
-            current = try replacing(rule: rule, in: base, limit: limit, titleEnd: titleEnd) ?? base
+            current = try Self.replacing(rule: rule, firstMatch: match, in: base, limit: limit, titleEnd: titleEnd) ?? base
         }
-        guard let current else { return try identityFilteredText(for: originalText) }
+        guard let current else { return try Self.identityFilteredText(for: originalText) }
         var offsets: [Int] = []
         offsets.reserveCapacity(current.boundaries.last! + 1)
         for index in current.starts.indices {
@@ -223,7 +252,7 @@ enum ReaderTextFilter {
         return FilteredReaderText(displayText: current.text, originalByteOffsetsByUTF16Index: offsets)
     }
 
-    private static func removingBlankLines(from filtered: FilteredReaderText) throws -> FilteredReaderText {
+    private func removingBlankLines(from filtered: FilteredReaderText) throws -> FilteredReaderText {
         guard filtered.displayText.isEmpty == false else {
             return filtered
         }
@@ -346,24 +375,19 @@ enum ReaderTextFilter {
     }
 
     private static func replacing(
-        rule: TextFilterRule, in base: RuleText, limit: Int, titleEnd: Int?
+        rule: Rule, firstMatch: NSRange, in base: RuleText, limit: Int, titleEnd: Int?
     ) throws -> RuleText? {
-        let sourceCharacters = rule.source.map(String.init)
         let nsText = base.text as NSString
-        let replacement = rule.replacement ?? ""
+        let replacement = rule.replacement
         let length = replacement.utf16.count
         guard length <= limit else { throw FilterError.expandedTextTooLarge }
-        var replacementLengths: [Int] = []
-        for character in replacement {
-            if replacementLengths.count & 4095 == 0 { try Task.checkCancellation() }
-            replacementLengths.append(character.utf16.count)
-        }
+        let (sourceCharacters, replacementLengths) = try rule.characters()
         var parts: [String] = []
         var boundaries = [0]
         var starts: [Int] = []
         var ends: [Int] = []
         var cursor = 0
-        var scanOffset = 0
+        var match = firstMatch
         var didReplace = false
 
         // 首个换行是标题与正文的分界。连锁替换也按原文字节判断，正文内部仍允许跨行。
@@ -384,12 +408,9 @@ enum ReaderTextFilter {
             ends.append(contentsOf: base.ends[cursor..<end])
         }
 
-        while scanOffset < nsText.length {
+        while match.location != NSNotFound {
             try Task.checkCancellation()
-            let match = nsText.range(of: rule.source, options: [], range: NSRange(
-                location: scanOffset, length: nsText.length - scanOffset
-            ))
-            guard match.location != NSNotFound else { break }
+            let scanOffset: Int
             // 系统查找支持规范等价；校验字符边界，不能截断 Emoji 或组合字符。
             if let first = base.characterIndex(at: match.location),
                let end = base.characterIndex(at: NSMaxRange(match)),
@@ -418,6 +439,10 @@ enum ReaderTextFilter {
                 // 无效命中可能与下一处合法命中重叠，不能直接跳过整个命中范围。
                 scanOffset = match.location + 1
             }
+            guard scanOffset < nsText.length else { break }
+            match = nsText.range(of: rule.source, options: [], range: NSRange(
+                location: scanOffset, length: nsText.length - scanOffset
+            ))
         }
         guard didReplace else { return nil }
         try appendUnchanged(until: base.starts.count)

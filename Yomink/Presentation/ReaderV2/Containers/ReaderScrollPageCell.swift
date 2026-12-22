@@ -35,9 +35,7 @@ final class ReaderScrollPageCell: UITableViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         pageModel = nil
-        textView.contentRectOverride = nil
         textView.setAttributedText(NSAttributedString(string: ""))
-        textView.setHighlightedRanges([])
     }
 
     func configure(
@@ -50,7 +48,6 @@ final class ReaderScrollPageCell: UITableViewCell {
         updateMargins(layout)
         updateBackground(theme: theme)
         textView.contentColor = theme.contentColor
-        textView.contentRectOverride = nil
         textView.setAttributedText(attributedText)
         setNeedsLayout()
     }

@@ -29,8 +29,8 @@ struct TXTTextDecoder: Sendable {
                 return try Self.checked(text, encoding: candidate.name, utf8: candidate.encoding == .utf8 ? content : nil)
             }
             if candidate.encoding == .utf8,
-               let text = Self.lossyUTF8(content) {
-                return try Self.checked(text, encoding: candidate.name)
+               let decoded = try Self.checkedLossy(String(decoding: content, as: UTF8.self), encoding: candidate.name) {
+                return decoded
             }
             throw DecodeError.unsupportedEncoding
         }
@@ -51,14 +51,15 @@ struct TXTTextDecoder: Sendable {
             }
         }
         try Task.checkCancellation()
-        if let text = Self.lossyUTF8(data) {
-            return try Self.checked(text, encoding: "utf-8")
+        if let decoded = try Self.checkedLossy(String(decoding: data, as: UTF8.self), encoding: "utf-8") {
+            return decoded
         }
         // 只为探测到主体为 GB18030 的文件尝试有损转换，不遍历编码强行接受乱码。
         let lossyEncoding = Self.detectChineseEncoding(in: sample, allowsLossy: true)
         if let candidate = Self.chineseEncodings.first, lossyEncoding == candidate.encoding.rawValue,
-           let text = try Self.lossyGB18030(data, encoding: candidate.encoding) {
-            return try Self.checked(text, encoding: candidate.name)
+           let text = try Self.lossyGB18030(data, encoding: candidate.encoding),
+           let decoded = try Self.checkedLossy(text, encoding: candidate.name) {
+            return decoded
         }
         throw DecodeError.unsupportedEncoding
     }
@@ -71,11 +72,6 @@ struct TXTTextDecoder: Sendable {
             .allowLossyKey: allowsLossy,
             .likelyLanguageKey: "zh"
         ], convertedString: nil, usedLossyConversion: &lossy)
-    }
-
-    private static func lossyUTF8(_ data: Data) -> String? {
-        let text = String(decoding: data, as: UTF8.self)
-        return hasLimitedDamage(text) ? text : nil
     }
 
     private static func lossyGB18030(_ data: Data, encoding: String.Encoding) throws -> String? {
@@ -137,37 +133,40 @@ struct TXTTextDecoder: Sendable {
                 if damagedUnits > max(data.count / 200, 1) { return nil }
             }
             flush()
-            return hasLimitedDamage(text) ? text : nil
+            return text
         }
     }
 
-    private static func hasLimitedDamage(_ text: String) -> Bool {
-        var count = 0
-        var replacements = 0
-        for scalar in text.unicodeScalars {
-            count += 1
-            if count & 65_535 == 0, Task.isCancelled { return false }
-            if scalar.value == 0xFFFD { replacements += 1 }
-        }
-        return count > 0 && replacements > 0 && Double(replacements) / Double(count) < 0.005
+    private static func checkedLossy(_ text: String, encoding: String) throws -> DecodedText? {
+        // 有损路径只扫一次标量，同时核对损坏率、控制字符与字数。
+        let totals = try inspect(text, countReplacements: true)
+        guard totals.replacements > 0, Double(totals.replacements) / Double(totals.count) < 0.005 else { return nil }
+        return try checked(text, encoding: encoding, totals: totals)
     }
 
-    private static func checked(_ text: String, encoding: String, utf8: Data? = nil) throws -> DecodedText {
-        var count = 0
-        var controls = 0
-        var wordCount = 0
-        func isDiscardedControl(_ scalar: Unicode.Scalar) -> Bool {
-            switch scalar.value {
-            case 0x09, 0x0A, 0x0C, 0x0D: return false
-            default: return scalar.value < 0x20
-            }
+    private static func isDiscardedControl(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x09, 0x0A, 0x0C, 0x0D: return false
+        default: return scalar.value < 0x20
         }
+    }
+
+    private typealias Totals = (count: Int, controls: Int, wordCount: Int, replacements: Int)
+
+    private static func inspect(_ text: String, countReplacements: Bool) throws -> Totals {
+        var totals: Totals = (0, 0, 0, 0)
         for scalar in text.unicodeScalars {
-            count += 1
-            if count & 65_535 == 0 { try Task.checkCancellation() }
-            if isDiscardedControl(scalar) { controls += 1 }
-            else if !scalar.properties.isWhitespace { wordCount += 1 }
+            totals.count += 1
+            if totals.count & 65_535 == 0 { try Task.checkCancellation() }
+            if countReplacements, scalar.value == 0xFFFD { totals.replacements += 1 }
+            if isDiscardedControl(scalar) { totals.controls += 1 }
+            else if !scalar.properties.isWhitespace { totals.wordCount += 1 }
         }
+        return totals
+    }
+
+    private static func checked(_ text: String, encoding: String, utf8: Data? = nil, totals: Totals? = nil) throws -> DecodedText {
+        let (count, controls, wordCount, _) = try totals ?? inspect(text, countReplacements: false)
         // 旧 TXT 常夹带空字符等排版残留，少量杂字符清理后仍可阅读；高密度控制数据仍拒绝。
         guard controls <= 2 || Double(controls) / Double(max(count, 1)) <= 0.05 else {
             throw DecodeError.unsupportedEncoding

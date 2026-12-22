@@ -56,6 +56,45 @@ final class AppDatabaseConstraintsTests: XCTestCase {
         XCTAssertEqual(count, 0)
     }
 
+    func testBatchMoveRollsBackEarlierChunksAndAllowsMovingBackToUngrouped() async throws {
+        let database = try AppDatabase.inMemory()
+        let repository = GRDBLibraryRepository(database: database)
+        let group = try await repository.createGroup(name: "批量移动")
+        let ids = Set((0..<1_001).map { _ in UUID() })
+        try await database.writer.write { db in
+            let statement = try db.makeStatement(sql: """
+                INSERT INTO books(id, title, fileName, fileSize, importedAt, sourcePath)
+                VALUES (?, '书', 'book.txt', 0, '2026-01-01T00:00:00.000Z', ?)
+                """)
+            for id in ids {
+                try statement.execute(arguments: [id.uuidString, "Books/\(id.uuidString)/content.txt"])
+            }
+            // 第一批完成后让下一条更新失败，验证跨批次的事务边界。
+            try db.execute(sql: """
+                CREATE TRIGGER fail_next_chunk BEFORE UPDATE OF groupId ON books
+                WHEN (SELECT COUNT(*) FROM books WHERE groupId IS NOT NULL) = 500
+                BEGIN SELECT RAISE(ABORT, 'second chunk'); END
+                """)
+        }
+        do {
+            try await repository.moveBooks(ids: ids, to: group.id)
+            XCTFail("第二批写入应失败")
+        } catch let error as DatabaseError {
+            XCTAssertEqual(error.message, "second chunk")
+        }
+        let unchanged = try await database.writer.write { db in
+            try db.execute(sql: "DROP TRIGGER fail_next_chunk")
+            return try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM books WHERE groupId IS NULL")
+        }
+        XCTAssertEqual(unchanged, ids.count)
+        try await repository.moveBooks(ids: ids, to: group.id)
+        let moved = try await repository.fetchBooks(scope: .group(group.id), sortOrder: .importedAt)
+        XCTAssertEqual(Set(moved.map(\.id)), ids)
+        try await repository.moveBooks(ids: ids, to: nil)
+        let ungrouped = try await repository.fetchBooks(scope: .ungrouped, sortOrder: .importedAt)
+        XCTAssertEqual(Set(ungrouped.map(\.id)), ids)
+    }
+
     func testHistoryCleanupMigrationKeepsLatestTimestampAndIDAndCreatesGroupIndex() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let store = try AppFileStore.preview(rootURL: root)
@@ -449,6 +488,11 @@ final class AppDatabaseConstraintsTests: XCTestCase {
         XCTAssertEqual(original.sortOrder, .importedAt)
         XCTAssertEqual(original.appearance, .system)
         XCTAssertFalse(original.resumesLastBookOnLaunch)
+        let damaged = Data(#"{"appearance":"unknown","recordsReadingTime":false,"resumesLastBookOnLaunch":true}"#.utf8)
+        let recovered = try JSONDecoder().decode(LibrarySettings.self, from: damaged)
+        XCTAssertEqual(recovered.appearance, .system)
+        XCTAssertFalse(recovered.recordsReadingTime)
+        XCTAssertTrue(recovered.resumesLastBookOnLaunch)
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let preferences = LibrarySettings(viewMode: .grid, sortOrder: .lastReadAt, appearance: .light, resumesLastBookOnLaunch: true)
         try await repository.saveLibrarySettings(preferences)
@@ -929,7 +973,7 @@ final class AppFileStoreDeletionStagingTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: contentURL.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: stagedURL.path))
 
-        try fileStore.recoverStagedBookDeletions(validBookIDs: [bookID])
+        try fileStore.recoverStagedBook(stagedURL, id: bookID, fileSize: 4, contentHash: nil)
 
         XCTAssertTrue(FileManager.default.fileExists(atPath: contentURL.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: stagedURL.path))
@@ -950,7 +994,7 @@ final class AppFileStoreDeletionStagingTests: XCTestCase {
         try Data("body".utf8).write(to: fileStore.contentURL(for: bookID))
 
         let stagedURL = try XCTUnwrap(fileStore.stageBookFilesForDeletion(id: bookID))
-        try fileStore.recoverStagedBookDeletions(validBookIDs: [])
+        _ = try AppDatabase(fileStore: fileStore)
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: fileStore.bookDirectoryURL(for: bookID).path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: stagedURL.path))
@@ -1482,6 +1526,38 @@ final class BookSearchEscapingTests: XCTestCase {
         XCTAssertFalse(BookTitleSearch(keyword: "yinle").matches("音乐"))
     }
 
+    @MainActor
+    func testSearchReusesRunningQueryAndRechecksAfterCatalogChanges() async throws {
+        let database = try AppDatabase.inMemory()
+        let repository = GRDBLibraryRepository(database: database)
+        let book = try await insertBook(title: "旧书名", contentHash: UUID().uuidString, repository: repository)
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let requests = BookSearchRequests()
+        let search = ModuleReviewRepository(base: repository, searchRequests: requests,
+            delayedSearchKeyword: "旧书名", bookSearchGate: gate)
+        let model = GlobalBookSearchModel(repository: search, sortOrder: .lastReadAt)
+        model.selectHistory("旧书名")
+        try await waitForReviewGate(gate)
+        model.submit()
+        _ = try await insertBook(title: "另一本", contentHash: UUID().uuidString, repository: repository)
+        await gate.release()
+        for _ in 0..<500 where model.isSearching { try await Task.sleep(nanoseconds: 10_000_000) }
+        let initial = await requests.values
+        XCTAssertEqual(initial, ["旧书名"])
+        XCTAssertEqual(model.results.map(\.id), [book.id])
+        let other = GRDBLibraryRepository(database: database)
+        _ = try await other.updateBookDetails(id: book.id, title: "新书名", author: nil, intro: nil, tagIDs: nil)
+        model.resumeSearching()
+        for _ in 0..<500 where model.isSearching { try await Task.sleep(nanoseconds: 10_000_000) }
+        model.submit()
+        await model.waitForPendingHistory()
+        let refreshed = await requests.values
+        XCTAssertEqual(refreshed, ["旧书名", "旧书名"])
+        XCTAssertTrue(model.results.isEmpty)
+        XCTAssertEqual(model.settledKeyword, "旧书名")
+    }
+
     func testPinyinRepositorySearchPreservesOrderAndUpdatesAfterRename() async throws {
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let first = try await insertBook(title: "斗罗大陆", contentHash: "pinyin-first", repository: repository)
@@ -1605,13 +1681,13 @@ final class BookSearchEscapingTests: XCTestCase {
         XCTAssertEqual(groupedBooks.map(\.id), [firstBook.id])
         XCTAssertEqual(favoriteBooks.first { $0.id == firstBook.id }?.groupID, group.id)
 
-        let updatedSecondBook = try await repository.setBookFavorite(id: secondBook.id, isFavorite: false)
+        let updatedFavoriteDate = try await repository.setBookFavorite(id: secondBook.id, isFavorite: false)
         let favoriteBooksAfterCancel = try await repository.fetchBooks(
             scope: .favorites,
             sortOrder: .importedAt
         )
 
-        XCTAssertNil(updatedSecondBook.favoriteAt)
+        XCTAssertNil(updatedFavoriteDate)
         XCTAssertEqual(favoriteBooksAfterCancel.map(\.id), [firstBook.id])
     }
 
@@ -1956,6 +2032,11 @@ final class ImportServiceDuplicateTests: XCTestCase {
         let reopened = ImportService(fileStore: store, libraryRepository: repository)
         guard case .imported = try await reopened.importBookCheckingDuplicate(from: short) else {
             return XCTFail("不能把独立短篇误认为残缺原书")
+        }
+        // 等长文件才会触发旧书回填，确保后面的修复确实经过不可读候选的重试路径。
+        try Data(repeating: 65, count: full.count).write(to: short)
+        guard case .imported = try await reopened.importBookCheckingDuplicate(from: short) else {
+            return XCTFail("不能把等长异文误认为残缺原书")
         }
         let missing = try await repository.fetchBooksMissingContentHash()
         XCTAssertEqual(missing.map(\.id), [book.id])

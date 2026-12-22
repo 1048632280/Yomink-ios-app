@@ -106,29 +106,6 @@ extension LibraryView {
         viewModel.presentBatchImportCard()
     }
 
-    func reloadBooksIfReady(coalescingBatchUpdates: Bool = false) {
-        guard case let .ready(services) = environment.bootstrapState else { return }
-        if coalescingBatchUpdates {
-            guard batchShelfReloadTask == nil else { return }
-            batchShelfReloadTask = Task {
-                var observedRevision: Int
-                repeat {
-                    observedRevision = viewModel.batchRefreshRevision
-                    guard !Task.isCancelled else { return }
-                    await viewModel.reloadCurrentBooks(repository: services.libraryRepository)
-                    guard !Task.isCancelled else { return }
-                    // 查询完成后的变更交给列表/网格各自的系统快照队列，不再在此改动滚动偏移。
-                    if observedRevision != viewModel.batchRefreshRevision {
-                        do { try await Task.sleep(nanoseconds: 400_000_000) } catch { return }
-                    }
-                } while !Task.isCancelled && observedRevision != viewModel.batchRefreshRevision
-                batchShelfReloadTask = nil
-            }
-        } else {
-            Task { await viewModel.reloadCurrentBooks(repository: services.libraryRepository) }
-        }
-    }
-
     func requestImportFromDrawer() {
         guard isDrawerInputEnabled else { return }
         environment.cancelStartupReading()

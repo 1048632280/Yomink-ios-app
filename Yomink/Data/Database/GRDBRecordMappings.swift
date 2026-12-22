@@ -14,7 +14,7 @@ extension Book {
         let lastReadAtString: String? = row["lastReadAt"]
         let favoriteAtString: String? = row["favoriteAt"]
         let groupIDString: String? = row["groupId"]
-        let progressPercentage: Double = row["progressPercentage"] ?? 0
+        let progressPercentage: Double = row["progressPercentage"]
         let lastReadAt = lastReadAtString.flatMap(DatabaseDateFormatter.date(from:))
         let favoriteAt = favoriteAtString.flatMap(DatabaseDateFormatter.date(from:))
         let groupID = groupIDString.flatMap(UUID.init(uuidString:))
@@ -49,7 +49,7 @@ extension Book {
             favoriteAt: favoriteAt,
             pinnedAt: (row["pinnedAt"] as String?).flatMap(DatabaseDateFormatter.date(from:)),
             groupID: groupID,
-            progressPercentage: min(max(progressPercentage, 0), 1),
+            progressPercentage: progressPercentage,
             contentHash: row["contentHash"],
             sourcePath: row["sourcePath"]
         )
@@ -234,8 +234,6 @@ extension ReadingHistoryItem {
         self.init(
             id: id,
             book: book,
-            chapterTitle: row["chapterTitle"],
-            offset: row["offset"],
             readAt: readAt
         )
     }

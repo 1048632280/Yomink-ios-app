@@ -10,7 +10,8 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
     private(set) var isTransitioning = false
     private var needsAdjacentPageInvalidation = false
     private var pageTransitionGeneration = 0
-    private var pendingDisplay: (() -> Void)?
+    private var waitingDisplay: (id: UUID, continuation: CheckedContinuation<Bool, Never>)?
+    var hasPendingDisplay: Bool { waitingDisplay != nil }
     private var pageTheme: ReaderTheme?
     private var widgetVisibility: ReaderSettings.WidgetVisibility?
     var makePageController: (@MainActor (ReaderPageModel) -> ReaderPageViewController?)?
@@ -20,8 +21,8 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
     private var boundaryStart: (page: ReaderPageModel, delta: Int)?
     var onPageTurnCompleted: (@MainActor (ReaderPageModel) -> Void)?
 
-    var turnPageType: ReaderTurnPageType {
-        .horizontalScroll
+    var turnPageType: ReaderSettings.PageMode {
+        .paged
     }
 
     var viewController: UIViewController {
@@ -62,20 +63,39 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
         disableSystemTapGestures()
     }
 
+    // 翻页过程中等待 UIKit 确认转场结束，等待期间旧版式和已显示位置仍然有效。
+    func waitForDisplaySlot() async throws {
+        while turnPageType == .curl, isTransitioning {
+            try Task.checkCancellation()
+            let id = UUID()
+            let finished: Bool = await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    waitingDisplay = (id, continuation)
+                }
+            } onCancel: { [weak self] in
+                Task { @MainActor in
+                    if self?.waitingDisplay?.id == id { self?.releaseDisplaySlot() }
+                }
+            }
+            guard finished else { throw CancellationError() }
+        }
+        try Task.checkCancellation()
+    }
+
+    func releaseDisplaySlot(finished: Bool = false) {
+        let pending = waitingDisplay
+        waitingDisplay = nil
+        pending?.continuation.resume(returning: finished)
+    }
+
+    @discardableResult
     func display(
         pageModel: ReaderPageModel,
         pageController: ReaderPageViewController,
         direction: ReaderPageTurnDirection
-    ) {
-        if turnPageType == .pageCurl, isTransitioning {
-            // 绝对跳转和重排只保留最后一次，等卷页收尾后再交给 UIKit。
-            pendingDisplay = { [weak self] in
-                self?.display(pageModel: pageModel, pageController: pageController, direction: direction)
-            }
-            return
-        }
+    ) -> Bool {
+        guard turnPageType != .curl || !isTransitioning else { return false }
         synchronizeAppearance(of: pageController)
-        currentPageModel = pageModel
         let transition = beginPageTransition()
         pageViewController.setViewControllers(
             [pageController],
@@ -86,6 +106,9 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
             self?.refreshPrioritizedReturnGesture()
         }
         refreshPrioritizedReturnGesture()
+        guard currentPageController() === pageController else { return false }
+        currentPageModel = pageModel
+        return true
     }
 
     @discardableResult
@@ -99,9 +122,8 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
     func finishPageTransition(generation: Int? = nil) -> Bool {
         guard generation == nil || generation == pageTransitionGeneration else { return false }
         isTransitioning = false
-        if let display = pendingDisplay {
-            pendingDisplay = nil
-            display()
+        if hasPendingDisplay {
+            releaseDisplaySlot(finished: true)
             return false
         }
         if needsAdjacentPageInvalidation { invalidateAdjacentPages() }
@@ -111,7 +133,7 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
     // 预载完成后允许 UIKit 重查曾返回 nil 的邻页；转场中延后，避免打断手势。
     func invalidateAdjacentPages() {
         // 仿真翻页在手势开始时查询邻页，重装数据源会打断 UIKit 的卷边收尾。
-        guard turnPageType == .horizontalScroll else { return }
+        guard turnPageType == .paged else { return }
         needsAdjacentPageInvalidation = true
         guard !isTransitioning else { return }
         needsAdjacentPageInvalidation = false
@@ -209,7 +231,7 @@ class ReaderPageContainer: UIViewController, ReaderContainerProtocol {
         defer { finishPageTransition() }
         pageViewController.viewControllers?.compactMap { $0 as? ReaderPageViewController }
             .forEach { synchronizeAppearance(of: $0) }
-        guard completed, pendingDisplay == nil,
+        guard completed, !hasPendingDisplay,
               let pageController = pageViewController.viewControllers?.first as? ReaderPageViewController,
               let pageModel = pageController.pageModel else {
             return

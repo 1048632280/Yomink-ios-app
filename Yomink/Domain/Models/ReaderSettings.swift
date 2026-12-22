@@ -472,8 +472,7 @@ struct ReaderSettings: Codable, Equatable, Sendable {
         pageMode = (try? container.decodeIfPresent(PageMode.self, forKey: .pageMode)) ?? .paged
         theme = (try? container.decodeIfPresent(Theme.self, forKey: .theme)) ?? .white
         layoutPreset = (try? container.decodeIfPresent(LayoutPreset.self, forKey: .layoutPreset)) ?? .standard
-        customLayoutValues = (try? container.decodeIfPresent(LayoutValues.self, forKey: .customLayoutValues))?
-            .normalized
+        customLayoutValues = try? container.decodeIfPresent(LayoutValues.self, forKey: .customLayoutValues)
         fontSize = (try? container.decodeIfPresent(Double.self, forKey: .fontSize)) ?? 18
         autoReadSpeed = (try? container.decodeIfPresent(Double.self, forKey: .autoReadSpeed))
             ?? Self.defaultAutoReadSpeed

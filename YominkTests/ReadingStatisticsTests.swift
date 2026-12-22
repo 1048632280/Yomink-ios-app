@@ -194,6 +194,8 @@ final class ReadingStatisticsTests: XCTestCase {
         store.record([entry])
         let snapshot = try await store.load()
         XCTAssertEqual(snapshot.total, 34)
+        let successfulBatch = await repository.lastBatch
+        XCTAssertEqual(successfulBatch, [ReadingTimeEntry(bookID: bookID, day: entry.day, seconds: 34)])
         store.record([entry])
         try await store.clear()
         let empty = try await store.load()
@@ -203,6 +205,7 @@ final class ReadingStatisticsTests: XCTestCase {
 
 private actor StatisticsTestRepository: ReadingStatisticsRepository {
     private var failNext: Bool
+    private(set) var lastBatch: [ReadingTimeEntry] = []
     private(set) var days: [Int: TimeInterval] = [:]
     init(failFirstWrite: Bool = true) { failNext = failFirstWrite }
     func addReadingTime(_ entries: [ReadingTimeEntry]) throws {
@@ -210,6 +213,7 @@ private actor StatisticsTestRepository: ReadingStatisticsRepository {
             failNext = false
             throw CocoaError(.fileWriteUnknown)
         }
+        lastBatch = entries
         for entry in entries { days[entry.day, default: 0] += entry.seconds }
     }
     func fetchReadingStatistics() -> ReadingStatistics { ReadingStatistics(daily: days, ranking: []) }

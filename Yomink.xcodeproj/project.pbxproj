@@ -21,14 +21,12 @@
 		C0DE30000000000000000201 /* ReaderNavigationHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE30000000000000000200 /* ReaderNavigationHelpers.swift */; };
 		C0DE30000000000000000301 /* ReaderContentTarget.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE30000000000000000300 /* ReaderContentTarget.swift */; };
 		C0DE30000000000000000401 /* ReaderContentsViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE30000000000000000400 /* ReaderContentsViewController.swift */; };
-		C0DE60000000000000000101 /* ReaderTurnPageType.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000000100 /* ReaderTurnPageType.swift */; };
 		C0DE60000000000000000201 /* ReaderPageModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000000200 /* ReaderPageModel.swift */; };
 		C0DE60000000000000000301 /* ReaderRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000000300 /* ReaderRecord.swift */; };
 		C0DE60000000000000000401 /* ReaderLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000000400 /* ReaderLayout.swift */; };
 		C0DE60000000000000000501 /* ReaderTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000000500 /* ReaderTheme.swift */; };
 		C0DE60000000000000000601 /* ReaderChapterProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000000600 /* ReaderChapterProvider.swift */; };
 		C0DE60000000000000000701 /* ReaderProgressBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000000700 /* ReaderProgressBridge.swift */; };
-		C0DE60000000000000000801 /* ReaderBookAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000000800 /* ReaderBookAdapter.swift */; };
 		C0DE60000000000000000901 /* ReaderPageCalculator.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000000900 /* ReaderPageCalculator.swift */; };
 		C0DE60000000000000000A01 /* PaibanManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000000A00 /* PaibanManager.swift */; };
 		C0DE60000000000000000B01 /* TextReadViewBase.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000000B00 /* TextReadViewBase.swift */; };
@@ -42,7 +40,6 @@
 		1124127FDF8AEAA2D6BF8477 /* ReaderV2ViewController+Gestures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49D80920F175C5EFE96C4CC9 /* ReaderV2ViewController+Gestures.swift */; };
 		A95CC2838C072F0E902E45FA /* ReaderV2ViewController+AutoRead.swift in Sources */ = {isa = PBXBuildFile; fileRef = 008EFAA83C9677CDF841A73C /* ReaderV2ViewController+AutoRead.swift */; };
 		C0DE60000000000000000F01 /* ReaderV2HostView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000000F00 /* ReaderV2HostView.swift */; };
-		C0DE60000000000000001001 /* ReaderRecordBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000001000 /* ReaderRecordBridge.swift */; };
 		C0DE60000000000000001101 /* ReaderFontManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000001100 /* ReaderFontManager.swift */; };
 		C0DE60000000000000001201 /* ReaderPageBackgroundView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000001200 /* ReaderPageBackgroundView.swift */; };
 		C0DE60000000000000001301 /* ReaderContainerProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE60000000000000001300 /* ReaderContainerProtocol.swift */; };
@@ -173,14 +170,12 @@
 		C0DE30000000000000000200 /* ReaderNavigationHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderNavigationHelpers.swift; sourceTree = "<group>"; };
 		C0DE30000000000000000300 /* ReaderContentTarget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderContentTarget.swift; sourceTree = "<group>"; };
 		C0DE30000000000000000400 /* ReaderContentsViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderContentsViewController.swift; sourceTree = "<group>"; };
-		C0DE60000000000000000100 /* ReaderTurnPageType.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/ReaderTurnPageType.swift; sourceTree = "<group>"; };
 		C0DE60000000000000000200 /* ReaderPageModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/ReaderPageModel.swift; sourceTree = "<group>"; };
 		C0DE60000000000000000300 /* ReaderRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/ReaderRecord.swift; sourceTree = "<group>"; };
 		C0DE60000000000000000400 /* ReaderLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/ReaderLayout.swift; sourceTree = "<group>"; };
 		C0DE60000000000000000500 /* ReaderTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme/ReaderTheme.swift; sourceTree = "<group>"; };
 		C0DE60000000000000000600 /* ReaderChapterProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Bridge/ReaderChapterProvider.swift; sourceTree = "<group>"; };
 		C0DE60000000000000000700 /* ReaderProgressBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Bridge/ReaderProgressBridge.swift; sourceTree = "<group>"; };
-		C0DE60000000000000000800 /* ReaderBookAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Bridge/ReaderBookAdapter.swift; sourceTree = "<group>"; };
 		C0DE60000000000000000900 /* ReaderPageCalculator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/ReaderPageCalculator.swift; sourceTree = "<group>"; };
 		C0DE60000000000000000A00 /* PaibanManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/PaibanManager.swift; sourceTree = "<group>"; };
 		C0DE60000000000000000B00 /* TextReadViewBase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Rendering/TextReadViewBase.swift; sourceTree = "<group>"; };
@@ -194,7 +189,6 @@
 		49D80920F175C5EFE96C4CC9 /* ReaderV2ViewController+Gestures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Chrome/ReaderV2ViewController+Gestures.swift"; sourceTree = "<group>"; };
 		008EFAA83C9677CDF841A73C /* ReaderV2ViewController+AutoRead.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Chrome/ReaderV2ViewController+AutoRead.swift"; sourceTree = "<group>"; };
 		C0DE60000000000000000F00 /* ReaderV2HostView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Integration/ReaderV2HostView.swift; sourceTree = "<group>"; };
-		C0DE60000000000000001000 /* ReaderRecordBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Bridge/ReaderRecordBridge.swift; sourceTree = "<group>"; };
 		C0DE60000000000000001100 /* ReaderFontManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/ReaderFontManager.swift; sourceTree = "<group>"; };
 		C0DE60000000000000001200 /* ReaderPageBackgroundView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Rendering/ReaderPageBackgroundView.swift; sourceTree = "<group>"; };
 		C0DE60000000000000001300 /* ReaderContainerProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Containers/ReaderContainerProtocol.swift; sourceTree = "<group>"; };
@@ -481,7 +475,6 @@
 				04B265BA2C20C27E9064BC93 /* ImportService+iCloud.swift */,
 				828B3F46E2654A7AAFE29500 /* BookDeletionService.swift */,
 				C0DE50000000000000000100 /* ImportModels.swift */,
-				4806C13B25E04C80AFA20100 /* PreviewLibraryRepository.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -548,9 +541,6 @@
 				C0DE60000000000000002000 /* Support */,
 				C0DE60000000000000000600 /* ReaderChapterProvider.swift */,
 				C0DE60000000000000000700 /* ReaderProgressBridge.swift */,
-				C0DE60000000000000000800 /* ReaderBookAdapter.swift */,
-				C0DE60000000000000001000 /* ReaderRecordBridge.swift */,
-				C0DE60000000000000000100 /* ReaderTurnPageType.swift */,
 				C0DE60000000000000000200 /* ReaderPageModel.swift */,
 				C0DE60000000000000000300 /* ReaderRecord.swift */,
 				C0DE60000000000000000400 /* ReaderLayout.swift */,
@@ -617,6 +607,7 @@
 				C0DE70000000000000000100 /* ReaderV2TestSupport.swift */,
 				A8F739B8432A1EFEECE27614 /* ReaderV2NavigationTestSupport.swift */,
 				57914A8930D17A6ABEAB386C /* ReaderV2RepositoryTestSupport.swift */,
+				4806C13B25E04C80AFA20100 /* PreviewLibraryRepository.swift */,
 				3CC26DF84CB7DB0B1A008992 /* ReaderSupportPagesTests.swift */,
 				A77EFC02F8C2A0BCEEC99BA8 /* ReaderPaginationTests.swift */,
 				EAD330D43F5818DC7A9C2CC0 /* ReaderContainersTests.swift */,
@@ -786,7 +777,6 @@
 				FB83669003DE231C1029739C /* ImportBatchPipeline.swift in Sources */,
 				082C73F8CE913A8492E8DFC5 /* ImportService+iCloud.swift in Sources */,
 				C0DE50000000000000000101 /* ImportModels.swift in Sources */,
-				4806C13B25E04C80AFA20101 /* PreviewLibraryRepository.swift in Sources */,
 				1F77D3C1BDBD4F7B8C2A3A01 /* TXTTextDecoder.swift in Sources */,
 				AA55C6D1B3F442539D4F0001 /* ChapterIndexer.swift in Sources */,
 				0CC7AEF4199B48E0A7B02401 /* LibraryView.swift in Sources */,
@@ -823,14 +813,12 @@
 				A1F4202A2F3446629FBC1E01 /* LibrarySidebarView.swift in Sources */,
 				85F65F2A56AB45299E94D801 /* AddBookSidebarView.swift in Sources */,
 				5A6C90E4D1A9485B8F9A7601 /* SidebarStyle.swift in Sources */,
-				C0DE60000000000000000101 /* ReaderTurnPageType.swift in Sources */,
 				C0DE60000000000000000201 /* ReaderPageModel.swift in Sources */,
 				C0DE60000000000000000301 /* ReaderRecord.swift in Sources */,
 				C0DE60000000000000000401 /* ReaderLayout.swift in Sources */,
 				C0DE60000000000000000501 /* ReaderTheme.swift in Sources */,
 				C0DE60000000000000000601 /* ReaderChapterProvider.swift in Sources */,
 				C0DE60000000000000000701 /* ReaderProgressBridge.swift in Sources */,
-				C0DE60000000000000000801 /* ReaderBookAdapter.swift in Sources */,
 				C0DE60000000000000000901 /* ReaderPageCalculator.swift in Sources */,
 				C0DE60000000000000000A01 /* PaibanManager.swift in Sources */,
 				C0DE60000000000000000B01 /* TextReadViewBase.swift in Sources */,
@@ -848,7 +836,6 @@
 				302C2D1C6220457484448F65 /* RandomBookPickerModel.swift in Sources */,
 				D5C77AC6DEF242F49F66BFB8 /* BookDeletionService.swift in Sources */,
 				C0DE60000000000000000F01 /* ReaderV2HostView.swift in Sources */,
-				C0DE60000000000000001001 /* ReaderRecordBridge.swift in Sources */,
 				C0DE60000000000000001101 /* ReaderFontManager.swift in Sources */,
 				C0DE60000000000000001201 /* ReaderPageBackgroundView.swift in Sources */,
 				C0DE60000000000000001301 /* ReaderContainerProtocol.swift in Sources */,
@@ -893,6 +880,7 @@
 				C0DE70000000000000000101 /* ReaderV2TestSupport.swift in Sources */,
 				12914CF19C8EDB5CBF2D629D /* ReaderV2NavigationTestSupport.swift in Sources */,
 				651793374C79ABE0EC392B62 /* ReaderV2RepositoryTestSupport.swift in Sources */,
+				4806C13B25E04C80AFA20101 /* PreviewLibraryRepository.swift in Sources */,
 				8F6C002FC854805CF226F61C /* ReaderSupportPagesTests.swift in Sources */,
 				462F12714050E5C3D8D768CF /* ReaderPaginationTests.swift in Sources */,
 				728B05F2EB0EF8107D8324D8 /* ReaderContainersTests.swift in Sources */,

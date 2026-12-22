@@ -13,8 +13,6 @@ class TextReadViewBase: UIView {
 
     private(set) var attributedText = NSAttributedString(string: "")
     private(set) var frameRef: CTFrame?
-    private(set) var highlightedRanges: [NSRange] = []
-    private(set) var displayRange: NSRange?
     private var cachedLineInfos: [TextLineInfo]?
     private var frameBuildBounds = CGRect.null
     private var frameBuildContentRect = CGRect.null
@@ -30,24 +28,12 @@ class TextReadViewBase: UIView {
             invalidateFrame()
         }
     }
-    var contentRectOverride: CGRect? {
-        didSet {
-            guard oldValue != contentRectOverride else { return }
-            invalidateFrame()
-        }
-    }
     var contentColor = UIColor.label {
         didSet {
             guard !oldValue.isEqual(contentColor) else { return }
             applyContentColor()
         }
     }
-    var highlightColor = UIColor.systemYellow.withAlphaComponent(0.28) {
-        didSet {
-            setNeedsDisplay()
-        }
-    }
-
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
@@ -69,30 +55,17 @@ class TextReadViewBase: UIView {
         invalidateFrame()
     }
 
-    func setAttributedText(
-        _ attributedText: NSAttributedString,
-        displayRange: NSRange? = nil
-    ) {
+    func setAttributedText(_ attributedText: NSAttributedString) {
         self.attributedText = attributedText.copy() as! NSAttributedString
-        self.displayRange = clampedFrameRange(displayRange)
         applyContentColor()
-        normalizeDecorationRanges()
-    }
-
-    func setHighlightedRanges(_ ranges: [NSRange]) {
-        highlightedRanges = ranges.compactMap(clampedRange)
-        setNeedsDisplay()
     }
 
     var selectableTextRange: NSRange? {
-        effectiveFrameRange()
+        attributedText.length > 0 ? NSRange(location: 0, length: attributedText.length) : nil
     }
 
     var activeContentRect: CGRect {
-        if usesBoundsAsContentRect {
-            return bounds
-        }
-        return contentRectOverride ?? layout.contentRect(in: bounds)
+        usesBoundsAsContentRect ? bounds : layout.contentRect(in: bounds)
     }
 
     func characterIndex(at point: CGPoint) -> Int? {
@@ -368,15 +341,6 @@ class TextReadViewBase: UIView {
         }
     }
 
-    func drawTextBackgrounds(in context: CGContext) {
-        drawBackgroundRanges(
-            highlightedRanges,
-            color: highlightColor,
-            cornerRadius: 2,
-            context: context
-        )
-    }
-
     private func applyContentColor() {
         if attributedText.length == 0 {
             invalidateFrame()
@@ -390,19 +354,9 @@ class TextReadViewBase: UIView {
             return
         }
         let mutable = NSMutableAttributedString(attributedString: attributedText)
-        if mutable.length > 0 {
-            mutable.addAttribute(
-                .foregroundColor,
-                value: contentColor,
-                range: NSRange(location: 0, length: mutable.length)
-            )
-        }
+        mutable.addAttribute(.foregroundColor, value: contentColor, range: NSRange(location: 0, length: mutable.length))
         attributedText = mutable
         invalidateFrame()
-    }
-
-    private func normalizeDecorationRanges() {
-        highlightedRanges = highlightedRanges.compactMap(clampedRange)
     }
 
     private func clampedRange(_ range: NSRange) -> NSRange? {
@@ -417,29 +371,6 @@ class TextReadViewBase: UIView {
             return nil
         }
         return NSRange(location: start, length: end - start)
-    }
-
-    private func drawBackgroundRanges(
-        _ ranges: [NSRange],
-        color: UIColor,
-        cornerRadius: CGFloat,
-        context: CGContext
-    ) {
-        guard ranges.isEmpty == false else {
-            return
-        }
-
-        context.saveGState()
-        color.setFill()
-        for range in ranges {
-            for rect in textRects(for: range) where rect.intersects(bounds) {
-                UIBezierPath(
-                    roundedRect: rect.intersection(bounds),
-                    cornerRadius: cornerRadius
-                ).fill()
-            }
-        }
-        context.restoreGState()
     }
 
     private func textLineInfos() -> [TextLineInfo] {
@@ -523,13 +454,6 @@ class TextReadViewBase: UIView {
             return
         }
 
-        guard let frameRange = effectiveFrameRange() else {
-            frameRef = nil
-            frameBuildBounds = .null
-            frameBuildContentRect = .null
-            return
-        }
-
         let contentRect = activeContentRect
         guard contentRect.width > 0,
               contentRect.height > 0 else {
@@ -543,7 +467,7 @@ class TextReadViewBase: UIView {
         let framesetter = CTFramesetterCreateWithAttributedString(attributedText)
         frameRef = CTFramesetterCreateFrame(
             framesetter,
-            CFRange(location: frameRange.location, length: frameRange.length),
+            CFRange(location: 0, length: attributedText.length),
             path,
             nil
         )
@@ -559,30 +483,6 @@ class TextReadViewBase: UIView {
             return
         }
         rebuildFrame()
-    }
-
-    private func effectiveFrameRange() -> NSRange? {
-        if let displayRange = clampedFrameRange(displayRange) {
-            return displayRange
-        }
-        return attributedText.length > 0
-            ? NSRange(location: 0, length: attributedText.length)
-            : nil
-    }
-
-    private func clampedFrameRange(_ range: NSRange?) -> NSRange? {
-        guard attributedText.length > 0,
-              let range,
-              range.length > 0 else {
-            return nil
-        }
-
-        let start = min(max(range.location, 0), attributedText.length)
-        let end = min(max(range.location + range.length, start), attributedText.length)
-        guard end > start else {
-            return nil
-        }
-        return NSRange(location: start, length: end - start)
     }
 
     private func composedBoundary(atOrBefore index: Int) -> Int {

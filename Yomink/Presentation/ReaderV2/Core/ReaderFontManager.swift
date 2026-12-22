@@ -4,19 +4,8 @@ struct ReaderFontManager: Sendable {
     static let defaultFontSize: CGFloat = 20
     static let minimumFontSize: CGFloat = 8
 
-    var fontName: String?
-
-    init(fontName: String? = nil) {
-        let trimmedName = fontName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.fontName = trimmedName?.isEmpty == false ? trimmedName : nil
-    }
-
     func font(size: CGFloat, weightValue: CGFloat = 0) -> UIFont {
         let normalizedSize = Self.normalizedFontSize(size)
-        if let fontName,
-           let customFont = UIFont(name: fontName, size: normalizedSize) {
-            return Self.customFont(customFont, applyingWeightValue: weightValue)
-        }
         return UIFont.systemFont(
             ofSize: normalizedSize,
             weight: Self.systemWeight(for: weightValue)
@@ -52,16 +41,5 @@ struct ReaderFontManager: Sendable {
         default:
             return .black
         }
-    }
-
-    private static func customFont(
-        _ font: UIFont,
-        applyingWeightValue value: CGFloat
-    ) -> UIFont {
-        guard normalizedFontWeightValue(value) > 0,
-              let descriptor = font.fontDescriptor.withSymbolicTraits(.traitBold) else {
-            return font
-        }
-        return UIFont(descriptor: descriptor, size: font.pointSize)
     }
 }

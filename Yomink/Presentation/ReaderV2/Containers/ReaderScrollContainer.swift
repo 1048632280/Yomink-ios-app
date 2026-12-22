@@ -1,16 +1,12 @@
 import UIKit
 
 struct ReaderScrollSection {
-    struct Row {
-        let page: ReaderDivisionPage
-        let model: ReaderPageModel
-    }
-
     let chapterIndex: Int
     let title: String
-    let rows: [Row]
-    var positionMap: FilteredReaderText?
-    var chapterByteLength: Int = 0
+    let pages: [ReaderDivisionPage]
+    let positionMap: FilteredReaderText?
+    let chapterByteLength: Int
+    let modelAt: (Int) -> ReaderPageModel
 }
 
 @MainActor
@@ -43,8 +39,8 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
     var onScrollBegan: (() -> Void)?
     var onManualScrollFinished: (() -> Void)?
 
-    var turnPageType: ReaderTurnPageType {
-        .verticalContinuous
+    var turnPageType: ReaderSettings.PageMode {
+        .scroll
     }
 
     var viewController: UIViewController {
@@ -60,8 +56,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        updateWidgetFrames()
-        updateTableInsets()
+        updateReadingLayout()
     }
 
     func reload(
@@ -88,7 +83,6 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         self.sections = sections
         tableView.reloadData()
         updateWidgetAppearance()
-        updateTableInsets()
         tableView.layoutIfNeeded()
 
         updateCurrentWidgetContent()
@@ -112,7 +106,6 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
                 IndexSet(integersIn: start..<(start + newSections.count)), with: .none
             )
             tableView.endUpdates()
-            updateTableInsets()
             tableView.layoutIfNeeded()
         }
         // 仅按住不会改变阅读位置。拖动开始时已撤销恢复和排队翻屏。
@@ -138,7 +131,6 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
             sections.insert(contentsOf: newSections, at: 0)
             tableView.insertSections(IndexSet(integersIn: 0..<newSections.count), with: .none)
             tableView.endUpdates()
-            updateTableInsets()
             restoreVisualAnchor(anchor)
             tableView.layoutIfNeeded()
         }
@@ -186,13 +178,12 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         guard let indexPath = (tableView.indexPathsForVisibleRows ?? []).min(by: {
             $0.section == $1.section ? $0.row < $1.row : $0.section < $1.section
         }), sections.indices.contains(indexPath.section),
-           sections[indexPath.section].rows.indices.contains(indexPath.row) else {
+           sections[indexPath.section].pages.indices.contains(indexPath.row) else {
             return nil
         }
-        let model = sections[indexPath.section].rows[indexPath.row].model
         return VisualAnchor(
-            chapterIndex: model.chapterIndex,
-            pageIndex: model.pageIndex,
+            chapterIndex: sections[indexPath.section].chapterIndex,
+            pageIndex: indexPath.row,
             offset: CGPoint(
                 x: tableView.contentOffset.x,
                 y: tableView.contentOffset.y + tableView.adjustedContentInset.top - tableView.rectForRow(at: indexPath).minY
@@ -203,11 +194,11 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
     private func restoreVisualAnchor(_ anchor: VisualAnchor?) {
         guard let anchor,
               let section = sections.firstIndex(where: { $0.chapterIndex == anchor.chapterIndex }),
-              let row = sections[section].rows.firstIndex(where: { $0.model.pageIndex == anchor.pageIndex }) else {
+              sections[section].pages.indices.contains(anchor.pageIndex) else {
             return
         }
         // 使用同一行的局部偏移，顶部插入、底部追加和淘汰章节都不会改变阅读位置。
-        let rowRect = tableView.rectForRow(at: IndexPath(row: row, section: section))
+        let rowRect = tableView.rectForRow(at: IndexPath(row: anchor.pageIndex, section: section))
         tableView.setContentOffset(
             clampedContentOffset(CGPoint(x: anchor.offset.x,
                 y: rowRect.minY + anchor.offset.y - tableView.adjustedContentInset.top)),
@@ -243,7 +234,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         if let byteOffset = pageModel.originalByteOffset,
            let map = sections[indexPath.section].positionMap,
            let cell = tableView.cellForRow(at: indexPath) as? ReaderScrollPageCell {
-            let range = sections[indexPath.section].rows[indexPath.row].page.displayRange
+            let range = sections[indexPath.section].pages[indexPath.row].displayRange
             let location = map.visibleIndex(forOriginalByteOffset: byteOffset, replacementOffset: pageModel.replacementOffset)
             let localIndex = min(max(location - range.location, 0), max(range.length - 1, 0))
             cell.layoutIfNeeded()
@@ -284,8 +275,8 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
 
     private func requestBoundaryChapter(delta: Int, turnsPage: Bool) {
         guard let edge = delta < 0 ? sections.first : sections.last,
-              let model = edge.rows.last?.model,
-              (0..<model.chapterCount).contains(edge.chapterIndex + delta) else { return }
+              !edge.pages.isEmpty,
+              (0..<edge.modelAt(0).chapterCount).contains(edge.chapterIndex + delta) else { return }
         pendingBoundary = (edge.chapterIndex + delta, turnsPage ? delta : nil)
         if onLoadChapter?(delta) != true { cancelBoundaryRequest() }
     }
@@ -316,7 +307,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         onScrollBegan?()
         tableView.setContentOffset(target, animated: false)
         tableView.layoutIfNeeded()
-        notifyVisiblePageIfNeeded(preferredPageModel: topVisiblePageModel(), allowsProgressChange: true)
+        commitManualScrollPosition()
         onManualScrollFinished?()
         loadChaptersNearViewport(towardStart: delta < 0)
     }
@@ -371,22 +362,14 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
             for case let cell as ReaderScrollPageCell in tableView.visibleCells { cell.updateMargins(layout) }
         }
         updateWidgetAppearance()
-        updateTableInsets()
         tableView.layoutIfNeeded()
         restoreVisualAnchor(anchor)
     }
 
     func indexPath(for pageModel: ReaderPageModel) -> IndexPath? {
-        for sectionIndex in sections.indices {
-            let section = sections[sectionIndex]
-            guard section.chapterIndex == pageModel.chapterIndex else {
-                continue
-            }
-            if let row = section.rows.firstIndex(where: { $0.model.pageIndex == pageModel.pageIndex }) {
-                return IndexPath(row: row, section: sectionIndex)
-            }
-        }
-        return nil
+        guard let index = sections.firstIndex(where: { $0.chapterIndex == pageModel.chapterIndex }),
+              sections[index].pages.indices.contains(pageModel.pageIndex) else { return nil }
+        return IndexPath(row: pageModel.pageIndex, section: index)
     }
 
     func visiblePageModel() -> ReaderPageModel? {
@@ -406,10 +389,10 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
 
         guard let target,
               sections.indices.contains(target.section),
-              sections[target.section].rows.indices.contains(target.row) else {
+              sections[target.section].pages.indices.contains(target.row) else {
             return currentPageModel
         }
-        return sections[target.section].rows[target.row].model
+        return sections[target.section].modelAt(target.row)
     }
 
     func topVisiblePageModel() -> ReaderPageModel? {
@@ -433,14 +416,14 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
               sections.indices.contains(indexPath.section),
               let cell = tableView.cellForRow(at: indexPath) as? ReaderScrollPageCell else { return nil }
         let section = sections[indexPath.section]
-        guard section.rows.indices.contains(indexPath.row),
+        guard section.pages.indices.contains(indexPath.row),
               let map = section.positionMap,
               let model = model ?? topVisiblePageModel(), model.chapterIndex == section.chapterIndex,
               let offset = model.originalByteOffset else { return nil }
         let displayIndex = map.visibleIndex(forOriginalByteOffset: offset, replacementOffset: model.replacementOffset)
         cell.layoutIfNeeded()
-        guard let range = cell.textView.textLineRange(containingUTF16Index: displayIndex - section.rows[indexPath.row].page.displayRange.location) else { return nil }
-        let start = section.rows[indexPath.row].page.displayRange.location + range.location
+        guard let range = cell.textView.textLineRange(containingUTF16Index: displayIndex - section.pages[indexPath.row].displayRange.location) else { return nil }
+        let start = section.pages[indexPath.row].displayRange.location + range.location
         return start..<(start + range.length)
     }
 
@@ -453,10 +436,10 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
                 $0.section == $1.section ? $0.row < $1.row : $0.section < $1.section
             }
         guard skipsChapterSpacing, let target, sections.indices.contains(target.section),
-              target.row == sections[target.section].rows.count - 1,
+              target.row == sections[target.section].pages.count - 1,
               sections[target.section].positionMap != nil,
               sections.indices.contains(target.section + 1),
-              !sections[target.section + 1].rows.isEmpty,
+              !sections[target.section + 1].pages.isEmpty,
               let cell = tableView.cellForRow(at: target) as? ReaderScrollPageCell else { return target }
         let next = IndexPath(row: 0, section: target.section + 1)
         // 仅跨过章末真实文字且下一章已在视口内时跳过留白，不用固定的六行高度猜测。
@@ -468,15 +451,15 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
     }
 
     func notifyVisiblePageFromAutoRead() {
-        // 页码通知只查行模型；字节级正文锚点留到保存/退出时计算。
-        guard let indexPath = topVisibleIndexPath(skipsChapterSpacing: false),
-              sections.indices.contains(indexPath.section),
-              sections[indexPath.section].rows.indices.contains(indexPath.row) else {
-            return
-        }
-        notifyVisiblePageIfNeeded(
-            preferredPageModel: sections[indexPath.section].rows[indexPath.row].model
-        )
+        // 滚动时先比较章节和行号，同一页内不再反查原文字节或替换位置。
+        guard suppressScrollCallbackDepth == 0,
+              let path = topVisibleIndexPath(skipsChapterSpacing: false),
+              sections.indices.contains(path.section) else { return }
+        let section = sections[path.section]
+        guard section.pages.indices.contains(path.row),
+              currentPageModel?.chapterIndex != section.chapterIndex || currentPageModel?.pageIndex != path.row
+        else { return }
+        commitVisiblePage(section.modelAt(path.row))
     }
 
     func maybeLoadMoreForAutoRead() {
@@ -578,18 +561,17 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         view.addSubview(bottomWidgetView)
     }
 
-    private func updateWidgetFrames() {
+    private func updateReadingLayout() {
         let titleFrame = ReaderPageWidgetLayout.titleFrame(
             screenSize: view.bounds.size,
             layout: layout
         )
-        let topInset = topReadingInset()
-        let bottomInset = bottomReadingInset()
+        let insets = Self.readingInsets(in: view.bounds.size, layout: layout, visibility: widgetVisibility)
         headerOverlayView.frame = CGRect(
             x: 0,
             y: 0,
             width: view.bounds.width,
-            height: topInset
+            height: insets.top
         )
         chapterTitleLabel.frame = titleFrame
         bottomWidgetView.frame = ReaderPageWidgetLayout.bottomFrame(
@@ -598,17 +580,12 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         )
         bottomOverlayView.frame = CGRect(
             x: 0,
-            y: max(0, view.bounds.height - bottomInset),
+            y: max(0, view.bounds.height - insets.bottom),
             width: view.bounds.width,
-            height: bottomInset
+            height: insets.bottom
         )
         bottomWidgetView.setNeedsLayout()
-    }
 
-    private func updateTableInsets() {
-        let topInset = topReadingInset()
-        let bottomInset = bottomReadingInset()
-        let insets = UIEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0)
         guard insets != lastTableInsets else {
             return
         }
@@ -622,14 +599,6 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         return UIEdgeInsets(top: result.topMargin, left: 0, bottom: result.bottomMargin, right: 0)
     }
 
-    private func topReadingInset() -> CGFloat {
-        Self.readingInsets(in: view.bounds.size, layout: layout, visibility: widgetVisibility).top
-    }
-
-    private func bottomReadingInset() -> CGFloat {
-        Self.readingInsets(in: view.bounds.size, layout: layout, visibility: widgetVisibility).bottom
-    }
-
     var isAtContentEnd: Bool {
         let bottom = max(-tableView.adjustedContentInset.top,
             tableView.contentSize.height + tableView.adjustedContentInset.bottom - tableView.bounds.height)
@@ -638,9 +607,10 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
 
     /// 自然触底时，短末页虽不在屏幕顶部，完整可见就应保留末页而非上一页的锚点。
     func fullyVisibleLastPageModel() -> ReaderPageModel? {
-        guard let section = sections.last, let model = section.rows.last?.model,
-              model.chapterIndex == model.chapterCount - 1, model.pageIndex == model.pageCount - 1 else { return nil }
-        let path = IndexPath(row: section.rows.count - 1, section: sections.count - 1)
+        guard let section = sections.last, let index = section.pages.indices.last else { return nil }
+        let model = section.modelAt(index)
+        guard model.chapterIndex == model.chapterCount - 1, model.pageIndex == model.pageCount - 1 else { return nil }
+        let path = IndexPath(row: section.pages.count - 1, section: sections.count - 1)
         let rect = tableView.rectForRow(at: path)
         let top = tableView.contentOffset.y + tableView.adjustedContentInset.top
         let bottom = tableView.contentOffset.y + tableView.bounds.height - tableView.adjustedContentInset.bottom
@@ -670,7 +640,7 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
             showFullProgress: widgetVisibility.globalProgress
         )
         updateCurrentWidgetContent()
-        updateWidgetFrames()
+        updateReadingLayout()
     }
 
     private func updateCurrentWidgetContent() {
@@ -705,12 +675,12 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
             return nil
         }
         let section = sections[indexPath.section]
-        guard section.rows.indices.contains(indexPath.row) else {
+        guard section.pages.indices.contains(indexPath.row) else {
             return nil
         }
 
-        let baseModel = section.rows[indexPath.row].model
-        let sourceRange = section.rows[indexPath.row].page.displayRange
+        let baseModel = section.modelAt(indexPath.row)
+        let sourceRange = section.pages[indexPath.row].displayRange
         guard let map = section.positionMap, sourceRange.length > 0 else {
             return baseModel
         }
@@ -764,37 +734,17 @@ final class ReaderScrollContainer: UIViewController, ReaderContainerProtocol {
         return sourceRange.location + min(max(offset, 0), max(sourceRange.length - 1, 0))
     }
 
-    func notifyVisiblePageIfNeeded(
-        preferredPageModel: ReaderPageModel? = nil,
-        allowsProgressChange: Bool = false
-    ) {
-        guard suppressScrollCallbackDepth == 0,
-              let pageModel = preferredPageModel ?? visiblePageModel(),
-              shouldNotifyVisiblePage(
-                  pageModel,
-                  currentPageModel,
-                  allowsProgressChange: allowsProgressChange
-              ) else {
-            return
-        }
-        currentPageModel = pageModel
-        updateCurrentWidgetContent()
-        onPageTurnCompleted?(pageModel)
+    func commitManualScrollPosition() {
+        // 拖动结束和点击翻屏仍须提交同页内的精确行位置。
+        guard suppressScrollCallbackDepth == 0, let model = topVisiblePageModel(),
+              model != currentPageModel else { return }
+        commitVisiblePage(model)
     }
 
-    private func shouldNotifyVisiblePage(
-        _ pageModel: ReaderPageModel,
-        _ currentPageModel: ReaderPageModel?,
-        allowsProgressChange: Bool
-    ) -> Bool {
-        guard let currentPageModel else {
-            return true
-        }
-        if allowsProgressChange {
-            return pageModel != currentPageModel
-        }
-        return pageModel.chapterIndex != currentPageModel.chapterIndex
-            || pageModel.pageIndex != currentPageModel.pageIndex
+    private func commitVisiblePage(_ model: ReaderPageModel) {
+        currentPageModel = model
+        updateCurrentWidgetContent()
+        onPageTurnCompleted?(model)
     }
 
     private func clampedContentOffset(_ offset: CGPoint) -> CGPoint {

@@ -1,3 +1,4 @@
+import Combine
 import UIKit
 import OSLog
 
@@ -6,18 +7,72 @@ private let readerContentsLogger = Logger(
     category: "ReaderContents"
 )
 
-// 删除只按已提交的 ID 通知外层，不用目录的旧快照覆盖离场后新增的书签。
-enum ReaderBookmarkChange {
-    case loaded([Bookmark])
-    case deleted(UUID)
-    case failed
+// 单次阅读会话只加载一次书签，目录和菜单共享同一份已提交数据。
+@MainActor
+final class ReaderBookmarkStore {
+    enum State: Equatable {
+        case idle, loading, ready, failed(String)
+    }
 
-    func applying(to current: [Bookmark]) -> [Bookmark] {
-        switch self {
-        case .loaded(let bookmarks): return bookmarks
-        case .deleted(let id): return current.filter { $0.id != id }
-        case .failed: return current
+    let bookID: UUID
+    let repository: any ReaderRepository
+    let changes = PassthroughSubject<Void, Never>()
+    private(set) var state: State = .idle
+    private(set) var items: [Bookmark] = []
+    private(set) var byChapter: [UUID?: [Bookmark]] = [:]
+    private(set) var loadTask: Task<Void, Never>?
+    private(set) var pendingDeletions: Set<UUID> = []
+    var canToggle: Bool { state == .ready && pendingDeletions.isEmpty }
+
+    init(bookID: UUID, repository: any ReaderRepository) {
+        self.bookID = bookID
+        self.repository = repository
+    }
+
+    func load() {
+        guard state != .ready, loadTask == nil else { return }
+        state = .loading
+        changes.send()
+        loadTask = Task { [weak self, repository, bookID] in
+            await repository.readerWrites.wait(for: .bookmark, bookID: bookID)
+            defer { self?.loadTask = nil }
+            do {
+                try Task.checkCancellation()
+                let loaded = try await repository.fetchBookmarks(bookID: bookID)
+                guard let self, !Task.isCancelled else { return }
+                self.items = loaded
+                self.byChapter = Dictionary(grouping: loaded, by: \.chapterID)
+                self.state = .ready
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.state = .failed(error.localizedDescription)
+            }
+            self?.changes.send()
         }
+    }
+
+    func beginDeletion(_ id: UUID) -> Bool {
+        pendingDeletions.insert(id).inserted
+    }
+
+    func cancelDeletion(_ id: UUID) {
+        pendingDeletions.remove(id)
+        changes.send()
+    }
+
+    func insert(_ bookmark: Bookmark) {
+        items.removeAll { $0.id == bookmark.id }
+        items.insert(bookmark, at: 0)
+        byChapter[bookmark.chapterID]?.removeAll { $0.id == bookmark.id }
+        byChapter[bookmark.chapterID, default: []].insert(bookmark, at: 0)
+        changes.send()
+    }
+
+    func remove(_ bookmark: Bookmark) {
+        pendingDeletions.remove(bookmark.id)
+        items.removeAll { $0.id == bookmark.id }
+        byChapter[bookmark.chapterID]?.removeAll { $0.id == bookmark.id }
+        changes.send()
     }
 }
 
@@ -82,12 +137,11 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
         let originalIndex: Int
     }
 
-    private let bookID: UUID
-    private let repository: any ReaderRepository
+    private let bookmarkStore: ReaderBookmarkStore
+    private var bookmarkSubscription: AnyCancellable?
     private let chapters: [Chapter]
     private let selectedChapterIndex: Int
     private let chapterByID: [UUID: Chapter]
-    private let onBookmarksChanged: (ReaderBookmarkChange) -> Void
     private let onSelect: (ReaderContentTarget) -> Void
     private let tableView = UITableView(frame: .zero, style: .plain)
     private let searchContainerView = UIView()
@@ -106,18 +160,10 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
         NSLocalizedString("reader.catalog.title", comment: ""),
         NSLocalizedString("reader.bookmarks.title", comment: "")
     ])
-    private var bookmarks: [Bookmark]
-    private var hasLoadedBookmarks: Bool
-    private var isLoadingBookmarks = false
-    private var bookmarkLoadError: String?
-    private var bookmarkRevision = 0
-    private var pendingBookmarkDeletions: Set<UUID> = []
-    private var needsBookmarkReload = false
+    private var bookmarks: [Bookmark] = []
     private var catalogSearchTask: Task<Void, Never>?
-    private var bookmarkLoadTask: Task<Void, Never>?
     private var currentMode: Mode = .chapters
     private var catalogJumpTarget: CatalogJumpTarget = .bottom
-    private var ignoresCatalogScrollDirection = false
     private var searchText = ""
     private var appliedSearchText = ""
     private var needsSelectedChapterScroll = true
@@ -134,25 +180,18 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
     }
 
     init(
-        bookID: UUID,
-        repository: any ReaderRepository,
+        bookmarkStore: ReaderBookmarkStore,
         chapters: [Chapter],
         selectedChapterIndex: Int,
-        initialBookmarks: [Bookmark]? = nil,
-        onBookmarksChanged: @escaping (ReaderBookmarkChange) -> Void,
         onSelect: @escaping (ReaderContentTarget) -> Void
     ) {
-        self.bookID = bookID
-        self.repository = repository
+        self.bookmarkStore = bookmarkStore
         self.chapters = chapters
         self.chapterByID = Dictionary(chapters.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        self.bookmarks = initialBookmarks ?? []
-        self.hasLoadedBookmarks = initialBookmarks != nil
         let items = chapters.enumerated().map { ChapterListItem(chapter: $0.element, originalIndex: $0.offset) }
         self.allChapterItems = items
         self.displayedChapterItems = items
         self.selectedChapterIndex = selectedChapterIndex
-        self.onBookmarksChanged = onBookmarksChanged
         self.onSelect = onSelect
         super.init(nibName: nil, bundle: nil)
         navigationItem.largeTitleDisplayMode = .never
@@ -179,7 +218,9 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
         configureTableView()
         updateModeChrome()
 
-        reloadBookmarks()
+        bookmarkSubscription = bookmarkStore.changes.sink { [weak self] in self?.syncBookmarks() }
+        syncBookmarks()
+        if bookmarkStore.state == .idle { bookmarkStore.load() }
     }
 
     override func viewDidLayoutSubviews() {
@@ -195,7 +236,6 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
 
     deinit {
         catalogSearchTask?.cancel()
-        bookmarkLoadTask?.cancel()
     }
 
     private func configureNavigationBar() {
@@ -304,70 +344,32 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
 
         let target = catalogJumpTarget
         catalogJumpTarget = target.opposite
-        ignoresCatalogScrollDirection = true
         scrollToChapterRow(
             target.rowIndex(itemCount: displayedChapterItems.count),
             at: target.scrollPosition,
             animated: true
         )
         updateCatalogJumpButton()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            self?.ignoresCatalogScrollDirection = false
-        }
     }
 
     @objc private func reloadBookmarks() {
-        guard !isLoadingBookmarks else { return }
-        guard pendingBookmarkDeletions.isEmpty else { needsBookmarkReload = true; return }
-        isLoadingBookmarks = true
-        bookmarkLoadError = nil
-        updateBackgroundView()
-        let revision = bookmarkRevision
-        let repository = repository
-        let bookID = bookID
-        bookmarkLoadTask = Task { [weak self] in
-            do {
-                await repository.readerWrites.wait(for: .bookmark, bookID: bookID)
-                try Task.checkCancellation()
-                let loaded = try await repository.fetchBookmarks(bookID: bookID)
-                try Task.checkCancellation()
-                guard let self else { return }
-                self.isLoadingBookmarks = false
-                guard self.bookmarkRevision == revision else {
-                    self.needsBookmarkReload = true
-                    self.reloadBookmarksIfNeeded()
-                    return
-                }
-                self.bookmarks = loaded
-                self.hasLoadedBookmarks = true
-                self.bookmarkLoadError = nil
-                if self.currentMode == .bookmarks { self.tableView.reloadData() }
-                self.updateBackgroundView()
-                self.onBookmarksChanged(.loaded(loaded))
-            } catch is CancellationError {
-            } catch {
-                guard let self else { return }
-                self.isLoadingBookmarks = false
-                self.bookmarkLoadError = error.localizedDescription
-                self.updateBackgroundView()
-                // 读取失败保留原列表，不把空数据传播回阅读器。
-                if !self.bookmarks.isEmpty { self.showBookmarkLoadError(error) }
-            }
-        }
+        bookmarkStore.load()
     }
 
-    private func reloadBookmarksIfNeeded() {
-        guard pendingBookmarkDeletions.isEmpty, needsBookmarkReload else { updateBackgroundView(); return }
-        needsBookmarkReload = false
-        reloadBookmarks()
+    private func syncBookmarks() {
+        let pending = bookmarkStore.pendingDeletions
+        let visible = pending.isEmpty ? bookmarkStore.items : bookmarkStore.items.filter { !pending.contains($0.id) }
+        if bookmarks != visible {
+            bookmarks = visible
+            if currentMode == .bookmarks { tableView.reloadData() }
+        }
+        updateBackgroundView()
     }
 
     private func deleteBookmark(_ bookmark: Bookmark, completion: @escaping (Bool) -> Void) {
         guard currentMode == .bookmarks,
               let index = bookmarks.firstIndex(where: { $0.id == bookmark.id }),
-              !pendingBookmarkDeletions.contains(bookmark.id) else { completion(false); return }
-        pendingBookmarkDeletions.insert(bookmark.id)
-        bookmarkRevision += 1
+              bookmarkStore.beginDeletion(bookmark.id) else { completion(false); return }
         if tableView.window == nil {
             bookmarks.remove(at: index)
             tableView.reloadData()
@@ -378,41 +380,21 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
             }
         }
         completion(true)
-        updateBackgroundView()
-        let repository = repository
-        let notify = onBookmarksChanged
-        repository.readerWrites.save(.bookmark, bookID: bookID, onFailure: { notify(.failed) }) { [weak self] in
+        let store = bookmarkStore
+        store.changes.send()
+        store.repository.readerWrites.save(.bookmark, bookID: store.bookID,
+            onFailure: { store.changes.send() }) { [weak self] in
             do {
-                try await repository.deleteBookmark(id: bookmark.id)
-                notify(.deleted(bookmark.id))
-                guard let self else { return }
-                self.pendingBookmarkDeletions.remove(bookmark.id)
-                self.reloadBookmarksIfNeeded()
+                try await store.repository.deleteBookmark(id: bookmark.id)
+                store.remove(bookmark)
             } catch {
-                guard let self else { throw error }
-                self.pendingBookmarkDeletions.remove(bookmark.id)
-                self.bookmarkRevision += 1
-                if !self.bookmarks.contains(where: { $0.id == bookmark.id }) {
-                    let restoredIndex = self.bookmarks.firstIndex { $0.createdAt < bookmark.createdAt } ?? self.bookmarks.count
-                    self.bookmarks.insert(bookmark, at: restoredIndex)
-                    if self.currentMode == .bookmarks { self.tableView.reloadData() }
-                }
-                self.updateBackgroundView()
-                self.reloadBookmarksIfNeeded()
-                guard self.viewIfLoaded?.window != nil, self.presentedViewController == nil,
+                store.cancelDeletion(bookmark.id)
+                guard let self, self.viewIfLoaded?.window != nil, self.presentedViewController == nil,
                       !self.isMovingFromParent, !self.isBeingDismissed,
                       self.navigationController?.transitionCoordinator == nil else { throw error }
                 self.showError(error)
             }
         }
-    }
-
-    private func showBookmarkLoadError(_ error: Error) {
-        guard currentMode == .bookmarks, presentedViewController == nil else { return }
-        let alert = UIAlertController(title: NSLocalizedString("reader.error.title", comment: ""), message: error.localizedDescription, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: NSLocalizedString("common.retry", comment: ""), style: .default) { [weak self] _ in self?.reloadBookmarks() })
-        alert.addAction(UIAlertAction(title: NSLocalizedString("common.cancel", comment: ""), style: .cancel))
-        present(alert, animated: true)
     }
 
     private func updateCatalogJumpButton() {
@@ -467,17 +449,8 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
     }
 
     private func updateBackgroundView() {
-        if currentMode == .bookmarks, !bookmarks.isEmpty, bookmarkLoadError != nil {
-            let retry = UIButton(type: .system)
-            retry.setTitle(NSLocalizedString("common.retry", comment: ""), for: .normal)
-            retry.frame = CGRect(x: 0, y: 0, width: tableView.bounds.width, height: 44)
-            retry.addTarget(self, action: #selector(reloadBookmarks), for: .touchUpInside)
-            tableView.tableFooterView = retry
-        } else {
-            tableView.tableFooterView = nil
-        }
         guard currentMode == .bookmarks, bookmarks.isEmpty else { tableView.backgroundView = nil; return }
-        if let bookmarkLoadError {
+        if case .failed(let bookmarkLoadError) = bookmarkStore.state {
             let message = UILabel()
             message.text = bookmarkLoadError
             message.textColor = .secondaryLabel
@@ -499,7 +472,7 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
                 stack.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -24)
             ])
             tableView.backgroundView = background
-        } else if isLoadingBookmarks || !hasLoadedBookmarks {
+        } else if bookmarkStore.state != .ready {
             let spinner = UIActivityIndicatorView(style: .medium)
             spinner.startAnimating()
             tableView.backgroundView = spinner
@@ -654,8 +627,8 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
         guard scrollView === tableView,
               currentMode == .chapters,
               displayedChapterItems.isEmpty == false,
-              scrollView.isDragging,
-              ignoresCatalogScrollDirection == false
+              // 只采纳真实拖动方向，程序滚动及其完成回调不会覆盖新手势。
+              scrollView.isDragging
         else {
             return
         }
@@ -666,13 +639,6 @@ final class ReaderContentsViewController: UIViewController, UITableViewDataSourc
         } else if velocityY < -Layout.catalogDirectionVelocityThreshold {
             updateCatalogJumpTarget(.bottom)
         }
-    }
-
-    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
-        guard scrollView === tableView else {
-            return
-        }
-        ignoresCatalogScrollDirection = false
     }
 
     func searchBarTextDidBeginEditing(_ searchBar: UISearchBar) {

@@ -62,6 +62,7 @@ extension GRDBLibraryRepository {
                     offset = excluded.offset, readAt = excluded.readAt
                 """, arguments: [UUID().uuidString, bookID, chapterID, progress.chapterOffset, date])
         }
+        await searchState.booksChanged()
     }
 
     func fetchReadingHistory(limit: Int, before: ReadingHistoryItem? = nil) async throws -> [ReadingHistoryItem] {
@@ -85,15 +86,11 @@ extension GRDBLibraryRepository {
                 sql: """
                 SELECT
                     reading_history.id AS historyId,
-                    reading_history.offset,
                     reading_history.readAt,
-                    chapters.title AS chapterTitle,
                     \(BookQuery.selectedColumns)
                 FROM reading_history
                 INNER JOIN books
                     ON books.id = reading_history.bookId
-                LEFT JOIN chapters
-                    ON chapters.id = reading_history.chapterId
                 \(BookQuery.progressJoin)
                 \(condition)
                 ORDER BY reading_history.readAt DESC, reading_history.id DESC
@@ -111,15 +108,16 @@ extension GRDBLibraryRepository {
         }
     }
 
-    func deleteReadingHistory(bookID: UUID) async throws {
+    func deleteReadingHistory(id: UUID) async throws -> Bool {
         try await database.writer.write { db in
             try db.execute(
                 sql: """
                 DELETE FROM reading_history
-                WHERE bookId = ?
+                WHERE id = ?
                 """,
-                arguments: [bookID.uuidString]
+                arguments: [id.uuidString]
             )
+            return db.changesCount == 1
         }
     }
 }

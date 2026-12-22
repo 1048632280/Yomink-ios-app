@@ -61,14 +61,14 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         book: Book,
         fileStore: AppFileStore,
         chapters: [Chapter],
-        filterRules: [TextFilterRule],
+        filter: ReaderTextFilter,
         initialKeyword: String? = nil,
         onSelect: @escaping (ReaderContentTarget) -> Void
     ) {
         self.init(chapterCount: chapters.count, initialKeyword: initialKeyword, scan: { keyword, position, cache in
             try Self.scanBatch(
                 book: book, chapters: chapters, startPosition: position, limit: 20,
-                keyword: keyword, filterRules: filterRules, cachedChapter: cache, fileStore: fileStore
+                keyword: keyword, filter: filter, cachedChapter: cache, fileStore: fileStore
             )
         }, onSelect: onSelect)
     }
@@ -610,7 +610,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         startPosition: SearchPosition,
         limit: Int,
         keyword: String,
-        filterRules: [TextFilterRule],
+        filter: ReaderTextFilter,
         cachedChapter: SearchChapterCache?,
         fileStore: AppFileStore
     ) throws -> Batch {
@@ -634,7 +634,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
                 at: position.chapterIndex,
                 chapter: chapter,
                 keyword: keyword,
-                filterRules: filterRules,
+                filter: filter,
                 openFile: openFile,
                 cache: cachedChapter
             )
@@ -675,7 +675,7 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         at index: Int,
         chapter: Chapter,
         keyword: String,
-        filterRules: [TextFilterRule],
+        filter: ReaderTextFilter,
         openFile: () throws -> FileHandle,
         cache: SearchChapterCache?
     ) throws -> (
@@ -686,13 +686,11 @@ final class ReaderContentSearchViewController: UIViewController, UITableViewData
         let text = try ChapterTextReader.readText(chapter: chapter, using: openFile())
         try Task.checkCancellation()
         // 跨段选区使用排版后的换行，不能用带缩进和空行的原文排除整章。
-        if filterRules.isEmpty, !keyword.contains(where: { $0.isNewline }),
+        if filter.isEmpty, !keyword.contains(where: { $0.isNewline }),
            text.range(of: keyword, options: [.caseInsensitive, .diacriticInsensitive]) == nil {
             return (nil, nil)
         }
-        let body = try ReaderTextFilter.readingFilteredText(
-            rules: filterRules, to: text, chapterTitle: chapter.title
-        )
+        let body = try filter.readingFilteredText(to: text, chapterTitle: chapter.title)
         guard !body.displayText.isEmpty else { return (nil, nil) }
         let filtered = try ReaderTextFilter.paginationText(from: body, chapterTitle: chapter.title)
         let cache = SearchChapterCache(chapterIndex: index, filtered: filtered)

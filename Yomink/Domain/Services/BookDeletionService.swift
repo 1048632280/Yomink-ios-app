@@ -1,6 +1,9 @@
 import Foundation
+import OSLog
 
 enum BookDeletionService {
+    private static let logger = Logger(subsystem: "com.yomink.reader", category: "FileRecovery")
+
     static func deleteBooks(
         ids: Set<UUID>,
         scope: LibraryScope,
@@ -36,13 +39,17 @@ enum BookDeletionService {
         } catch {
             // 数据库未提交时恢复正文，暂存目录同时保留启动恢复的依据。
             for entry in stagedFiles.reversed() {
-                try? fileStore.restoreStagedBookFiles(entry.url, id: entry.id)
+                do { try fileStore.restoreStagedBookFiles(entry.url, id: entry.id) }
+                catch {
+                    logger.error("删书回滚未能恢复正文，保留暂存项：\(entry.id.uuidString, privacy: .public)，\(error.localizedDescription, privacy: .public)")
+                }
             }
             throw error
         }
         // 数据库提交后只清理暂存文件，不能再因取消而恢复已删除的书籍。
         for entry in stagedFiles {
-            try? fileStore.removeStagedBookFiles(entry.url)
+            do { try fileStore.removeStagedBookFiles(entry.url) }
+            catch { logger.error("已删书暂存清理失败：\(entry.id.uuidString, privacy: .public)，\(error.localizedDescription, privacy: .public)") }
         }
     }
 }

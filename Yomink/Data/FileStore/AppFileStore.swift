@@ -1,28 +1,61 @@
+import CryptoKit
 import Darwin
 import Foundation
 import OSLog
 
 // 等待数据库提交时也要保留书籍的操作权，不同书籍可以并行处理。
 actor BookFileOperations {
+    private struct Waiter {
+        let id: UUID
+        let books: Set<UUID>
+        let continuation: CheckedContinuation<Void, Error>
+    }
+
     private var active: Set<UUID> = []
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var waiters: [Waiter] = []
 
     func withAccess<T: Sendable>(
         to ids: Set<UUID>, perform: @Sendable () async throws -> T
     ) async throws -> T {
-        while !active.isDisjoint(with: ids) {
-            try Task.checkCancellation()
-            await withCheckedContinuation { waiters.append($0) }
-        }
         try Task.checkCancellation()
-        active.formUnion(ids)
-        defer {
-            active.subtract(ids)
-            let pending = waiters
-            waiters.removeAll()
-            for waiter in pending { waiter.resume() }
+        if active.isDisjoint(with: ids) {
+            active.formUnion(ids)
+        } else {
+            let token = UUID()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    waiters.append(Waiter(id: token, books: ids, continuation: continuation))
+                }
+            } onCancel: {
+                Task { await self.cancelWaiter(token) }
+            }
         }
+        defer { release(ids) }
+        try Task.checkCancellation()
         return try await perform()
+    }
+
+    private func cancelWaiter(_ token: UUID) {
+        guard let index = waiters.firstIndex(where: { $0.id == token }) else { return }
+        waiters.remove(at: index).continuation.resume(throwing: CancellationError())
+    }
+
+    private func release(_ ids: Set<UUID>) {
+        active.subtract(ids)
+        // 先登记再唤醒。即使唤醒后恰好取消，也由调用处的 defer 释放已登记的书。
+        var index = 0
+        while index < waiters.count {
+            guard active.isDisjoint(with: waiters[index].books) else { index += 1; continue }
+            let waiter = waiters.remove(at: index)
+            active.formUnion(waiter.books)
+            waiter.continuation.resume()
+        }
+    }
+}
+
+extension Data {
+    var bookContentHash: String {
+        SHA256.hash(data: self).map { String(format: "%02x", $0) }.joined()
     }
 }
 
@@ -117,10 +150,8 @@ final class AppFileStore: @unchecked Sendable {
             .appendingPathComponent("content.txt", isDirectory: false)
     }
 
-    // 来源已命中书库的正文哈希。与删书暂存互斥，只允许恢复缺失文件或原文的严格前缀。
+    // 调用方持有这本书的操作权。整本比对和写入不占用其它书共用的暂存目录锁。
     func restoreBookContentIfNeeded(_ book: Book, data: Data) throws -> Bool {
-        stagingLock.lock()
-        defer { stagingLock.unlock() }
         let manager = FileManager.default
         let directory = bookDirectoryURL(for: book.id)
         let content = contentURL(for: book.id)
@@ -148,12 +179,8 @@ final class AppFileStore: @unchecked Sendable {
                     throw CocoaError(.fileReadCorruptFile)
                 }
             }
-        } else if hasStagedBookDeletions {
-            let staged = try manager.contentsOfDirectory(at: deletionStagingURL(), includingPropertiesForKeys: nil)
-            guard !staged.contains(where: { Self.bookID(fromStagedDeletionURL: $0) == book.id }) else {
-                throw CocoaError(.fileReadUnknown)
-            }
         }
+        guard try !hasStagedDeletion(for: book.id) else { throw CocoaError(.fileReadUnknown) }
         try Task.checkCancellation()
         do {
             if directoryType == nil { try manager.createDirectory(at: directory, withIntermediateDirectories: false) }
@@ -233,6 +260,34 @@ final class AppFileStore: @unchecked Sendable {
         }
     }
 
+    private func pendingImportPath(for marker: URL, id: UUID) -> String? {
+        guard let values = try? marker.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              values.isRegularFile == true, values.isSymbolicLink != true,
+              let path = try? String(contentsOf: marker, encoding: .utf8),
+              path == (try? relativePath(for: contentURL(for: id))) else { return nil }
+        return path
+    }
+
+    // 统计时只识别本次枚举到的待提交文件，目录中的其他内容仍按实际用途分类。
+    func isPendingImportFile(_ url: URL) -> Bool {
+        let id: UUID
+        let expected: URL
+        if url.lastPathComponent == "content.txt",
+           let bookID = UUID(uuidString: url.deletingLastPathComponent().lastPathComponent) {
+            id = bookID
+            expected = contentURL(for: id)
+        } else if let markerID = UUID(uuidString: url.lastPathComponent) {
+            id = markerID
+            expected = importMarker(for: id)
+        } else {
+            return false
+        }
+        guard let directory = try? pendingImportsURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+              directory.isDirectory == true, directory.isSymbolicLink != true,
+              expected.resolvingSymlinksInPath().standardizedFileURL.path == url.standardizedFileURL.path else { return false }
+        return pendingImportPath(for: importMarker(for: id), id: id) != nil
+    }
+
     // 启动仅枚举应用登记的待提交项，绝不从 Books 目录差集推断可删除文件。
     func pendingImports() throws -> [UUID: String] {
         let manager = FileManager.default
@@ -247,10 +302,7 @@ final class AppFileStore: @unchecked Sendable {
         for marker in markers {
             guard let id = UUID(uuidString: marker.lastPathComponent),
                   marker.lastPathComponent == id.uuidString.lowercased(),
-                  let values = try? marker.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
-                  values.isRegularFile == true, values.isSymbolicLink != true,
-                  let path = try? String(contentsOf: marker, encoding: .utf8),
-                  path == (try? relativePath(for: contentURL(for: id))) else {
+                  let path = pendingImportPath(for: marker, id: id) else {
                 Self.recoveryLogger.error("待提交标记无效，保留现场")
                 continue
             }
@@ -291,45 +343,68 @@ final class AppFileStore: @unchecked Sendable {
         guard FileManager.default.fileExists(atPath: stagedURL.path) else {
             return
         }
+        // 格式正确的名字也可能指向异常文件；只有应用暂存的目录才可清理。
+        let values = try stagedURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard values.isDirectory == true, values.isSymbolicLink == false else {
+            throw StoreError.invalidRelativePath(stagedURL.lastPathComponent)
+        }
         try FileManager.default.removeItem(at: stagedURL)
     }
 
-    var hasStagedBookDeletions: Bool {
-        FileManager.default.fileExists(atPath: deletionStagingURL().path)
+    private func hasStagedDeletion(for id: UUID) throws -> Bool {
+        stagingLock.lock()
+        defer { stagingLock.unlock() }
+        let root = deletionStagingURL()
+        guard FileManager.default.fileExists(atPath: root.path) else { return false }
+        return try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+            .contains { Self.bookID(fromStagedDeletionURL: $0) == id }
     }
 
-    func recoverStagedBookDeletions(validBookIDs: Set<UUID>) throws {
+    // 启动时先归集所有候选，不能按枚举顺序把第一份当成唯一正文。
+    func stagedBookDeletions() throws -> [UUID: [URL]] {
         let stagingURL = deletionStagingURL()
-        guard FileManager.default.fileExists(atPath: stagingURL.path) else {
-            return
+        guard FileManager.default.fileExists(atPath: stagingURL.path) else { return [:] }
+        let values = try stagingURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard values.isDirectory == true, values.isSymbolicLink == false else {
+            throw StoreError.invalidRelativePath(stagingURL.lastPathComponent)
         }
-
-        let stagedURLs = try FileManager.default.contentsOfDirectory(
-            at: stagingURL,
-            includingPropertiesForKeys: [.isDirectoryKey]
-        )
-        defer { finishDeletionBatch() }
-        for stagedURL in stagedURLs {
-            do {
-                let values = try stagedURL.resourceValues(forKeys: [.isDirectoryKey])
-                guard values.isDirectory == true else {
-                    try removeStagedBookFiles(stagedURL)
-                    continue
-                }
-                guard let bookID = Self.bookID(fromStagedDeletionURL: stagedURL) else {
-                    try removeStagedBookFiles(stagedURL)
-                    continue
-                }
-                let bookDirectoryURL = bookDirectoryURL(for: bookID)
-                if validBookIDs.contains(bookID),
-                   !FileManager.default.fileExists(atPath: bookDirectoryURL.path) {
-                    try restoreStagedBookFiles(stagedURL, id: bookID)
-                } else {
-                    try removeStagedBookFiles(stagedURL)
-                }
-            } catch {
-                Self.recoveryLogger.error("单项暂存删书恢复失败，保留文件继续处理其他书籍：\(stagedURL.lastPathComponent, privacy: .public)，\(error.localizedDescription, privacy: .public)")
+        var groups = [UUID: [URL]]()
+        for item in try FileManager.default.contentsOfDirectory(at: stagingURL, includingPropertiesForKeys: nil) {
+            guard let id = Self.bookID(fromStagedDeletionURL: item) else {
+                Self.recoveryLogger.error("暂存项名称不明，保留现场")
+                continue
             }
+            groups[id, default: []].append(item)
+        }
+        return groups
+    }
+
+    // 已确认归属后才恢复。目标目录已经存在时，只有逐字节相同才可回收多余副本。
+    func recoverStagedBook(_ staged: URL, id: UUID, fileSize: Int64, contentHash: String?) throws {
+        let manager = FileManager.default
+        func verifiedContent(in directory: URL) throws -> URL {
+            let folder = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard folder.isDirectory == true, folder.isSymbolicLink == false else { throw StoreError.cannotRestoreContent }
+            let content = directory.appendingPathComponent("content.txt")
+            let values = try content.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            guard values.isRegularFile == true, values.isSymbolicLink == false,
+                  let size = values.fileSize, Int64(size) == fileSize else { throw StoreError.cannotRestoreContent }
+            return content
+        }
+        let source = try verifiedContent(in: staged)
+        if let contentHash, try Data(contentsOf: source, options: .mappedIfSafe).bookContentHash != contentHash {
+            throw StoreError.cannotRestoreContent
+        }
+        let target = bookDirectoryURL(for: id)
+        if manager.fileExists(atPath: target.path) {
+            let destination = try verifiedContent(in: target)
+            guard manager.contentsEqual(atPath: source.path, andPath: destination.path),
+                  try manager.contentsOfDirectory(atPath: staged.path) == ["content.txt"] else {
+                throw StoreError.cannotRestoreContent
+            }
+            try removeStagedBookFiles(staged)
+        } else {
+            try restoreStagedBookFiles(staged, id: id)
         }
     }
 
@@ -349,7 +424,7 @@ final class AppFileStore: @unchecked Sendable {
         return relativePath
     }
 
-    func url(forRelativePath relativePath: String) throws -> URL {
+    private static func relativePathComponents(_ relativePath: String) throws -> [Substring] {
         let pathComponents = relativePath.split(separator: "/")
         guard !relativePath.isEmpty,
               !relativePath.hasPrefix("/"),
@@ -357,7 +432,16 @@ final class AppFileStore: @unchecked Sendable {
         else {
             throw StoreError.invalidRelativePath(relativePath)
         }
+        return pathComponents
+    }
 
+    // 归属核对按文件系统等价路径计数，不访问磁盘，也不改写数据库中的原始路径。
+    static func recoveryPathKey(for relativePath: String) throws -> String {
+        try relativePathComponents(relativePath).lazy.filter { $0 != "." }.joined(separator: "/").lowercased()
+    }
+
+    func url(forRelativePath relativePath: String) throws -> URL {
+        _ = try Self.relativePathComponents(relativePath)
         return applicationSupportURL.appendingPathComponent(relativePath, isDirectory: false)
     }
 
@@ -391,10 +475,8 @@ final class AppFileStore: @unchecked Sendable {
 
     private static func bookID(fromStagedDeletionURL stagedURL: URL) -> UUID? {
         let name = stagedURL.lastPathComponent
-        guard name.count > 36 else {
-            return nil
-        }
-        let idString = String(name.prefix(36))
-        return UUID(uuidString: idString)
+        guard name.count == 73, name.dropFirst(36).first == "-",
+              UUID(uuidString: String(name.suffix(36))) != nil else { return nil }
+        return UUID(uuidString: String(name.prefix(36)))
     }
 }

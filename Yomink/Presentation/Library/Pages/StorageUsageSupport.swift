@@ -13,6 +13,8 @@ final class StorageUsageLoader: ObservableObject {
     let refreshFailures = PassthroughSubject<String, Never>()
     private var categories: [StorageUsageCategory] = []
     private var shelfBookSizes: [UUID: Int64] = [:]
+    private var pendingSources: [UUID: String] = [:]
+    private var requiresReconciliation = false
     private var settingsActive = false
     private var needsRefresh = true
     private var refreshAfterScan = false
@@ -25,8 +27,8 @@ final class StorageUsageLoader: ObservableObject {
     init(repository: any ShelfRepository, fileStore: AppFileStore) {
         self.repository = repository
         self.fileStore = fileStore
-        insertionSubscription = repository.bookInsertions.committed.sink { [weak self] in
-            self?.bookInserted()
+        insertionSubscription = repository.bookInsertions.committed.sink { [weak self] book in
+            self?.bookInserted(book)
         }
     }
 
@@ -41,6 +43,14 @@ final class StorageUsageLoader: ObservableObject {
         settingsActive = false
         invalidate()
         releaseDetails()
+        // 首次扫描未完成时没有可增减的基线。下次进入设置再从完整书库读取。
+        guard totalText != nil else {
+            pendingSources.removeAll()
+            return
+        }
+        if requiresReconciliation || !pendingSources.isEmpty {
+            scheduleReload(coalescingImports: true)
+        }
     }
 
     private func releaseDetails() {
@@ -52,9 +62,10 @@ final class StorageUsageLoader: ObservableObject {
 
     private var hasPendingScan: Bool { worker != nil || scheduledReload != nil }
 
-    private func bookInserted() {
+    private func bookInserted(_ book: Book) {
         // 首次访问前不启动统计，此后在书架导入也要更新下次打开设置时显示的容量。
         guard settingsActive || totalText != nil || hasPendingScan else { return }
+        pendingSources[book.id] = book.sourcePath
         // 连续入库不能打断首屏扫描，也不能反复推迟已排定的下一次刷新。
         if worker != nil {
             refreshAfterScan = true
@@ -71,8 +82,19 @@ final class StorageUsageLoader: ObservableObject {
                 do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
             }
             guard !Task.isCancelled, let self else { return }
-            self.scheduledReload = nil
             let summaryOnly = !self.settingsActive && self.cached == nil && self.totalText != nil
+            if summaryOnly, !self.requiresReconciliation, !self.pendingSources.isEmpty {
+                let changes = self.pendingSources
+                let sizes = await StorageUsageScanner.bookSizes(fileStore: self.fileStore, paths: changes)
+                guard !Task.isCancelled else { return }
+                if let sizes {
+                    self.scheduledReload = nil
+                    self.applyBookSizes(sizes)
+                    if !self.pendingSources.isEmpty { self.scheduleReload(coalescingImports: true) }
+                    return
+                }
+            }
+            self.scheduledReload = nil
             do {
                 _ = try await self.load()
                 if summaryOnly && !self.settingsActive { self.releaseDetails() }
@@ -81,6 +103,20 @@ final class StorageUsageLoader: ObservableObject {
                 self.refreshFailures.send(error.localizedDescription)
             }
         }
+    }
+
+    private func applyBookSizes(_ sizes: [UUID: Int64]) {
+        // 同一 ID 修复或重复通知时，先扣除原分配空间，避免重复累计。
+        var delta: Int64 = 0
+        for (id, bytes) in sizes {
+            pendingSources.removeValue(forKey: id)
+            delta += bytes - (shelfBookSizes.updateValue(bytes, forKey: id) ?? 0)
+        }
+        let updated = categories.map { category in
+            category.kind == .txt ? StorageUsageCategory(kind: .txt, bytes: max(0, category.bytes + delta)) : category
+        }
+        publish(updated, books: nil, groups: nil)
+        refreshDatabaseUsage(after: repository.databaseMaintenance?.worker)
     }
 
     func refresh() async {
@@ -124,6 +160,9 @@ final class StorageUsageLoader: ObservableObject {
         if !needsRefresh, let cached { return cached }
         let snapshot = try result.get()
         needsRefresh = false
+        // 扫描期间新增的文件可能已被计入索引缓存，重新核对前不能把它再次计入正文。
+        requiresReconciliation = refreshAfterScan
+        if !refreshAfterScan { pendingSources.removeAll() }
         shelfBookSizes.removeAll()
         databaseRefresh?.cancel()
         publish(snapshot.categories, books: snapshot.books, groups: snapshot.groups)
@@ -135,7 +174,8 @@ final class StorageUsageLoader: ObservableObject {
     }
 
     func didDeleteBooks(ids: Set<UUID>) {
-        let rescan = (needsRefresh || refreshAfterScan) && (settingsActive || cached != nil || hasPendingScan)
+        for id in ids { pendingSources.removeValue(forKey: id) }
+        let rescan = (needsRefresh || refreshAfterScan) && (settingsActive || cached != nil || worker != nil)
         invalidate()
         if !categories.isEmpty {
             let removed = cached?.books.reduce(Int64(0)) { $0 + (ids.contains($1.id) ? $1.bytes : 0) }
@@ -150,7 +190,7 @@ final class StorageUsageLoader: ObservableObject {
             }
         }
         // 入库与删除交错时，扣减旧结果后仍须补齐尚未计入的新书。
-        if rescan { scheduleReload() }
+        if rescan || requiresReconciliation || !pendingSources.isEmpty { scheduleReload() }
     }
 
     private func publish(_ categories: [StorageUsageCategory], books: [StorageBookUsage]?, groups: [BookGroup]?) {
@@ -191,6 +231,18 @@ final class StorageUsageLoader: ObservableObject {
 }
 
 enum StorageUsageScanner {
+    // 只核对归属明确的正文文件。路径异常或文件正在变化时由完整扫描重新分类。
+    static func bookSizes(fileStore: AppFileStore, paths: [UUID: String]) async -> [UUID: Int64]? {
+        var sizes: [UUID: Int64] = [:]
+        for (id, path) in paths {
+            let url = fileStore.contentURL(for: id)
+            guard !Task.isCancelled, (try? fileStore.relativePath(for: url)) == path,
+                  let bytes = allocatedBytes(at: url) else { return nil }
+            sizes[id] = bytes
+        }
+        return sizes
+    }
+
     static func snapshot(fileStore: AppFileStore, books: [Book], groups: [BookGroup]) async throws -> StorageUsageSnapshot {
         let worker = Task.detached(priority: .utility) {
             let manager = FileManager.default
@@ -217,9 +269,13 @@ enum StorageUsageScanner {
                 if let ids = contentIDs[path] {
                     txt += bytes
                     for id in ids { bookSizes[id] = bytes }
-                } else if databasePaths.contains(path) { database += bytes }
-                else if path.hasPrefix(booksPrefix) { indexCache += bytes }
-                else { other += bytes }
+                } else if databasePaths.contains(path) {
+                    database += bytes
+                } else if !fileStore.isPendingImportFile(url) {
+                    // 尚未提交的正文及标记会一起消失或由提交事件接管，不能先计入缓存。
+                    if path.hasPrefix(booksPrefix) { indexCache += bytes }
+                    else { other += bytes }
+                }
             }
             var temporary: Int64 = 0
             let temporaryRoot = manager.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL

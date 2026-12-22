@@ -56,7 +56,7 @@ extension ReaderV2ViewController {
 
     func toggleBookmark() {
         // 自动阅读到达书末时，完成进度和屏幕首行可能分属不同章节。
-        guard !sessionEnded, bookmarkTask == nil,
+        guard !sessionEnded, bookmarkStore.canToggle, bookmarkTask == nil,
               let model = (activeContainer as? ReaderScrollContainer)?.topVisiblePageModel() ?? currentPageModel,
               let progress = progressBridge?.readingProgress(from: model),
               let chapterID = progress.chapterID else { return }
@@ -72,21 +72,18 @@ extension ReaderV2ViewController {
             defer {
                 self?.bookmarkTask = nil
                 if let self, !self.sessionEnded {
-                    self.menuView.setBookmarkButtonEnabled(true)
                     self.updateBookmarkState()
                 }
             }
             if let removing {
                 try await repository.deleteBookmark(id: removing.id)
-                if let self, !self.sessionEnded { self.bookmarks.removeAll { $0.id == removing.id } }
+                self?.bookmarkStore.remove(removing)
             } else {
                 let bookmark = try await repository.createBookmark(
                     bookID: bookID, chapterID: chapterID, offset: Int(progress.chapterOffset),
                     replacementOffset: progress.replacementOffset, preview: preview
                 )
-                guard let self, !self.sessionEnded else { return }
-                self.bookmarks.removeAll { $0.id == bookmark.id }
-                self.bookmarks.insert(bookmark, at: 0)
+                self?.bookmarkStore.insert(bookmark)
             }
         }
     }
@@ -151,7 +148,7 @@ extension ReaderV2ViewController {
             do {
                 let updated = try await repository.setBookFavorite(id: bookID, isFavorite: shouldFavorite)
                 // 收藏写入期间可能从详情页更新书名或简介，仅合并本次操作拥有的字段。
-                self?.book.favoriteAt = updated.favoriteAt
+                self?.book.favoriteAt = updated
             } catch {
                 self?.book.favoriteAt = previous
                 throw error

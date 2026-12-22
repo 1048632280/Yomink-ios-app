@@ -147,18 +147,17 @@ extension ReaderV2ViewController {
         let previousSettings = readerSettings
         guard normalizedSettings != previousSettings else {
             if !autoReadController.isReading, !isPreparingAutoRead, !isRestoringAutoReadMode,
-               activeTurnPageType != ReaderThemeManager.turnPageType(from: normalizedSettings),
-               let record = pendingModeRestoreRecord ?? recordForPageMode(normalizedSettings.pageMode) {
+               activePageMode != normalizedSettings.pageMode,
+               let record = recordForPageMode(normalizedSettings.pageMode) {
                 restoreEntryPageMode(record: record)
             }
             return
         }
 
         let currentRecord = pendingModeRestoreRecord ?? recordForPageMode(normalizedSettings.pageMode)
-        if isRestoringAutoReadMode || pendingModeRestoreRecord != nil {
+        if isRestoringAutoReadMode {
             beginOpenOperation()
-            isRestoringAutoReadMode = false
-            pendingModeRestoreRecord = nil
+            autoReadTransition = .idle
             autoReadEntryPageMode = nil
         }
         clearTextSelection()
@@ -173,12 +172,27 @@ extension ReaderV2ViewController {
             to: normalizedSettings
         )
         refreshSettingsProjection(previous: previousSettings)
+        let changesPageBounds = previousLayout.contentRect(in: view.bounds) != layout.contentRect(in: view.bounds)
         let targetTurnPageType = autoReadController.isReading
-            ? ReaderTurnPageType.verticalContinuous
-            : ReaderThemeManager.turnPageType(from: normalizedSettings)
-        if !autoReadController.isReading, activeTurnPageType != targetTurnPageType, let currentRecord {
-            pagination.prepareReflow(layout: previousLayout, size: lastPaginationSize)
+            ? ReaderSettings.PageMode.scroll
+            : normalizedSettings.pageMode
+        if !autoReadController.isReading, activePageMode != targetTurnPageType, let currentRecord {
             if persists { settingsModel?.changeNormalized(normalizedSettings) }
+            // 平移和卷页使用相同的分页结果，只更换展示容器。
+            if !needsRepagination, !changesPageBounds, pagination.retainedLayout == nil,
+               pagination.openingRecord == nil, activeContainer is ReaderPageContainer,
+               targetTurnPageType != .scroll, let page = currentPageModel,
+               pagination.cache[page.chapterIndex]?.pages.indices.contains(page.pageIndex) == true {
+                beginOpenOperation()
+                configureContainer(for: targetTurnPageType)
+                do {
+                    try display(pageModel: page, direction: .forward, savesProgressImmediately: true)
+                } catch {
+                    showError(error)
+                }
+                return
+            }
+            pagination.prepareReflow(layout: previousLayout, size: lastPaginationSize)
             restoreEntryPageMode(record: currentRecord)
             return
         }
@@ -191,7 +205,6 @@ extension ReaderV2ViewController {
             activeContainer?.updateWidgetVisibility(normalizedSettings.widgetVisibility)
             if let currentPageModel { updatePageStatus(currentPageModel) }
         }
-        let changesPageBounds = previousLayout.contentRect(in: view.bounds) != layout.contentRect(in: view.bounds)
         if needsRepagination || changesPageBounds {
             pagination.prepareReflow(layout: previousLayout, size: lastPaginationSize)
             lastPaginationSize = currentPaginationSize() ?? .zero
@@ -204,7 +217,7 @@ extension ReaderV2ViewController {
     func presentSettingsSaveErrorIfNeeded() {
         guard pendingSettingsSaveError != nil, isViewVisible, isApplicationActive,
               viewIfLoaded?.window != nil, presentedViewController == nil,
-              !isPreparingAutoRead, !isRestoringAutoReadMode, !isReflowingAutoRead,
+              autoReadTransition == .idle,
               navigationController?.transitionCoordinator == nil else { return }
         // 回滚与弹窗都在分页交接结束后进行，绝不让正文在错误弹窗背后继续滚动。
         if autoReadController.isReading {
@@ -254,7 +267,6 @@ extension ReaderV2ViewController {
     private func record(for model: ReaderPageModel) -> ReaderRecord {
         ReaderRecord(
             chapterIndex: model.chapterIndex,
-            progress: model.chapterProgress,
             originalByteOffset: model.originalByteOffset, replacementOffset: model.replacementOffset
         )
     }
@@ -297,7 +309,7 @@ extension ReaderV2ViewController {
         let length = chapters[index].byteLength
         let fraction = ReaderPageModel.clampedProgress(progress)
         let offset = min(Int(Double(length) * fraction), max(length - 1, 0))
-        return ReaderRecord(chapterIndex: index, progress: fraction, originalByteOffset: offset)
+        return ReaderRecord(chapterIndex: index, originalByteOffset: offset)
     }
 
     func updateFavoriteState() {
@@ -305,7 +317,8 @@ extension ReaderV2ViewController {
     }
 
     func updateBookmarkState() {
-        guard !bookmarks.isEmpty,
+        menuView.setBookmarkButtonEnabled(bookmarkStore.canToggle && bookmarkTask == nil)
+        guard !bookmarkStore.items.isEmpty,
               let model = (activeContainer as? ReaderScrollContainer)?.topVisiblePageModel() ?? currentPageModel,
               let progress = progressBridge?.readingProgress(from: model) else {
             currentBookmark = nil
@@ -317,9 +330,9 @@ extension ReaderV2ViewController {
 
     func updateBookmarkState(model: ReaderPageModel, progress: ReadingProgress) {
         let lineRange = (activeContainer as? ReaderScrollContainer)?.topVisibleDisplayRange(for: model)
-        currentBookmark = bookmarks.lazy.filter { [self] bookmark in
-            guard bookmark.chapterID == progress.chapterID else { return false }
-            if activeTurnPageType == .verticalContinuous {
+        let candidates = bookmarkStore.byChapter[progress.chapterID] ?? []
+        currentBookmark = candidates.lazy.filter { [self] bookmark in
+            if activePageMode == .scroll {
                 if bookmark.offset == Int(progress.chapterOffset), bookmark.replacementOffset == progress.replacementOffset {
                     return true
                 }
@@ -359,24 +372,7 @@ extension ReaderV2ViewController {
             chapterPageTask?.cancel()
         }
         menuView.setMenuVisible(visible, animated: animated)
-        if !visible {
-            setSettingsPanelVisible(false, animated: animated)
-        }
-        updateSystemAppearance()
-    }
-
-    private func setSettingsPanelVisible(
-        _ visible: Bool,
-        animated: Bool
-    ) {
-        if visible {
-            clearTextSelection()
-            updateCurrentPageModelFromTopVisibleScrollAnchor()
-            updateMenuState(refreshBookmarks: true)
-            menuView.setMenuVisible(true, animated: animated)
-            setAutoReadPanelVisible(false, animated: animated)
-        }
-        settingsPanelView.setPanelVisible(visible, animated: animated)
+        if !visible { settingsPanelView.setPanelVisible(false, animated: animated) }
         updateSystemAppearance()
     }
 
@@ -389,8 +385,8 @@ extension ReaderV2ViewController {
             floatingActions: false,
             animated: true
         )
-        setAutoReadPanelVisible(false, animated: true)
-        settingsPanelView.showActivePageMode(activeTurnPageType)
+        autoReadPanelView.setPanelVisible(false, animated: true)
+        settingsPanelView.showActivePageMode(activePageMode)
         settingsPanelView.setPanelVisible(true, animated: true)
         updateSystemAppearance()
     }

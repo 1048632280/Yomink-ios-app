@@ -9,10 +9,15 @@ extension GRDBLibraryRepository {
         }
     }
 
-    func fetchBooksMissingContentHash() async throws -> [Book] {
+    func fetchBooksMissingContentHash() async throws -> [ImportHashCandidate] {
         try await database.writer.read { db in
-            try Row.fetchAll(db, sql: BookQuery.booksSQL(where: "books.contentHash IS NULL"))
-                .compactMap(Book.init(row:))
+            let rows = try Row.fetchCursor(db, sql: "SELECT id, sourcePath, fileSize FROM books WHERE contentHash IS NULL")
+            var candidates = [ImportHashCandidate]()
+            while let row = try rows.next() {
+                guard let id = UUID(uuidString: row["id"]) else { continue }
+                candidates.append(ImportHashCandidate(id: id, sourcePath: row["sourcePath"], fileSize: row["fileSize"]))
+            }
+            return candidates
         }
     }
 
@@ -113,7 +118,7 @@ extension GRDBLibraryRepository {
 
     private static func books(_ db: Database, scope: LibraryScope, sortOrder: LibrarySettings.SortOrder) throws -> [Book] {
         let (whereClause, arguments) = scopeFilter(scope)
-        let rows = try Row.fetchAll(
+        let rows = try Row.fetchCursor(
             db,
             sql: BookQuery.booksSQL(
                 where: whereClause,
@@ -122,7 +127,11 @@ extension GRDBLibraryRepository {
             ),
             arguments: arguments
         )
-        return rows.compactMap(Book.init(row:))
+        var books: [Book] = []
+        while let row = try rows.next() {
+            if let book = Book(row: row) { books.append(book) }
+        }
+        return books
     }
 
     func searchBooks(
@@ -133,7 +142,13 @@ extension GRDBLibraryRepository {
         let search = BookTitleSearch(keyword: keyword)
         let candidates = try await database.writer.read { db -> [(id: String, title: String)] in
             let order = BookQuery.orderClause(for: sortOrder, usesFavoriteDateForImportedAt: false)
-            return try Row.fetchAll(db, sql: "SELECT id, title FROM books \(order)").map { ($0["id"], $0["title"]) }
+            let rows = try Row.fetchCursor(db, sql: "SELECT id, title FROM books \(order)")
+            var titles: [(id: String, title: String)] = []
+            while let row = try rows.next() {
+                try Task.checkCancellation()
+                titles.append((row["id"], row["title"]))
+            }
+            return titles
         }
         // ICU 拼音转换在读事务外完成。只回取命中的详情，保持候选顺序。
         let worker = Task.detached(priority: .userInitiated) {
@@ -151,9 +166,9 @@ extension GRDBLibraryRepository {
                 let batch = hits[start..<min(start + 500, hits.count)]
                 let ids = batch.map(\.id)
                 let sql = BookQuery.booksSQL(where: "books.id IN (\(Self.placeholders(ids.count)))")
-                let rows = try Row.fetchAll(db, sql: sql, arguments: StatementArguments(ids))
+                let rows = try Row.fetchCursor(db, sql: sql, arguments: StatementArguments(ids))
                 var books = [String: Book]()
-                for row in rows { books[row["id"] as String] = Book(row: row) }
+                while let row = try rows.next() { books[row["id"] as String] = Book(row: row) }
                 for hit in batch {
                     if let book = books[hit.id], book.title == hit.title { result.append(book) }
                 }
@@ -228,20 +243,15 @@ extension GRDBLibraryRepository {
                try Row.fetchOne(db, sql: "SELECT 1 FROM book_groups WHERE id = ?", arguments: [groupID.uuidString]) == nil {
                 throw LibraryRepositoryError.groupNotFound
             }
-            for bookID in ids {
-                try db.execute(
-                    sql: """
-                    UPDATE books
-                    SET groupId = ?
-                    WHERE id = ?
-                    """,
-                    arguments: [
-                        groupID?.uuidString,
-                        bookID.uuidString
-                    ]
-                )
+            let destination: StatementArguments = [groupID?.uuidString]
+            let keys = ids.map(\.uuidString)
+            for start in stride(from: 0, to: keys.count, by: 500) {
+                let batch = keys[start..<min(start + 500, keys.count)]
+                try db.execute(sql: "UPDATE books SET groupId = ? WHERE id IN (\(Self.placeholders(batch.count)))",
+                               arguments: destination + StatementArguments(batch))
             }
         }
+        await searchState.booksChanged()
     }
 
     func setBookPinned(id: UUID, isPinned: Bool) async throws {
@@ -251,6 +261,7 @@ extension GRDBLibraryRepository {
                            arguments: [pinnedAt, id.uuidString])
             guard db.changesCount > 0 else { throw Self.bookNotFoundError() }
         }
+        await searchState.booksChanged()
     }
 
     func fetchFavoriteDate(bookID: UUID) async throws -> Date? {
@@ -261,34 +272,15 @@ extension GRDBLibraryRepository {
         }
     }
 
-    func setBookFavorite(id: UUID, isFavorite: Bool) async throws -> Book {
+    func setBookFavorite(id: UUID, isFavorite: Bool) async throws -> Date? {
         let favoriteAt = isFavorite ? DatabaseDateFormatter.string(from: Date()) : nil
-
-        return try await database.writer.write { db in
-            try db.execute(
-                sql: """
-                UPDATE books
-                SET favoriteAt = ?
-                WHERE id = ?
-                """,
-                arguments: [
-                    favoriteAt,
-                    id.uuidString
-                ]
-            )
-
-            guard let row = try Row.fetchOne(
-                db,
-                sql: BookQuery.booksSQL(where: "books.id = ?"),
-                arguments: [id.uuidString]
-            ),
-                let book = Book(row: row)
-            else {
-                throw Self.bookNotFoundError()
-            }
-
-            return book
+        try await database.writer.write { db in
+            try db.execute(sql: "UPDATE books SET favoriteAt = ? WHERE id = ?",
+                           arguments: [favoriteAt, id.uuidString])
+            guard db.changesCount > 0 else { throw Self.bookNotFoundError() }
         }
+        await searchState.booksChanged()
+        return favoriteAt.flatMap(DatabaseDateFormatter.date(from:))
     }
 
     func updateBookDetails(
@@ -302,7 +294,7 @@ extension GRDBLibraryRepository {
         let normalizedAuthor = Self.normalizedOptionalText(author)
         let normalizedIntro = Self.normalizedOptionalText(intro)
 
-        return try await database.writer.write { db in
+        let updated = try await database.writer.write { db in
             try db.execute(
                 sql: """
                 UPDATE books
@@ -332,6 +324,8 @@ extension GRDBLibraryRepository {
             }
             return book
         }
+        await searchState.booksChanged()
+        return updated
     }
 
     func insertImportedBook(_ draft: ImportedBookDraft) async throws -> Book {
@@ -419,7 +413,8 @@ extension GRDBLibraryRepository {
                 sourcePath: draft.sourcePath
             )
         }
-        await bookInsertions.publish()
+        await searchState.booksChanged()
+        await bookInsertions.publish(book)
         return book
     }
 
@@ -437,6 +432,7 @@ extension GRDBLibraryRepository {
                 guard db.changesCount == batch.count else { throw LibraryRepositoryError.staleBookSelection }
             }
         }
+        await searchState.booksChanged()
         await readerWrites.discardDeletedBooks(ids)
     }
 }

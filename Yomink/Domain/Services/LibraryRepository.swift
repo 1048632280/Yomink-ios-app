@@ -5,8 +5,8 @@ import Foundation
 @MainActor
 final class BookInsertions {
     nonisolated init() {}
-    let committed = PassthroughSubject<Void, Never>()
-    func publish() { committed.send(()) }
+    let committed = PassthroughSubject<Book, Never>()
+    func publish(_ book: Book) { committed.send(book) }
 }
 
 enum LibraryRepositoryError: LocalizedError, Sendable {
@@ -73,7 +73,7 @@ protocol BookImportRepository: DatabaseMaintenanceProviding {
     var bookInsertions: BookInsertions { get }
     func insertImportedBook(_ draft: ImportedBookDraft) async throws -> Book
     func findBook(contentHash: String) async throws -> Book?
-    func fetchBooksMissingContentHash() async throws -> [Book]
+    func fetchBooksMissingContentHash() async throws -> [ImportHashCandidate]
     @discardableResult func saveBookContentHash(id: UUID, contentHash: String) async throws -> Bool
 }
 
@@ -99,7 +99,7 @@ protocol BookDetailsRepository: Sendable {
 }
 
 protocol BookFavoriteRepository: Sendable {
-    func setBookFavorite(id: UUID, isFavorite: Bool) async throws -> Book
+    func setBookFavorite(id: UUID, isFavorite: Bool) async throws -> Date?
 }
 
 protocol ReaderRepository: ReadingRepository, BookDetailsRepository, BookFavoriteRepository {
@@ -150,12 +150,54 @@ protocol ShelfRepository: BookFavoriteRepository, DatabaseMaintenanceProviding {
 @MainActor
 final class RandomPickerWrites {
     nonisolated init() {}
-    var pending: Task<Void, Never>?
-    var id = UUID()
+    private(set) var pending: Task<Void, Never>?
+    private var next: (@MainActor () async -> Void)?
+
+    func enqueue(_ write: @escaping @MainActor () async -> Void) {
+        // 最新状态已包含此前抽取的结果。保留在途写和下一份快照，重新进页时等待两者完成。
+        next = write
+        guard pending == nil else { return }
+        pending = Task {
+            while let write = next {
+                next = nil
+                await write()
+            }
+            pending = nil
+        }
+    }
+}
+
+/// 同一书库的各个仓储实例共用提交事件与写入顺序。
+final class LibraryActivity: Sendable {
+    let bookInsertions = BookInsertions()
+    let readerWrites = ReaderWriteQueue()
+    let pickerWrites = RandomPickerWrites()
+    let searchState = LibrarySearchState()
+}
+
+@MainActor
+final class LibrarySearchState {
+    nonisolated init() {}
+    private(set) var revision = 0
+    private var historyTask: Task<Void, Never>?
+
+    func booksChanged() { revision &+= 1 }
+
+    // 只串行处理历史，搜索本身可以独立取消。
+    func enqueueHistory(_ operation: @escaping @MainActor () async -> Void) {
+        let previous = historyTask
+        historyTask = Task {
+            await previous?.value
+            await operation()
+        }
+    }
+
+    func waitForHistory() async { await historyTask?.value }
 }
 
 protocol LibraryRepository: BookImportRepository, ReaderRepository, ShelfRepository, ReadingStatisticsRepository {
     var pickerWrites: RandomPickerWrites { get }
+    var searchState: LibrarySearchState { get }
     func searchBooks(keyword: String, sortOrder: LibrarySettings.SortOrder) async throws -> [Book]
     func fetchSearchHistory() async throws -> [SearchHistoryItem]
     func saveSearchKeyword(_ keyword: String) async throws
@@ -163,7 +205,7 @@ protocol LibraryRepository: BookImportRepository, ReaderRepository, ShelfReposit
     func renameTag(id: UUID, name: String) async throws
     func deleteTag(id: UUID) async throws
     func fetchReadingHistory(limit: Int, before: ReadingHistoryItem?) async throws -> [ReadingHistoryItem]
-    func deleteReadingHistory(bookID: UUID) async throws
+    func deleteReadingHistory(id: UUID) async throws -> Bool
     func clearReadingHistory() async throws
     func fetchRandomPickerState() async throws -> RandomPickerState
     func saveRandomPickerState(_ state: RandomPickerState) async throws

@@ -1,17 +1,6 @@
 import UIKit
 
 enum ReaderThemeManager {
-    static func turnPageType(from settings: ReaderSettings) -> ReaderTurnPageType {
-        switch settings.pageMode {
-        case .paged:
-            return .horizontalScroll
-        case .curl:
-            return .pageCurl
-        case .scroll:
-            return .verticalContinuous
-        }
-    }
-
     static func layout(from settings: ReaderSettings) -> ReaderLayout {
         let values = settings.effectiveLayout
 
@@ -48,16 +37,14 @@ enum ReaderThemeManager {
                 contentColor: UIColor(red: 0.11, green: 0.18, blue: 0.12, alpha: 1),
                 headerColor: UIColor(red: 0.35, green: 0.43, blue: 0.35, alpha: 1),
                 backgroundColor: UIColor(red: 0.92, green: 0.97, blue: 0.90, alpha: 1),
-                backgroundImageName: nil,
-                backgroundImageStyle: nil
+                backgroundImageName: nil
             )
         case .paper:
             return ReaderTheme(
                 contentColor: UIColor(red: 0.18, green: 0.13, blue: 0.08, alpha: 1),
                 headerColor: UIColor(red: 0.46, green: 0.39, blue: 0.29, alpha: 1),
                 backgroundColor: UIColor(red: 0.97, green: 0.94, blue: 0.86, alpha: 1),
-                backgroundImageName: nil,
-                backgroundImageStyle: nil
+                backgroundImageName: nil
             )
         case .dark:
             return .dark
@@ -68,7 +55,7 @@ enum ReaderThemeManager {
         from previous: ReaderSettings,
         to next: ReaderSettings
     ) -> Bool {
-        if previous.pageMode != next.pageMode || previous.fontSize != next.fontSize { return true }
+        if (previous.pageMode == .scroll) != (next.pageMode == .scroll) || previous.fontSize != next.fontSize { return true }
         let before = previous.effectiveLayout
         let after = next.effectiveLayout
         return ReaderSettings.LayoutAdjustment.allCases.contains {

@@ -1,3 +1,4 @@
+import Combine
 import OSLog
 import UIKit
 
@@ -5,23 +6,6 @@ let readerV2Logger = Logger(
     subsystem: Bundle.main.bundleIdentifier ?? "Yomink",
     category: "ReaderV2"
 )
-
-enum ReaderV2Error: LocalizedError {
-    case emptyBook
-    case layoutUnavailable
-    case pageUnavailable
-
-    var errorDescription: String? {
-        switch self {
-        case .emptyBook:
-            return NSLocalizedString("reader.error.bookNotFound", comment: "")
-        case .layoutUnavailable:
-            return NSLocalizedString("reader.error.layoutUnavailable", comment: "")
-        case .pageUnavailable:
-            return NSLocalizedString("reader.error.pageUnavailable", comment: "")
-        }
-    }
-}
 
 @MainActor
 final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegate {
@@ -45,7 +29,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     private var isConfiguringContainer = false
     var activeContainer: ReaderContainerProtocol?
-    var activeTurnPageType: ReaderTurnPageType = .horizontalScroll
+    var activePageMode: ReaderSettings.PageMode = .paged
     var book: Book
     var coverMode: BookCoverMode = .classic
     private(set) var readingTime: ReadingTimeTracker?
@@ -55,12 +39,17 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     }
     var chapterProvider: ReaderChapterProvider?
     var progressBridge: ReaderProgressBridge?
-    var recordBridge: ReaderRecordBridge?
-    var bookmarks: [Bookmark] = []
+    let bookmarkStore: ReaderBookmarkStore
+    private var bookmarkSubscription: AnyCancellable?
     var currentBookmark: Bookmark?
     var filterRules: [TextFilterRule] = [] {
-        didSet { invalidateDisplayedChapters() }
+        didSet {
+            textFilter = ReaderTextFilter(filterRules)
+            invalidateDisplayedChapters()
+            pagination.invalidateLayout()
+        }
     }
+    private(set) var textFilter = ReaderTextFilter()
     private var chapterListTask: Task<[Chapter], Error>?
     private var chapterListGeneration = 0
     var chapterPageTask: Task<Void, Never>?
@@ -77,10 +66,20 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     var isViewVisible = false
     var closesMenuAfterAuxiliaryReturn = false
     var isApplicationActive = UIApplication.shared.applicationState == .active
-    var isPreparingAutoRead = false
+    // 容器准备、重排和恢复互斥。前后台暂停与等待邻章独立于这些阶段。
+    enum AutoReadTransition: Equatable {
+        case idle, preparing, reflowing, restoring(ReaderRecord)
+    }
+
+    var autoReadTransition: AutoReadTransition = .idle
+    var isPreparingAutoRead: Bool { autoReadTransition == .preparing }
+    var isReflowingAutoRead: Bool { autoReadTransition == .reflowing }
+    var pendingModeRestoreRecord: ReaderRecord? {
+        guard case .restoring(let record) = autoReadTransition else { return nil }
+        return record
+    }
+    var isRestoringAutoReadMode: Bool { pendingModeRestoreRecord != nil }
     var isAutoReading: Bool { autoReadController.isReading }
-    var isReflowingAutoRead = false
-    var isRestoringAutoReadMode = false
     var autoReadEntryPageMode: ReaderSettings.PageMode?
     let progressWriter: ReaderProgressWriter
     weak var configuredInteractivePopGesture: UIGestureRecognizer?
@@ -92,7 +91,6 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     var settingsModel: GlobalReaderSettingsModel?
     var pendingSettingsSaveError: String?
     var pendingSettingsRollback: ReaderSettings?
-    var pendingModeRestoreRecord: ReaderRecord?
     var favoriteTask: Task<Void, Never>?
     var bookmarkTask: Task<Void, Never>?
     let pagination = ReaderPaginationSession()
@@ -107,10 +105,16 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         self.book = book
         self.fileStore = fileStore
         self.repository = repository
+        self.bookmarkStore = ReaderBookmarkStore(bookID: book.id, repository: repository)
         self.progressWriter = ReaderProgressWriter(repository: repository, openedAt: Date())
         self.onClose = onClose
         self.onStatusBarHiddenChange = onStatusBarHiddenChange
         super.init(nibName: nil, bundle: nil)
+        bookmarkSubscription = bookmarkStore.changes.sink { [weak self] in
+            guard let self, !self.sessionEnded else { return }
+            self.updateBookmarkState()
+            self.presentWriteFailureIfNeeded()
+        }
         systemAppearanceController.hostViewController = self
         systemAppearanceController.onStatusBarHiddenChange = { [weak self] hidden in
             guard let self else { return }
@@ -187,7 +191,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         extendedLayoutIncludesOpaqueBars = true
         navigationItem.backButtonTitle = NSLocalizedString("common.back", comment: "")
         view.backgroundColor = theme.backgroundColor
-        configureContainer(for: activeTurnPageType)
+        configureContainer(for: activePageMode)
         configureMenu()
         refreshFavorite()
         configureSettingsPanel()
@@ -318,6 +322,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         guard !sessionEnded else { return }
         saveProgressImmediately()
         sessionEnded = true
+        bookmarkStore.loadTask?.cancel()
         readingTime?.update(.paused)
         isViewVisible = false
         updateSystemAppearance()
@@ -328,16 +333,18 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         loadTask?.cancel()
         invalidateDisplayedChapters()
         pagination.invalidateLayout()
+        (activeContainer as? ReaderPageContainer)?.releaseDisplaySlot()
         autoReadController.stop()
         NotificationCenter.default.removeObserver(self)
     }
 
-    func configureContainer(for turnPageType: ReaderTurnPageType) {
-        guard activeContainer == nil || activeTurnPageType != turnPageType else { return }
+    func configureContainer(for turnPageType: ReaderSettings.PageMode) {
+        guard activeContainer == nil || activePageMode != turnPageType else { return }
 
         isConfiguringContainer = true
         defer { isConfiguringContainer = false }
         clearTextSelection()
+        (activeContainer as? ReaderPageContainer)?.releaseDisplaySlot()
         if let currentContainer = activeContainer?.viewController {
             currentContainer.willMove(toParent: nil)
             currentContainer.view.removeFromSuperview()
@@ -346,11 +353,11 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
         let container: ReaderContainerProtocol
         switch turnPageType {
-        case .horizontalScroll:
+        case .paged:
             container = ReaderPageContainer()
-        case .pageCurl:
+        case .curl:
             container = ReaderPageCurlContainer()
-        case .verticalContinuous:
+        case .scroll:
             container = ReaderScrollContainer()
         }
 
@@ -415,7 +422,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         containerViewController.didMove(toParent: self)
 
         activeContainer = container
-        activeTurnPageType = turnPageType
+        activePageMode = turnPageType
         container.apply(theme: theme)
         // 定位前先让容器及表格拿到最终尺寸，期间禁止父页布局回调重入分页。
         view.layoutIfNeeded()
@@ -589,6 +596,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
     func beginOpenOperation(record: ReaderRecord? = nil, showsLoading: Bool = false, onSuccess: (() -> Void)? = nil) -> Int {
         completedAutoReadPage = nil
         showLoading(showsLoading)
+        (activeContainer as? ReaderPageContainer)?.releaseDisplaySlot()
         return pagination.beginOpen(record: record, onSuccess: onSuccess)
     }
 
@@ -687,7 +695,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         guard !filterRules.isEmpty else { return title }
         // 规则改变时会清空分页，翻页和滚动可直接复用本次排版的标题。
         if let displayed = pagination.cache[index]?.positionMap.chapterTitle { return displayed }
-        return (try? ReaderTextFilter.filteredTitle(title, rules: filterRules)) ?? title
+        return (try? textFilter.filteredTitle(title)) ?? title
     }
 
     private func invalidateDisplayedChapters() {
@@ -702,11 +710,11 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         try Task.checkCancellation()
         guard !filterRules.isEmpty else { return chapters }
         let generation = chapterListGeneration
-        let task = chapterListTask ?? Task.detached(priority: .userInitiated) { [chapters, filterRules] in
+        let task = chapterListTask ?? Task.detached(priority: .userInitiated) { [chapters, textFilter] in
             try chapters.map { chapter in
                 try Task.checkCancellation()
                 var displayed = chapter
-                displayed.title = (try? ReaderTextFilter.filteredTitle(chapter.title, rules: filterRules)) ?? chapter.title
+                displayed.title = (try? textFilter.filteredTitle(chapter.title)) ?? chapter.title
                 return displayed
             }
         }

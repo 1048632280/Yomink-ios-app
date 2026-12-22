@@ -67,10 +67,6 @@ final class ReaderPageViewController: UIViewController {
         applyConfiguration()
     }
 
-    func setHighlightedRanges(_ ranges: [NSRange]) {
-        textView.setHighlightedRanges(ranges)
-    }
-
     func apply(theme: ReaderTheme) {
         self.theme = theme
         textView.contentColor = theme.contentColor
@@ -219,15 +215,26 @@ enum ReaderPageWidgetLayout {
         result.widgetTitleLeft = max(layout.widgetTitleLeft, safeArea.left, safeArea.right)
         result.widgetLeft = max(layout.widgetLeft, safeArea.left)
         result.widgetRight = max(layout.widgetRight, safeArea.right)
-        result.topMargin = max(layout.topMargin, safeArea.top)
-        result.bottomMargin = max(layout.bottomMargin, safeArea.bottom)
-        // 仅为可见挂件预留空间，分页与滚动使用同一内容边界。
-        if visibility.chapterTitle {
-            result.topMargin = max(result.topMargin, titleFrame(screenSize: size, layout: result).maxY)
-        }
-        if visibility.time || visibility.batteryIcon || visibility.batteryPercentage
-            || visibility.chapterPageProgress || visibility.globalProgress {
-            result.bottomMargin = max(result.bottomMargin, size.height - bottomFrame(screenSize: size, layout: result).minY)
+        // 挂件和安全区优先。横屏不足一行时，按比例收回可选留白，设置值保持原样。
+        let top = visibility.chapterTitle ? titleFrame(screenSize: size, layout: result).maxY : safeArea.top
+        let hasFooter = visibility.time || visibility.batteryIcon || visibility.batteryPercentage
+            || visibility.chapterPageProgress || visibility.globalProgress
+        let bottom = hasFooter ? size.height - bottomFrame(screenSize: size, layout: result).minY : safeArea.bottom
+        let extraTop = max(0, layout.topMargin - top)
+        let extraBottom = max(0, layout.bottomMargin - bottom)
+        let fonts = ReaderFontManager()
+        let body = fonts.font(size: layout.fontSize, weightValue: layout.fontWeight)
+        let title = fonts.font(size: layout.fontSize + layout.titleFontSizeOffset, weightValue: layout.titleFontWeight)
+        let lineHeight = ceil(max(body.lineHeight + layout.lineSpacing, title.lineHeight + layout.titleLineSpacing))
+        let available = max(0, floor(size.height) - ceil(top) - ceil(bottom) - lineHeight)
+        let extra = extraTop + extraBottom
+        if extra > available {
+            let topShare = floor(available * extraTop / extra)
+            result.topMargin = ceil(top) + topShare
+            result.bottomMargin = ceil(bottom) + available - topShare
+        } else {
+            result.topMargin = max(layout.topMargin, top)
+            result.bottomMargin = max(layout.bottomMargin, bottom)
         }
         return result
     }

@@ -7,6 +7,127 @@ import UniformTypeIdentifiers
 @testable import Yomink
 
 final class ImportPipelineTests: ReaderV2TestCase {
+    func testRestartPreservesFilesClaimedThroughEquivalentRelativePaths() async throws {
+        let store = try makeFileBackedBookFixture().fileStore
+        let repository = GRDBLibraryRepository(database: try AppDatabase(fileStore: store))
+        let data = Data("已被其他书籍使用的正文".utf8)
+        let pending = UUID(), deleting = UUID(), cleanup = UUID()
+        for id in [pending, deleting, cleanup] {
+            try store.writePendingImport(id: id, data: data)
+        }
+        store.finishPendingImport(id: deleting, committed: true)
+        for (id, alias) in [
+            (pending, "./Books/\(pending.uuidString.lowercased())/./content.txt"),
+            (deleting, "Books//\(deleting.uuidString.lowercased())//content.txt")
+        ] {
+            let canonical = try store.relativePath(for: store.contentURL(for: id))
+            XCTAssertEqual(try Data(contentsOf: store.url(forRelativePath: alias)), data)
+            XCTAssertEqual(try AppFileStore.recoveryPathKey(for: alias.uppercased()), canonical.lowercased())
+            _ = try await repository.insertImportedBook(ImportedBookDraft(id: UUID(), title: "路径占用", author: nil,
+                intro: nil, fileName: "路径占用.txt", fileSize: Int64(data.count), encoding: "utf-8", wordCount: 4,
+                contentHash: id.uuidString, chapters: [], importedAt: Date(), sourcePath: alias))
+        }
+        let staged = try XCTUnwrap(store.stageBookFilesForDeletion(id: deleting))
+        for invalid in ["", "/Books/content.txt", "Books/../content.txt"] {
+            XCTAssertThrowsError(try store.url(forRelativePath: invalid))
+            XCTAssertThrowsError(try AppFileStore.recoveryPathKey(for: invalid))
+        }
+        for _ in 0..<2 {
+            _ = try AppDatabase(fileStore: store)
+            XCTAssertEqual(try Data(contentsOf: store.contentURL(for: pending)), data)
+            XCTAssertEqual(try Data(contentsOf: staged.appendingPathComponent("content.txt")), data)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: store.contentURL(for: deleting).path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: store.contentURL(for: cleanup).path))
+            XCTAssertEqual(Set(try store.pendingImports().keys), [pending])
+        }
+    }
+
+    func testRestartRetainsConflictingDeletionCopiesAndRestoresUnambiguousBooks() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let store = fixture.fileStore
+        let repository = GRDBLibraryRepository(database: try AppDatabase(fileStore: store))
+        let service = ImportService(fileStore: store, libraryRepository: repository)
+        var copies: [(url: URL, body: Data)] = []
+        var destinations: [(url: URL, body: Data?)] = []
+        var cleaned: [URL] = []
+        for name in ["空目录", "短正文", "等长异文", "双暂存", "正常", "已恢复", "暂存损坏"] {
+            let source = store.applicationSupportURL.appendingPathComponent(name + ".txt")
+            let data = Data((name + " 原始正文").utf8)
+            let other = Data(repeating: 65, count: data.count)
+            try data.write(to: source)
+            let book = try await service.importFixture(from: source)
+            let target = store.contentURL(for: book.id)
+            let staged = try XCTUnwrap(store.stageBookFilesForDeletion(id: book.id))
+            let saved = staged.appendingPathComponent("content.txt")
+            if name == "正常" {
+                destinations.append((target, data))
+                cleaned.append(staged)
+                continue
+            }
+            if name == "暂存损坏" {
+                try other.write(to: saved)
+                copies.append((saved, other))
+                destinations.append((target, nil))
+                continue
+            }
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if name == "已恢复" {
+                try data.write(to: target)
+                destinations.append((target, data))
+                cleaned.append(staged)
+                continue
+            }
+            copies.append((saved, data))
+            if name == "双暂存" {
+                try other.write(to: target)
+                let second = try XCTUnwrap(store.stageBookFilesForDeletion(id: book.id))
+                copies.append((second.appendingPathComponent("content.txt"), other))
+                destinations.append((target, nil))
+            } else {
+                let body: Data? = name == "空目录" ? nil : (name == "短正文" ? Data(data.prefix(2)) : other)
+                try body?.write(to: target)
+                destinations.append((target, body))
+            }
+        }
+        let unknown = store.booksURL.appendingPathComponent(".deleting", isDirectory: true)
+            .appendingPathComponent("\(UUID().uuidString.lowercased())-\(UUID().uuidString)")
+        let evidence = Data("名称符合暂存格式，实际为普通文件".utf8)
+        try evidence.write(to: unknown)
+        for _ in 0..<2 {
+            _ = try AppDatabase(fileStore: store)
+            XCTAssertEqual(try Data(contentsOf: unknown), evidence)
+            for item in copies { XCTAssertEqual(try Data(contentsOf: item.url), item.body) }
+            for item in destinations { XCTAssertEqual(try? Data(contentsOf: item.url), item.body) }
+            for directory in cleaned { XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path)) }
+        }
+    }
+
+    @MainActor
+    func testWaitingFileOperationCanCancelBeforeHolderReleasesItsBook() async throws {
+        let operations = BookFileOperations()
+        let book = UUID()
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let holder = Task { try await operations.withAccess(to: [book]) { await gate.wait() } }
+        try await waitForReviewGate(gate)
+        let started = expectation(description: "同书操作开始请求访问")
+        let stopped = expectation(description: "取消等待不必等持有者完成")
+        let waiting = Task {
+            started.fulfill()
+            do {
+                try await operations.withAccess(to: [book]) { XCTFail("已取消的任务不能获得操作权") }
+            } catch is CancellationError { stopped.fulfill() }
+        }
+        await fulfillment(of: [started], timeout: 2)
+        try await operations.withAccess(to: [UUID()]) {}
+        waiting.cancel()
+        await fulfillment(of: [stopped], timeout: 2)
+        await gate.release()
+        try await holder.value
+        try await waiting.value
+        try await operations.withAccess(to: [book]) {}
+    }
+
     @MainActor
     func testDuplicateLookupCannotRestoreBookAfterDeletionCommits() async throws {
         let fixture = try makeFileBackedBookFixture()
@@ -99,6 +220,15 @@ final class ImportPipelineTests: ReaderV2TestCase {
         XCTAssertThrowsError(try decoder.decode(Data([0xFF, 0xFE, 0, 0, 0xE0])))
         XCTAssertThrowsError(try decoder.decode(Data(repeating: 1, count: 500)))
         XCTAssertEqual(try decoder.decode(Data("正文\0正文".utf8)).text, "正文正文")
+    }
+
+    func testLossyUTF8CountsCleanTextAndRejectsExactDamageThreshold() throws {
+        let decoder = TXTTextDecoder()
+        let prefix = Data([0xEF, 0xBB, 0xBF, 0xFF, 0])
+        let accepted = try decoder.decode(prefix + Data(repeating: 65, count: 199))
+        XCTAssertEqual(accepted.wordCount, 200)
+        XCTAssertEqual(accepted.utf8Data, Data(("\u{FFFD}" + String(repeating: "A", count: 199)).utf8))
+        XCTAssertThrowsError(try decoder.decode(prefix + Data(repeating: 65, count: 198)))
     }
 
     func testTextDecoderCleansSparseLegacyControlsWithoutAcceptingBinaryFiles() throws {
@@ -202,7 +332,7 @@ final class ImportPipelineTests: ReaderV2TestCase {
         XCTAssertGreaterThanOrEqual(firstRow.minY, barBottom - 1)
         XCTAssertLessThanOrEqual(firstRow.minY - barBottom, 24, "冷启动首行必须贴近导航栏下方，不能落在书架中部")
         XCTAssertLessThan(firstRow.height, window.bounds.height / 2)
-        environment.receivedDocument()
+        environment.cancelStartupReading()
         environment.localTextImport = LocalTextImportRoute(preview: try await service.previewImport(from: source), onImported: {}, onOpenExistingBook: { _ in }, onRemoved: {})
         try await waitForImportUI {
             guard let navigation = self.importNavigation(in: root), navigation.viewControllers.count == 2,
@@ -217,7 +347,7 @@ final class ImportPipelineTests: ReaderV2TestCase {
         XCTAssertNotNil(navigation.navigationBar.backItem)
         XCTAssertFalse(navigation.isNavigationBarHidden)
         let state = LibraryDrawerNavigationTestState()
-        let preview = ImportBookPreview(sourceURL: source, fileName: source.lastPathComponent, title: "测试", author: nil, intro: nil)
+        let preview = ImportBookPreview(sourceURL: source, fileName: source.lastPathComponent, title: "测试")
         let internalRoot = UIHostingController(rootView: NativeLibraryReturnTestPage(state: state, screen: AnyView(
             ImportBookEditPage(preview: preview, importService: service, repository: repository,
                                onCommitted: {}, onImported: {}, onOpenExistingBook: { _ in })
@@ -539,6 +669,16 @@ final class ImportPipelineTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testNonFileURLDoesNotSuppressStartupReading() throws {
+        let book = makeBookFixture().book
+        let environment = AppEnvironment(bootstrapState: .bootstrapping)
+        let delegate = AppDelegate(environment: environment)
+        XCTAssertFalse(delegate.application(UIApplication.shared, open: try XCTUnwrap(URL(string: "https://example.org/book.txt"))))
+        XCTAssertEqual(environment.consumeStartupReading(
+            settings: LibrarySettings(resumesLastBookOnLaunch: true), latestBook: book)?.id, book.id)
+    }
+
+    @MainActor
     func testAppDelegateOpenCallbackPresentsConfirmationBeforeReading() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
@@ -554,8 +694,9 @@ final class ImportPipelineTests: ReaderV2TestCase {
             defer { window.rootViewController?.dismiss(animated: false); window.isHidden = true; window.rootViewController = nil }
             let remote = try XCTUnwrap(URL(string: "https://example.org/book.txt"))
             XCTAssertFalse(delegate.application(UIApplication.shared, open: remote))
-            XCTAssertFalse(delegate.environment.receivedExternalDocument)
             XCTAssertTrue(delegate.application(UIApplication.shared, open: source))
+            XCTAssertNil(delegate.environment.consumeStartupReading(
+                settings: LibrarySettings(resumesLastBookOnLaunch: true), latestBook: fixture.book))
             XCTAssertNil(window.rootViewController?.presentedViewController, "系统回调不能同步弹窗，应等待宿主就绪")
             var confirmation: UIAlertController?
             for _ in 0..<500 {
@@ -623,7 +764,7 @@ final class ImportPipelineTests: ReaderV2TestCase {
         var released = 0
         model.prepareImportPreview(from: source, importService: service, targetGroupID: nil)
         environment.localTextBookSelections.send(LocalTextBookSelection(book: book) { released += 1 })
-        environment.receivedDocument()
+        environment.cancelStartupReading()
         environment.localTextImport = LocalTextImportRoute(preview: preview,
             onImported: {}, onOpenExistingBook: { _ in }, onRemoved: {})
         try await waitForImportUI {
@@ -685,25 +826,26 @@ final class ImportPipelineTests: ReaderV2TestCase {
         XCTAssertNotNil(model.batchImportProgress, "单本预览不能清掉批量任务进度")
         model.clearImportPreview()
         model.beginSelection(with: original.id)
-        let export = try await model.exportURLs(fileStore: fixture.fileStore)
-        defer { try? FileManager.default.removeItem(at: export.directoryURL) }
-        XCTAssertEqual(export.urls.count, 1)
+        var export: ExportPayload?
+        model.exportSelection(fileStore: fixture.fileStore) { export = $0 }
+        try await waitForImportUI { !model.isExporting }
+        XCTAssertEqual(export?.urls.count, 1)
+        export?.cleanup()
         model.deleteBooks(PendingBookDeletion(ids: [original.id], revision: model.scopeRevision),
                           repository: repository, fileStore: fixture.fileStore)
         try await waitForImportUI { !model.isMutating }
         XCTAssertFalse(model.books.contains { $0.id == original.id })
         await model.loadBooks(repository: repository, scope: .group(moved.id))
         model.setShelfVisible(false)
-        let revision = model.batchRefreshRevision
+        let before = model.snapshot
         await gate.release()
         try await waitForImportUI { !model.isBatchImporting }
         XCTAssertEqual(model.batchImportOutcome?.summary.importedCount, 3)
         XCTAssertNil(model.importErrorMessage, "后台完成不能用 Alert 打断阅读或其他页面")
         XCTAssertFalse(model.showsBatchImportCard)
-        XCTAssertEqual(model.batchRefreshRevision, revision, "离开书架后不反复刷新隐藏书架")
+        XCTAssertEqual(model.snapshot, before, "离开书架后不反复刷新隐藏书架")
         model.setShelfVisible(true)
-        XCTAssertGreaterThan(model.batchRefreshRevision, revision)
-        await model.loadBooks(repository: repository, scope: model.currentScope)
+        try await waitForImportUI { model.counts.groups[target.id] == 3 }
         XCTAssertEqual(model.currentScope, .group(moved.id), "导入完成不能改变用户当前分组")
         let imported = try await base.fetchBooks(scope: .group(target.id), sortOrder: .importedAt)
         XCTAssertEqual(imported.count, 3, "导入目标不随用户切组或移动已有书而改变")
@@ -992,6 +1134,8 @@ final class ImportPipelineTests: ReaderV2TestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data("第一章\n取消扫描后不应开始导入的正文".utf8).write(to: folder.appendingPathComponent("正文.txt"))
         let model = LibraryViewModel()
+        let reads = LibraryBookReads()
+        await model.loadBooks(repository: ModuleReviewRepository(base: repository, bookReads: reads), scope: .ungrouped)
         var completedFileNames: [String] = []
         let subscription = model.$batchImportProgress.sink { progress in
             if let progress, progress.phase == .importing, progress.processedCount > 0, progress.currentFileName == nil {
@@ -1010,19 +1154,23 @@ final class ImportPipelineTests: ReaderV2TestCase {
         try await waitForImportUI { !model.isBatchImporting }
         XCTAssertNil(model.batchImportOutcome)
         XCTAssertNil(model.importErrorMessage)
-        XCTAssertEqual(model.batchRefreshRevision, 0, "取消扫描且无新增时不能刷新书架")
+        let afterCancel = await reads.sorts.count
+        XCTAssertEqual(afterCancel, 1, "取消扫描且无新增时仅有首次加载")
         let books = try await repository.fetchBooks(scope: .all, sortOrder: .importedAt)
         XCTAssertTrue(books.isEmpty)
         model.startBatchImport(from: folder, importService: service, targetGroupID: nil)
         try await waitForImportUI { !model.isBatchImporting }
         XCTAssertEqual(model.batchImportOutcome?.summary.importedCount, 1)
-        XCTAssertEqual(model.batchRefreshRevision, 1)
+        try await waitForImportUI { model.books.count == 1 }
+        let afterImport = await reads.sorts.count
+        XCTAssertEqual(afterImport, 2)
         XCTAssertEqual(completedFileNames, ["正文.txt"])
         XCTAssertNil(model.batchImportFileName, "整批结束后清理书名，不能串到下一批")
         model.startBatchImport(from: folder, importService: service, targetGroupID: nil)
         try await waitForImportUI { !model.isBatchImporting }
         XCTAssertEqual(model.batchImportOutcome?.summary.duplicateCount, 1)
-        XCTAssertEqual(model.batchRefreshRevision, 1, "全重复批次不必再刷新书架")
+        let afterDuplicate = await reads.sorts.count
+        XCTAssertEqual(afterDuplicate, afterImport, "全重复批次不必再刷新书架")
     }
 
     @MainActor
@@ -1083,16 +1231,16 @@ final class ImportPipelineTests: ReaderV2TestCase {
         let repository = ModuleReviewRepository(base: base, importInsertGate: gate, gatedImportFileName: "One.txt")
         let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
         let model = LibraryViewModel()
+        await model.loadBooks(repository: repository, scope: .ungrouped)
         model.startBatchImport(from: folder, importService: service, targetGroupID: nil)
         try await waitForReviewGate(gate)
         model.batchImportWillResignActive()
-        let revision = model.batchRefreshRevision
         await gate.release()
         try await waitForImportUI { !model.isBatchImporting }
         XCTAssertTrue(model.showsBatchImportCard, "控制中心覆盖期间完成也保留正在看的汇总")
-        XCTAssertEqual(model.batchRefreshRevision, revision)
+        XCTAssertTrue(model.books.isEmpty)
         model.resumeBatchImportIfNeeded()
-        XCTAssertGreaterThan(model.batchRefreshRevision, revision)
+        try await waitForImportUI { model.books.count == 1 }
         XCTAssertTrue(model.showsBatchImportCard)
         model.setShelfVisible(false)
         XCTAssertFalse(model.showsBatchImportCard, "真正导航离开书架才收起")
@@ -1152,7 +1300,8 @@ final class ImportPipelineTests: ReaderV2TestCase {
             }
             let gate = ModuleReviewGate()
             addTeardownBlock { await gate.release() }
-            let repository = ModuleReviewRepository(base: base, importInsertGate: gate,
+            let reads = LibraryBookReads()
+            let repository = ModuleReviewRepository(base: base, bookReads: reads, importInsertGate: gate,
                 gatedImportFileName: "\(completedCount).txt")
             let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
             let model = LibraryViewModel()
@@ -1160,12 +1309,11 @@ final class ImportPipelineTests: ReaderV2TestCase {
             model.startBatchImport(from: folder, importService: service, targetGroupID: nil)
             model.minimizeBatchImport()
             try await waitForReviewGate(gate)
-            try await waitForImportUI { model.batchRefreshRevision > 0 }
-            XCTAssertLessThanOrEqual(model.batchRefreshRevision, completedCount, "刷新通知不得多于实际成功提交数")
+            try await waitForImportUI { model.books.count == completedCount }
+            let reloads = await reads.sorts.count - 1
+            XCTAssertLessThanOrEqual(reloads, completedCount, "读取次数不得多于实际成功提交数")
             XCTAssertFalse(model.importProgressStatusText.contains("iCloud"))
             XCTAssertTrue(model.isBatchImporting, "不能等整批结束才刷新书架")
-            await model.loadBooks(repository: repository, scope: model.currentScope)
-            XCTAssertEqual(model.books.count, completedCount)
             model.cancelBatchImport()
             await gate.release()
             try await waitForImportUI { !model.isBatchImporting }
@@ -1253,6 +1401,60 @@ final class ImportPipelineTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testHashPreparationSkipsUnrelatedSizesAndUsesCanonicalUTF8Length() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let store = fixture.fileStore
+        let database = try AppDatabase.inMemory()
+        let repository = GRDBLibraryRepository(database: database)
+        let source = store.applicationSupportURL.appendingPathComponent("中文.txt")
+        let text = "第一章\n中文正文与表情🙂"
+        try Data(text.utf8).write(to: source)
+        let book = try await ImportService(fileStore: store, libraryRepository: repository).importFixture(from: source)
+        try await database.writer.write { db in
+            try db.execute(sql: "UPDATE books SET contentHash = NULL WHERE id = ?", arguments: [book.id.uuidString])
+        }
+        let service = ImportService(fileStore: store, libraryRepository: repository)
+        try Data("无关".utf8).write(to: source)
+        _ = try await service.importBookCheckingDuplicate(from: source)
+        let missing = try await repository.fetchBooksMissingContentHash()
+        XCTAssertEqual(missing.map(\.id), [book.id])
+        let unicode = try XCTUnwrap(text.data(using: .utf16LittleEndian))
+        try (Data([0xFF, 0xFE]) + unicode).write(to: source)
+        guard case let .duplicate(found) = try await service.importBookCheckingDuplicate(from: source) else {
+            return XCTFail("去重使用规范化字节长度，不能用原始编码的文件大小")
+        }
+        XCTAssertEqual(found.id, book.id)
+    }
+
+    @MainActor
+    func testHashRetryDropsDeletedUnreadableBook() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let store = fixture.fileStore
+        let database = try AppDatabase.inMemory()
+        let base = GRDBLibraryRepository(database: database)
+        let source = store.applicationSupportURL.appendingPathComponent("未能读取.txt")
+        try Data("原始正文".utf8).write(to: source)
+        let book = try await ImportService(fileStore: store, libraryRepository: base).importFixture(from: source)
+        try await database.writer.write { db in
+            try db.execute(sql: "UPDATE books SET contentHash = NULL WHERE id = ?", arguments: [book.id.uuidString])
+        }
+        try FileManager.default.removeItem(at: store.contentURL(for: book.id))
+        let scans = ModuleReviewGate()
+        await scans.release()
+        let service = ImportService(fileStore: store, libraryRepository: ModuleReviewRepository(base: base, missingHashGate: scans))
+        try Data("等长异文".utf8).write(to: source)
+        _ = try await service.importBookCheckingDuplicate(from: source)
+        try await BookDeletionService.deleteBooks(ids: [book.id], scope: .all, fileStore: store, repository: base)
+        for _ in 0..<2 {
+            guard case .duplicate = try await service.importBookCheckingDuplicate(from: source) else {
+                return XCTFail("删除失效候选不能影响其余书籍查重")
+            }
+        }
+        let count = await scans.entries
+        XCTAssertEqual(count, 2, "首次读取和重试各一次，删书后不再反复查询")
+    }
+
+    @MainActor
     func testCancellingSingleImportDoesNotCancelSharedHashPreparationForBatch() async throws {
         let fixture = try makeFileBackedBookFixture()
         let database = try AppDatabase.inMemory()
@@ -1289,6 +1491,36 @@ final class ImportPipelineTests: ReaderV2TestCase {
         XCTAssertEqual(scans, 1, "回填任务不因单个等待者取消而重启")
         let missing = try await base.fetchBooksMissingContentHash()
         XCTAssertTrue(missing.isEmpty)
+    }
+
+    @MainActor
+    func testCloudAliasLookupCoalescesUpdatesAndStopsBeforeReleasingAccess() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let source = fixture.fileStore.contentURL(for: fixture.book.id)
+        let path = source.resolvingSymlinksInPath().standardizedFileURL.path
+        let alias = fixture.fileStore.applicationSupportURL.appendingPathComponent(source.lastPathComponent)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: source)
+
+        let active = UbiquitousDownloadProgressMonitor(sourcePath: path)
+        active.record(alias, percent: 10)
+        let first = try XCTUnwrap(active.aliasLookup)
+        active.record(alias, percent: 35)
+        XCTAssertEqual(active.aliasLookup, first)
+        await first.value
+        XCTAssertEqual(active.percentDownloaded, 35)
+        active.record(alias, percent: 60)
+        XCTAssertNil(active.aliasLookup)
+        XCTAssertEqual(active.percentDownloaded, 60)
+        await active.stop()
+
+        let cancelled = UbiquitousDownloadProgressMonitor(sourcePath: path)
+        cancelled.record(alias, percent: 70)
+        let pending = try XCTUnwrap(cancelled.aliasLookup)
+        await cancelled.stop()
+        XCTAssertTrue(pending.isCancelled)
+        XCTAssertNil(cancelled.aliasLookup, "停止返回时别名解析必须已经退出")
+        cancelled.record(source, percent: 100)
+        XCTAssertNil(cancelled.percentDownloaded, "停止后的通知不得重新唤醒下载")
     }
 
     @MainActor

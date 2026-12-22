@@ -16,7 +16,7 @@ enum ReaderPageTurnDirection {
 
 @MainActor
 protocol ReaderContainerProtocol: AnyObject {
-    var turnPageType: ReaderTurnPageType { get }
+    var turnPageType: ReaderSettings.PageMode { get }
     var viewController: UIViewController { get }
     var currentPageModel: ReaderPageModel? { get }
     var onPageTurnCompleted: (@MainActor (ReaderPageModel) -> Void)? { get set }

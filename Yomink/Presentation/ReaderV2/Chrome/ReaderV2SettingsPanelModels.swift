@@ -1,3 +1,4 @@
+import Combine
 import UIKit
 
 extension ReaderV2SettingsPanelView {
@@ -71,4 +72,59 @@ extension ReaderSettings.LayoutPreset {
             return NSLocalizedString("reader.settings.layoutPreset.custom", comment: "")
         }
     }
+}
+
+@MainActor
+final class GlobalReaderSettingsModel: ObservableObject {
+    @Published private(set) var settings = ReaderSettings.default
+    @Published private(set) var isLoaded = false
+    @Published private(set) var isLoading = false
+    @Published private(set) var loadError: String?
+    @Published var saveError: String?
+    private let repository: any ReadingRepository
+    var onSaveFailure: ((ReaderSettings?, String) -> Void)?
+
+    init(repository: any ReadingRepository, initialSettings: ReaderSettings? = nil) {
+        self.repository = repository
+        if let initialSettings {
+            settings = initialSettings
+            isLoaded = true
+        }
+    }
+
+    func load() async {
+        guard !isLoaded, !isLoading else { return }
+        isLoading = true
+        loadError = nil
+        defer { isLoading = false }
+        do {
+            await waitForPendingSaves()
+            let value = try await repository.fetchReaderSettings()
+            try Task.checkCancellation()
+            settings = value
+            isLoaded = true
+        } catch is CancellationError {
+        } catch { loadError = error.localizedDescription }
+    }
+
+    func change(_ value: ReaderSettings) {
+        changeNormalized(value.normalized)
+    }
+
+    func changeNormalized(_ snapshot: ReaderSettings) {
+        guard isLoaded, snapshot != settings else { return }
+        let baseline = settings
+        settings = snapshot
+        repository.readerWrites.saveSettings(snapshot, baseline: baseline, repository: repository) { [self] restored, message in
+            if let restored { settings = restored }
+            saveError = message
+            onSaveFailure?(restored, message)
+        }
+    }
+
+    static func waitForPendingSaves(repository: any ReadingRepository) async {
+        await repository.readerWrites.waitForSettings()
+    }
+
+    func waitForPendingSaves() async { await Self.waitForPendingSaves(repository: repository) }
 }

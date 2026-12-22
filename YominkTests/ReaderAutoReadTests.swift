@@ -164,7 +164,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
             XCTAssertFalse(reader.isAutoReading, "错误弹窗背后正文必须停止")
             XCTAssertEqual(panel.speedSlider.value, ReaderV2AutoReadPanelView.sliderValue(forSpeed: ReaderSettings.defaultAutoReadSpeed))
             XCTAssertTrue(reader.children.contains {
-                ($0 as? any ReaderContainerProtocol)?.turnPageType == ReaderThemeManager.turnPageType(from: ReaderSettings(pageMode: mode))
+                ($0 as? any ReaderContainerProtocol)?.turnPageType == mode
             })
             let spinner = try XCTUnwrap(reader.view.subviews.compactMap { $0 as? UIActivityIndicatorView }.first)
             XCTAssertFalse(spinner.isAnimating)
@@ -256,6 +256,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
         let chapter = reader.chapters[top.chapterIndex]
         let offset = try XCTUnwrap(top.originalByteOffset)
         let preview = reader.bookmarkPreview(for: top)
+        await reader.bookmarkStore.loadTask?.value
         reader.toggleBookmark()
         await reader.bookmarkTask?.value
         let bookmarks = try await reader.repository.fetchBookmarks(bookID: reader.book.id)
@@ -263,6 +264,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
         XCTAssertEqual(bookmarks.first?.chapterID, chapter.id)
         XCTAssertEqual(bookmarks.first?.offset, offset)
         XCTAssertEqual(bookmarks.first?.preview, preview)
+        await reader.bookmarkStore.loadTask?.value
         reader.toggleBookmark()
         await reader.bookmarkTask?.value
         let remaining = try await reader.repository.fetchBookmarks(bookID: reader.book.id)
@@ -288,14 +290,12 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
     }
 
     @MainActor
-    func testSizeReflowUsesCachedTextAndFailedFontReflowKeepsOldPages() async throws {
+    func testSizeAndFontReflowUseCachedText() async throws {
         for resize in [false, true] {
             let (reader, window) = try await makeReadyAutoReadReader(mode: .paged)
             defer { window.isHidden = true; window.rootViewController = nil }
             let url = try reader.fileStore.url(forRelativePath: reader.book.sourcePath)
-            let data = try Data(contentsOf: url)
             let original = try XCTUnwrap(reader.currentPageModel)
-            let layout = reader.layout
             let size = reader.lastPaginationSize
             let map = try XCTUnwrap(reader.pagination.cache[original.chapterIndex]?.positionMap)
             try FileManager.default.removeItem(at: url)
@@ -309,42 +309,72 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
                 reader.applyReaderSettings(settings)
             }
             await reader.pagination.openTask?.value
-            if resize {
-                let result = try XCTUnwrap(reader.pagination.cache[original.chapterIndex])
-                XCTAssertLessThan(result.pageSize.width, size.width)
-                XCTAssertEqual(result.pageSize, reader.currentPaginationSize())
-                XCTAssertEqual(result.positionMap.displayText, map.displayText)
-                XCTAssertEqual(result.positionMap.originalByteOffsetsByUTF16Index, map.originalByteOffsetsByUTF16Index)
-                XCTAssertEqual(reader.currentPageModel?.originalByteOffset, original.originalByteOffset)
-                XCTAssertNil(reader.pagination.retainedLayout)
-                XCTAssertNil(reader.presentedViewController)
-                let first = try XCTUnwrap(result.pages.first)
-                let next = try XCTUnwrap(result.pages.dropFirst().first)
-                let text = TextReadView(frame: reader.view.bounds)
-                text.layout = reader.layout
-                text.setAttributedText(first.attributedText)
-                text.ensureFrameForCurrentLayout()
-                let frame = try XCTUnwrap(text.frameRef)
-                XCTAssertEqual(CTFrameGetVisibleStringRange(frame).length, next.displayRange.location)
-                continue
-            }
-            try await waitForImportUI { reader.presentedViewController is UIAlertController && reader.transitionCoordinator == nil }
-            let alert = try XCTUnwrap(reader.presentedViewController as? UIAlertController)
-            XCTAssertTrue(alert.actions.contains { $0.title == NSLocalizedString("common.retry", comment: "") })
-            XCTAssertEqual(reader.currentPageModel, original)
-            XCTAssertEqual(reader.pagination.retainedLayout?.layout, layout)
-            XCTAssertEqual(reader.pagination.retainedLayout?.size, size)
-            let next = try XCTUnwrap(reader.adjacentPageModel(from: original, delta: 1))
-            alert.dismiss(animated: false)
-            try await waitForImportUI { reader.presentedViewController == nil }
-            reader.goToAdjacentPage(delta: 1)
-            await reader.pagination.openTask?.value
-            XCTAssertEqual(reader.currentPageModel, next)
-            try data.write(to: url)
-            reader.open(record: try XCTUnwrap(reader.recordForCurrentPage()))
-            await reader.pagination.openTask?.value
+            let result = try XCTUnwrap(reader.pagination.cache[original.chapterIndex])
+            if resize { XCTAssertLessThan(result.pageSize.width, size.width) }
+            XCTAssertEqual(result.pageSize, reader.currentPaginationSize())
+            XCTAssertEqual(result.positionMap.displayText, map.displayText)
+            XCTAssertEqual(result.positionMap.originalByteOffsetsByUTF16Index, map.originalByteOffsetsByUTF16Index)
+            XCTAssertEqual(reader.currentPageModel?.originalByteOffset, original.originalByteOffset)
             XCTAssertNil(reader.pagination.retainedLayout)
-            XCTAssertEqual(reader.currentPageModel?.originalByteOffset, next.originalByteOffset)
+            XCTAssertNil(reader.presentedViewController)
+            let first = try XCTUnwrap(result.pages.first)
+            let next = try XCTUnwrap(result.pages.dropFirst().first)
+            let text = TextReadView(frame: reader.view.bounds)
+            text.layout = reader.layout
+            text.setAttributedText(first.attributedText)
+            text.ensureFrameForCurrentLayout()
+            let frame = try XCTUnwrap(text.frameRef)
+            XCTAssertEqual(CTFrameGetVisibleStringRange(frame).length, next.displayRange.location)
+        }
+    }
+
+    @MainActor
+    func testFailedReflowKeepsOldPagesUntilRetry() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .paged)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let original = try XCTUnwrap(reader.currentPageModel)
+        let layout = reader.layout
+        let size = reader.lastPaginationSize
+        let provider = try XCTUnwrap(reader.chapterProvider)
+        reader.chapterProvider = nil
+        var settings = reader.readerSettings
+        settings.fontSize += 2
+        reader.applyReaderSettings(settings)
+        await reader.pagination.openTask?.value
+        reader.chapterProvider = provider
+        try await waitForImportUI { reader.presentedViewController is UIAlertController && reader.transitionCoordinator == nil }
+        let alert = try XCTUnwrap(reader.presentedViewController as? UIAlertController)
+        XCTAssertTrue(alert.actions.contains { $0.title == NSLocalizedString("common.retry", comment: "") })
+        XCTAssertEqual(reader.currentPageModel, original)
+        XCTAssertEqual(reader.pagination.retainedLayout?.layout, layout)
+        XCTAssertEqual(reader.pagination.retainedLayout?.size, size)
+        let next = try XCTUnwrap(reader.adjacentPageModel(from: original, delta: 1))
+        alert.dismiss(animated: false)
+        try await waitForImportUI { reader.presentedViewController == nil }
+        reader.goToAdjacentPage(delta: 1)
+        await reader.pagination.openTask?.value
+        XCTAssertEqual(reader.currentPageModel, next)
+        reader.open(record: try XCTUnwrap(reader.recordForCurrentPage()))
+        await reader.pagination.openTask?.value
+        XCTAssertNil(reader.pagination.retainedLayout)
+        XCTAssertEqual(reader.currentPageModel?.originalByteOffset, next.originalByteOffset)
+    }
+
+    @MainActor
+    func testPagedAndCurlSwitchReusePreparedPages() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .paged)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let page = try XCTUnwrap(reader.currentPageModel)
+        let text = try XCTUnwrap(reader.pagination.cache[page.chapterIndex]?.pages[page.pageIndex].attributedText)
+        for target in [ReaderSettings.PageMode.curl, .paged] {
+            var next = reader.readerSettings
+            next.pageMode = target
+            reader.applyReaderSettings(next)
+            await reader.pagination.openTask?.value
+            XCTAssertEqual(reader.currentPageModel, page)
+            XCTAssertEqual(reader.activePageMode, target)
+            XCTAssertTrue(reader.pagination.cache[page.chapterIndex]?.pages[page.pageIndex].attributedText === text)
+            XCTAssertNil(reader.pagination.retainedLayout)
         }
     }
 
@@ -367,20 +397,13 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
 
     @MainActor
     func testCancelledReflowClearsSpinnerAndFailedModeRestoreCanRetrySameSetting() async throws {
-        var contentURL: URL?
-        var bookID: UUID?
         let database = try AppDatabase.inMemory()
-        let (reader, window) = try await makeReadyAutoReadReader(mode: .paged, databaseOverride: database) { book, store in
-            bookID = book.id
-            contentURL = try? store.url(forRelativePath: book.sourcePath)
-        }
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .paged, databaseOverride: database)
         defer { window.isHidden = true; window.rootViewController = nil }
         reader.requestStartAutoReading()
         try await waitForImportUI { reader.isAutoReading }
-        let url = try XCTUnwrap(contentURL)
-        let data = try Data(contentsOf: url)
-        try FileManager.default.removeItem(at: url)
-        // 改字号保持正文区尺寸不变，触发需要重新读盘的排版和模式恢复。
+        let provider = try XCTUnwrap(reader.chapterProvider)
+        reader.chapterProvider = nil
         var changed = reader.readerSettings
         changed.fontSize += 2
         reader.applyReaderSettings(changed, persists: false)
@@ -390,7 +413,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
         XCTAssertFalse(spinner.isAnimating, "新任务接手时必须清除旧任务的 loading")
         try await waitForImportUI { reader.presentedViewController is UIAlertController }
         XCTAssertTrue(reader.children.contains { $0 is ReaderScrollContainer })
-        try data.write(to: url)
+        reader.chapterProvider = provider
         reader.presentedViewController?.dismiss(animated: false)
         try await waitForImportUI { reader.presentedViewController == nil }
         let scroll = try XCTUnwrap(reader.children.compactMap { $0 as? ReaderScrollContainer }.first)
@@ -404,7 +427,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
         let repository = GRDBLibraryRepository(database: database)
         var savedOffset: Int64?
         for _ in 0..<200 {
-            savedOffset = try await repository.fetchReadingProgress(bookID: try XCTUnwrap(bookID))?.chapterOffset
+            savedOffset = try await repository.fetchReadingProgress(bookID: reader.book.id)?.chapterOffset
             if savedOffset == Int64(expected) { break }
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -554,7 +577,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
             let section = scroll.sections[path.section]
             let map = try XCTUnwrap(section.positionMap)
             let byteOffset = try XCTUnwrap(target.originalByteOffset)
-            let index = map.displayUTF16Index(containingOriginalByteOffset: byteOffset) - section.rows[path.row].page.displayRange.location
+            let index = map.displayUTF16Index(containingOriginalByteOffset: byteOffset) - section.pages[path.row].displayRange.location
             let cell = try XCTUnwrap(table.cellForRow(at: path) as? ReaderScrollPageCell)
             let rect = try XCTUnwrap(cell.textView.textRects(for: NSRange(location: index, length: 1)).first)
             let lineY = cell.textView.convert(rect, to: table).minY
@@ -612,7 +635,7 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
                 reader.view.layoutIfNeeded()
                 return reader.children.contains {
                     guard let container = $0 as? any ReaderContainerProtocol else { return false }
-                    return container.turnPageType == ReaderThemeManager.turnPageType(from: ReaderSettings(pageMode: mode))
+                    return container.turnPageType == mode
                         && container.currentPageModel != nil
                 }
             }
@@ -740,13 +763,13 @@ final class ReaderAutoReadTests: ReaderV2TestCase {
         let manager = PaibanManager(layout: layout, theme: .standard)
 
         let paged = try manager.divideText(
-            ReaderTextFilter.readingFilteredText(rules: [], to: text),
+            ReaderTextFilter().readingFilteredText(to: text),
             chapterTitle: "拼接",
             pageSize: pagedSize,
             returnsHeights: true
         )
         let fullHeight = try manager.divideText(
-            ReaderTextFilter.readingFilteredText(rules: [], to: text),
+            ReaderTextFilter().readingFilteredText(to: text),
             chapterTitle: "拼接",
             pageSize: fullHeightSize,
             returnsHeights: true

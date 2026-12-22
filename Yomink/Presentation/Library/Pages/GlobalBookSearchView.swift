@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import SwiftUI
 import UIKit
 
@@ -10,14 +11,15 @@ final class GlobalBookSearchModel: ObservableObject {
     @Published private(set) var isSearching = false
     @Published private(set) var settledKeyword: String?
     @Published var errorMessage: String?
-    private let repository: (any LibraryRepository)?
+    private let repository: any LibraryRepository
     private let sortOrder: LibrarySettings.SortOrder
     private var searchTask: Task<Void, Never>?
     private var searchGeneration = 0
-    private var historyTask: Task<Void, Never>?
-    private var historyGeneration = 0
+    private var currentQuery: String?
+    private var currentRevision = 0
+    private var waitingForInput = false
 
-    init(repository: (any LibraryRepository)?, sortOrder: LibrarySettings.SortOrder) {
+    init(repository: any LibraryRepository, sortOrder: LibrarySettings.SortOrder) {
         self.repository = repository
         self.sortOrder = sortOrder
     }
@@ -48,10 +50,15 @@ final class GlobalBookSearchModel: ObservableObject {
     }
 
     private func search(debounce: Bool) {
+        let query = trimmedKeyword
+        let revision = repository.searchState.revision
+        if query == currentQuery, revision == currentRevision, debounce || !waitingForInput { return }
         searchTask?.cancel()
         searchGeneration += 1
         let generation = searchGeneration
-        let query = trimmedKeyword
+        currentQuery = query
+        currentRevision = revision
+        waitingForInput = debounce
         results = []
         settledKeyword = nil
         errorMessage = nil
@@ -62,17 +69,20 @@ final class GlobalBookSearchModel: ObservableObject {
                 if debounce { try await Task.sleep(nanoseconds: 120_000_000) }
                 try Task.checkCancellation()
                 guard let self else { return }
-                let found = try await repository?.searchBooks(keyword: query, sortOrder: sortOrder) ?? []
+                waitingForInput = false
+                currentRevision = repository.searchState.revision
+                let found = try await repository.searchBooks(keyword: query, sortOrder: sortOrder)
                 try Task.checkCancellation()
                 guard searchGeneration == generation else { return }
+                // 批量导入可能持续写入。交付这一轮结果，下一次提交或返回页面再按版本刷新。
                 results = found
                 settledKeyword = query
                 isSearching = false
-            } catch is CancellationError {
             } catch {
                 guard let self, searchGeneration == generation, !Task.isCancelled else { return }
+                currentQuery = nil
                 isSearching = false
-                errorMessage = error.localizedDescription
+                if !(error is CancellationError) { errorMessage = error.localizedDescription }
             }
         }
     }
@@ -81,71 +91,61 @@ final class GlobalBookSearchModel: ObservableObject {
         searchGeneration += 1
         searchTask?.cancel()
         searchTask = nil
+        if isSearching { currentQuery = nil }
         isSearching = false
     }
 
     func resumeSearching() {
-        if !trimmedKeyword.isEmpty, settledKeyword != trimmedKeyword { search(debounce: false) }
+        if !trimmedKeyword.isEmpty { search(debounce: false) }
     }
 
     func reloadHistory() async {
-        let generation = historyGeneration
-        do {
-            let items = try await repository?.fetchSearchHistory() ?? []
-            guard !Task.isCancelled, generation == historyGeneration else { return }
-            historyItems = items
-        } catch is CancellationError {
-        } catch {
-            guard !Task.isCancelled, generation == historyGeneration else { return }
-            errorMessage = error.localizedDescription
+        repository.searchState.enqueueHistory { [weak self, repository] in
+            do {
+                let items = try await repository.fetchSearchHistory()
+                self?.historyItems = items
+            } catch {
+                self?.errorMessage = error.localizedDescription
+            }
         }
+        await waitForPendingHistory()
     }
 
     private func saveHistory(_ query: String) {
-        guard !query.isEmpty, let repository else { return }
-        historyGeneration += 1
-        let generation = historyGeneration
-        let previous = historyTask
-        // 历史写入独立排队，失败不拦截查书，离开搜索页也不取消已交付的记录。
-        historyTask = Task {
-            await previous?.value
+        guard !query.isEmpty else { return }
+        repository.searchState.enqueueHistory { [weak self, repository] in
             do {
                 try await repository.saveSearchKeyword(query)
+                guard self != nil else { return }
                 let items = try await repository.fetchSearchHistory()
-                guard generation == historyGeneration else { return }
-                historyItems = items
-            } catch { }
-        }
-    }
-
-    func clearHistory() {
-        historyGeneration += 1
-        let generation = historyGeneration
-        let previous = historyTask
-        historyTask = Task {
-            await previous?.value
-            do {
-                try await repository?.clearSearchHistory()
-                guard generation == historyGeneration else { return }
-                historyItems = []
+                self?.historyItems = items
             } catch {
-                guard generation == historyGeneration else { return }
-                errorMessage = error.localizedDescription
+                Logger(subsystem: "com.yomink.reader", category: "Search").error("保存搜索历史失败：\(error.localizedDescription, privacy: .private)")
             }
         }
     }
 
-    func waitForPendingHistory() async { await historyTask?.value }
+    func clearHistory() {
+        repository.searchState.enqueueHistory { [weak self, repository] in
+            do {
+                try await repository.clearSearchHistory()
+                self?.historyItems = []
+            } catch {
+                self?.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func waitForPendingHistory() async { await repository.searchState.waitForHistory() }
 }
 
 struct GlobalBookSearchView: View {
     @StateObject private var model: GlobalBookSearchModel
     private let onOpenBook: (Book) -> Void
     @State private var searchFocusToken = 0
-    @State private var focusTask: Task<Void, Never>?
     @State private var isVisible = false
 
-    init(repository: (any LibraryRepository)?, sortOrder: LibrarySettings.SortOrder, onOpenBook: @escaping (Book) -> Void) {
+    init(repository: any LibraryRepository, sortOrder: LibrarySettings.SortOrder, onOpenBook: @escaping (Book) -> Void) {
         _model = StateObject(wrappedValue: GlobalBookSearchModel(repository: repository, sortOrder: sortOrder))
         self.onOpenBook = onOpenBook
     }
@@ -167,11 +167,11 @@ struct GlobalBookSearchView: View {
         .onAppear {
             isVisible = true
             model.resumeSearching()
-            focusSearchField()
+            searchFocusToken = 1
         }
         .onDisappear {
             isVisible = false
-            focusTask?.cancel()
+            searchFocusToken = 0
             model.stopSearching()
         }
         .alert("search.error.title", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
@@ -182,7 +182,7 @@ struct GlobalBookSearchView: View {
     private var searchBar: some View {
         BookSearchBar(text: Binding(get: { model.keyword }, set: { model.changeKeyword($0) }),
             focusToken: searchFocusToken, isActive: isVisible,
-            cancelFocus: { focusTask?.cancel() }, onSubmit: { model.submit() })
+            cancelFocus: { searchFocusToken = 0 }, onSubmit: { model.submit() })
             .frame(maxWidth: .infinity)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -198,7 +198,7 @@ struct GlobalBookSearchView: View {
                 HStack(spacing: 8) {
                     ForEach(model.historyItems) { item in
                         Button {
-                            focusTask?.cancel()
+                            searchFocusToken = 0
                             model.selectHistory(item.keyword)
                         } label: {
                             Text(verbatim: item.keyword).font(.subheadline.weight(.medium))
@@ -231,7 +231,7 @@ struct GlobalBookSearchView: View {
             List(model.results) { book in
                 Button {
                     guard model.hasCurrentResults else { return }
-                    focusTask?.cancel()
+                    searchFocusToken = 0
                     model.recordResultOpening(book)
                     onOpenBook(book)
                 } label: {
@@ -243,18 +243,6 @@ struct GlobalBookSearchView: View {
             }
             .listStyle(.plain)
             .background(LibraryPageStyle.surface)
-        }
-    }
-
-    private func focusSearchField() {
-        focusTask?.cancel()
-        focusTask = Task {
-            do {
-                try await Task.sleep(nanoseconds: 650_000_000)
-                try Task.checkCancellation()
-                guard isVisible else { return }
-                searchFocusToken += 1
-            } catch { }
         }
     }
 }
@@ -282,12 +270,14 @@ struct BookSearchBar: UIViewRepresentable {
         coordinator.parent = self
         coordinator.synchronize(text, into: bar)
         guard isActive else {
+            coordinator.lastFocusToken = 0
             coordinator.stopEditing(bar)
             return
         }
         guard focusToken != coordinator.lastFocusToken else { return }
         coordinator.lastFocusToken = focusToken
-        coordinator.requestFocus(bar)
+        if focusToken == 0 { coordinator.cancelFocus(bar) }
+        else { coordinator.requestFocus(bar) }
     }
 
     static func dismantleUIView(_ bar: ReaderSearchBar, coordinator: Coordinator) {
@@ -299,20 +289,47 @@ struct BookSearchBar: UIViewRepresentable {
     final class Coordinator: NSObject, UISearchBarDelegate {
         var parent: BookSearchBar
         var lastFocusToken = 0
-        private var pendingFocus: Task<Void, Never>?
+        private var pendingFocus: UUID?
 
         init(_ parent: BookSearchBar) { self.parent = parent }
 
         func requestFocus(_ bar: ReaderSearchBar) {
-            pendingFocus?.cancel()
-            pendingFocus = Task { [weak bar] in
-                guard !Task.isCancelled, let bar, bar.window != nil else { return }
-                bar.becomeFirstResponder()
+            let request = UUID()
+            pendingFocus = request
+            bar.onWindowChange = { [weak self, weak bar] in
+                guard let self, let bar else { return }
+                if bar.window == nil { self.cancelFocus(bar) }
+                else { self.focusWhenReady(bar, request: request) }
+            }
+            if bar.window != nil { focusWhenReady(bar, request: request) }
+        }
+
+        private func focusWhenReady(_ bar: ReaderSearchBar, request: UUID) {
+            // 等窗口和导航转场就绪。交付前再次校验请求，避免离场后弹出键盘。
+            Task { [weak self, weak bar] in
+                guard let self, let bar, pendingFocus == request else { return }
+                let focus = { [weak self, weak bar] in
+                    guard let self, let bar, bar.window != nil, self.pendingFocus == request else { return }
+                    self.cancelFocus(bar)
+                    bar.becomeFirstResponder()
+                }
+                var responder: UIResponder? = bar
+                while let current = responder {
+                    if let transition = (current as? UIViewController)?.transitionCoordinator,
+                       transition.animate(alongsideTransition: nil, completion: { _ in focus() }) { return }
+                    responder = current.next
+                }
+                focus()
             }
         }
 
+        func cancelFocus(_ bar: UISearchBar) {
+            pendingFocus = nil
+            (bar as? ReaderSearchBar)?.onWindowChange = nil
+        }
+
         func stopEditing(_ bar: UISearchBar) {
-            pendingFocus?.cancel()
+            cancelFocus(bar)
             bar.resignFirstResponder()
             (bar as? ReaderSearchBar)?.updateCancelButton(animated: true)
         }
@@ -324,6 +341,7 @@ struct BookSearchBar: UIViewRepresentable {
         }
 
         func searchBarTextDidBeginEditing(_ searchBar: UISearchBar) {
+            cancelFocus(searchBar)
             parent.cancelFocus()
             (searchBar as? ReaderSearchBar)?.updateCancelButton(animated: true)
         }

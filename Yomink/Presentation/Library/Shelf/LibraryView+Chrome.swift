@@ -142,12 +142,9 @@ extension LibraryView {
         }
     }
 
-    private var hasMoveTarget: Bool {
-        viewModel.canMoveSelection(to: nil) || viewModel.groups.contains { viewModel.canMoveSelection(to: $0.id) }
-    }
-
     var selectionActionBar: some View {
-        HStack(spacing: 0) {
+        let targets = viewModel.moveTargets
+        return HStack(spacing: 0) {
             Button(role: .destructive) {
                 requestDeleteBooks(viewModel.selectedBookIDs)
             } label: {
@@ -157,14 +154,14 @@ extension LibraryView {
             .foregroundColor(
                 viewModel.selectedBookIDs.isEmpty ? Color(.tertiaryLabel) : .red.opacity(0.82)
             )
-            .disabled(viewModel.selectedBookIDs.isEmpty || viewModel.isExporting)
+            .disabled(viewModel.selectedBookIDs.isEmpty)
 
             Menu {
-                if selectedScope != .ungrouped && viewModel.canMoveSelection(to: nil) {
+                if targets.ungrouped {
                     Button { moveSelectedBooks(to: nil) } label: { Text("sidebar.ungrouped") }
                 }
 
-                ForEach(viewModel.groups.filter { selectedScope != .group($0.id) && viewModel.canMoveSelection(to: $0.id) }) { group in
+                ForEach(targets.groups) { group in
                     Button {
                         moveSelectedBooks(to: group.id)
                     } label: {
@@ -178,7 +175,7 @@ extension LibraryView {
             .foregroundColor(
                 viewModel.selectedBookIDs.isEmpty ? Color(.tertiaryLabel) : .accentColor
             )
-            .disabled(viewModel.selectedBookIDs.isEmpty || !hasMoveTarget)
+            .disabled(!targets.ungrouped && targets.groups.isEmpty)
 
             Button {
                 viewModel.invertSelection()
@@ -200,7 +197,7 @@ extension LibraryView {
             .foregroundColor(
                 viewModel.selectedBookIDs.isEmpty ? Color(.tertiaryLabel) : .accentColor
             )
-            .disabled(viewModel.selectedBookIDs.isEmpty || viewModel.isExporting)
+            .disabled(viewModel.selectedBookIDs.isEmpty)
         }
         .disabled(viewModel.isBusy)
         .font(.body)

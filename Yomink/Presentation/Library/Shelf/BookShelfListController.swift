@@ -9,7 +9,7 @@ struct ShelfBookUpdate {
     let isInsertion: Bool
     let changedRows: IndexSet
 
-    init(previous: [Book], lookup: [UUID: Book], next: [Book]) {
+    init(previous: [Book], lookup: [UUID: Book], next: [Book], gridColumns: Int? = nil) {
         var updated = [UUID: Book](minimumCapacity: next.count)
         var identifiers: [UUID] = []
         identifiers.reserveCapacity(next.count)
@@ -25,12 +25,14 @@ struct ShelfBookUpdate {
                 if previous[retained].id != book.id { inOrder = false }
                 retained += 1
             }
-            if index >= previous.count || previous[index].id != book.id || previous[index].title != book.title {
-                rows.insert(index / 3)
+            if let gridColumns, index >= previous.count || previous[index].id != book.id || previous[index].title != book.title {
+                rows.insert(index / gridColumns)
             }
         }
         // 截短尾行时，消失的最后一本可能曾经决定整行高度。
-        if next.count < previous.count, next.count % 3 != 0 { rows.insert(next.count / 3) }
+        if let gridColumns, next.count < previous.count, next.count % gridColumns != 0 {
+            rows.insert(next.count / gridColumns)
+        }
         changedRows = rows
         isInsertion = !previous.isEmpty && next.count > previous.count && retained == previous.count && inOrder
         self.lookup = updated

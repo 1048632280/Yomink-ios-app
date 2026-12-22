@@ -7,6 +7,7 @@ struct ReadingStatisticsPage: View {
     @State private var statistics: ReadingStatistics?
     @State private var loadError: String?
     @State private var isBusy = false
+    @State private var needsReload = false
     @Environment(\.sizeCategory) private var sizeCategory
 
     var body: some View {
@@ -51,7 +52,8 @@ struct ReadingStatisticsPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
-            Task { await load() }
+            if isBusy { needsReload = true }
+            else { Task { await load() } }
         }
     }
 
@@ -86,12 +88,18 @@ struct ReadingStatisticsPage: View {
         guard !isBusy else { return }
         isBusy = true
         defer { isBusy = false }
-        do {
-            statistics = try await store.load()
-            loadError = nil
-        } catch {
-            loadError = error.localizedDescription
-        }
+        repeat {
+            needsReload = false
+            do {
+                let result = try await store.load()
+                guard !needsReload else { continue }
+                statistics = result
+                loadError = nil
+            } catch is CancellationError {
+            } catch {
+                if !needsReload { loadError = error.localizedDescription }
+            }
+        } while needsReload
     }
 }
 

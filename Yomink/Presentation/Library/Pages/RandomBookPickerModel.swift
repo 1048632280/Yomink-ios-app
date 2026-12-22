@@ -114,18 +114,17 @@ final class RandomBookPickerModel: ObservableObject {
     private func pruneMissingPickerStateEntries() {
         let bookIDs = bookIndexes.keys
         var nextState = pickerState
+        if nextState.selectedScopes != nil { nextState.selectedScopes = selectedScopeList }
         nextState.recentBookIDs = nextState.recentBookIDs.filter { bookIDs.contains($0) }
         nextState.cooldownBookIDs = nextState.cooldownBookIDs.filter { bookIDs.contains($0) }
-        nextState.drawCounts = nextState.drawCounts.filter { entry in
-            bookIDs.contains(entry.key) && entry.value > 0
+        if nextState.drawCounts.keys.contains(where: { !bookIDs.contains($0) }) {
+            nextState.drawCounts = nextState.drawCounts.filter { bookIDs.contains($0.key) }
         }
-        nextState = nextState.normalized
 
         guard nextState != pickerState else {
             return
         }
-        pickerState = nextState
-        persistPickerState()
+        persistPickerState(nextState)
     }
 
     private func refreshCarouselSeed() {
@@ -191,7 +190,7 @@ final class RandomBookPickerModel: ObservableObject {
             return
         }
 
-        var state = pickerState.normalized
+        var state = pickerState
         var availableBooks = candidates.filter { !state.cooldownBookIDs.contains($0.id) }
         if availableBooks.isEmpty {
             state.cooldownBookIDs.removeAll { id in
@@ -231,7 +230,7 @@ final class RandomBookPickerModel: ObservableObject {
             // 中奖位右侧也提前备好邻卡，下次开始无需把可见空白突然换成书。
             sequence.append(contentsOf: Self.previewSequence(candidates: candidates, after: winner))
         }
-        let draw = Draw(winner: winner, targetIndex: targetIndex, baseState: state.normalized)
+        let draw = Draw(winner: winner, targetIndex: targetIndex, baseState: state)
         var transaction = Transaction()
         transaction.animation = nil
         withTransaction(transaction) {
@@ -315,15 +314,15 @@ final class RandomBookPickerModel: ObservableObject {
         drawTask = nil
 
         var nextState = draw.baseState
-        nextState.selectedScopes = selectedScopeList
         nextState.recentBookIDs.removeAll { $0 == draw.winner.id }
         nextState.recentBookIDs.insert(draw.winner.id, at: 0)
-        nextState.recentBookIDs = Array(nextState.recentBookIDs.prefix(RandomPickerState.historyLimit))
-        nextState.cooldownBookIDs.removeAll { $0 == draw.winner.id }
+        if nextState.recentBookIDs.count > RandomPickerState.historyLimit { nextState.recentBookIDs.removeLast() }
+        // 候选集已排除冷却中的书，重置冷却时也已移除当前范围，不会重复。
         nextState.cooldownBookIDs.insert(draw.winner.id, at: 0)
-        nextState.drawCounts[draw.winner.id, default: 0] += 1
-        pickerState = nextState.normalized
-        persistPickerState()
+        if nextState.cooldownBookIDs.count > RandomPickerState.cooldownLimit { nextState.cooldownBookIDs.removeLast() }
+        let count = nextState.drawCounts[draw.winner.id, default: 0]
+        if count < Int.max { nextState.drawCounts[draw.winner.id] = count + 1 }
+        persistPickerState(nextState)
     }
 
     private static func previewSequence(candidates: [Book], after anchor: Book, count: Int = 8) -> [Book] {
@@ -342,21 +341,13 @@ final class RandomBookPickerModel: ObservableObject {
         return Array(sequence.reversed()) + [winner]
     }
 
-    private func persistPickerState() {
-        var state = pickerState
+    private func persistPickerState(_ updated: RandomPickerState? = nil) {
+        var state = updated ?? pickerState
         state.selectedScopes = selectedScopeList
-        pickerState = state.normalized
-        let repository = repository
-        let nextState = pickerState
-        let writes = repository.pickerWrites
-        let previousSave = writes.pending
-        let id = UUID()
-        writes.id = id
-        writes.pending = Task { [weak self] in
-            defer { if writes.id == id { writes.pending = nil } }
-            await previousSave?.value
+        pickerState = state
+        repository.pickerWrites.enqueue { [weak self, repository, state] in
             do {
-                try await repository.saveRandomPickerState(nextState)
+                try await repository.saveRandomPickerState(state)
             } catch {
                 self?.errorMessage = error.localizedDescription
             }

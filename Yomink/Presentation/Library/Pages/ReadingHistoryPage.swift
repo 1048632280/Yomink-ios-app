@@ -96,7 +96,7 @@ final class ReadingHistoryModel: ObservableObject {
     @Published private(set) var hasMore = false
     var canLoadMore: Bool { hasMore && !isLoading && !isMutating && loadError == nil }
     private var failedAppend = false
-    private var failedDeletions = 0
+    private var rowsToRecover = 0
     private var loadGeneration = 0
     private var pendingMutations = 0
     private var mutationTask: Task<Void, Never>?
@@ -105,7 +105,7 @@ final class ReadingHistoryModel: ObservableObject {
 
     func reload() async {
         guard pendingMutations == 0 else { return }
-        await load(before: nil, count: max(Self.pageSize, items.count + failedDeletions))
+        await load(before: nil, count: max(Self.pageSize, items.count + rowsToRecover))
     }
 
     func loadMore() async {
@@ -132,7 +132,7 @@ final class ReadingHistoryModel: ObservableObject {
             if before == nil {
                 items = Array(loaded.prefix(count))
                 // 只有恢复结果实际生效才清账，期间的新删除可能让这次读取失效。
-                failedDeletions = 0
+                rowsToRecover = 0
             } else {
                 items.append(contentsOf: loaded.prefix(count))
             }
@@ -153,13 +153,13 @@ final class ReadingHistoryModel: ObservableObject {
     }
 
     func delete(_ item: ReadingHistoryItem) {
-        guard !isClearing, !deletingBookIDs.contains(item.book.id), items.contains(where: { $0.book.id == item.book.id }) else { return }
+        guard !isClearing, !deletingBookIDs.contains(item.book.id), items.contains(where: { $0.id == item.id }) else { return }
         deletingBookIDs.insert(item.book.id)
-        items.removeAll { $0.book.id == item.book.id }
-        mutate(deleting: item.book.id)
+        items.removeAll { $0.id == item.id }
+        mutate(deleting: item)
     }
 
-    private func mutate(deleting bookID: UUID?) {
+    private func mutate(deleting item: ReadingHistoryItem?) {
         loadGeneration += 1
         isLoading = false
         let previous = mutationTask
@@ -167,24 +167,27 @@ final class ReadingHistoryModel: ObservableObject {
         mutationTask = Task {
             await previous?.value
             do {
-                if let bookID { try await repository.deleteReadingHistory(bookID: bookID) }
-                else {
+                if let item {
+                    // 同书重开会更换足迹 ID，旧删除不再命中时重新取出新记录。
+                    let deleted = try await repository.deleteReadingHistory(id: item.id)
+                    if !deleted { rowsToRecover += 1 }
+                } else {
                     try await repository.clearReadingHistory()
                     items = []
                     hasMore = false
                     loadError = nil
-                    failedDeletions = 0
+                    rowsToRecover = 0
                 }
             } catch {
-                if bookID != nil { failedDeletions += 1 }
+                if item != nil { rowsToRecover += 1 }
                 errorMessage = error.localizedDescription
             }
             pendingMutations -= 1
             // 删除成功不重置滚动位置，失败时等整批写入完成再恢复已加载的范围。
-            if pendingMutations == 0, failedDeletions > 0 {
+            if pendingMutations == 0, rowsToRecover > 0 {
                 await reload()
             }
-            if let bookID { deletingBookIDs.remove(bookID) }
+            if let item { deletingBookIDs.remove(item.book.id) }
             else { isClearing = false }
         }
     }

@@ -2,7 +2,6 @@ import UIKit
 
 final class ReaderPageBackgroundView: UIView {
     private let textureView = UIView()
-    private let imageView = UIImageView()
 
     private(set) var currentTheme = ReaderTheme.standard
     private(set) var usesPatternImage = false
@@ -17,23 +16,12 @@ final class ReaderPageBackgroundView: UIView {
         textureView.isUserInteractionEnabled = false
         textureView.isOpaque = false
 
-        imageView.translatesAutoresizingMaskIntoConstraints = false
-        imageView.isUserInteractionEnabled = false
-        imageView.clipsToBounds = true
-        imageView.contentMode = .scaleAspectFill
-
         addSubview(textureView)
-        addSubview(imageView)
         NSLayoutConstraint.activate([
             textureView.topAnchor.constraint(equalTo: topAnchor),
             textureView.leadingAnchor.constraint(equalTo: leadingAnchor),
             textureView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            textureView.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            imageView.topAnchor.constraint(equalTo: topAnchor),
-            imageView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            imageView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            imageView.bottomAnchor.constraint(equalTo: bottomAnchor)
+            textureView.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
 
         apply(theme: currentTheme)
@@ -50,32 +38,9 @@ final class ReaderPageBackgroundView: UIView {
         isOpaque = true
         displayedImageName = theme.backgroundImageName
 
-        guard let imageName = theme.backgroundImageName,
-              let image = UIImage(named: imageName) else {
-            clearImage()
-            return
-        }
-
-        if theme.backgroundImageStyle == "2" {
-            usesPatternImage = true
-            textureView.backgroundColor = UIColor(patternImage: image)
-            textureView.isHidden = false
-            imageView.image = nil
-            imageView.isHidden = true
-        } else {
-            usesPatternImage = false
-            textureView.backgroundColor = .clear
-            textureView.isHidden = true
-            imageView.image = image
-            imageView.isHidden = false
-        }
-    }
-
-    private func clearImage() {
-        usesPatternImage = false
-        textureView.backgroundColor = .clear
-        textureView.isHidden = true
-        imageView.image = nil
-        imageView.isHidden = true
+        let texture = theme.backgroundImageName.flatMap { UIImage(named: $0) }
+        usesPatternImage = texture != nil
+        textureView.backgroundColor = texture.map { UIColor(patternImage: $0) }
+        textureView.isHidden = texture == nil
     }
 }

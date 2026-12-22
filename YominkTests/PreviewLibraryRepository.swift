@@ -1,10 +1,12 @@
 import Foundation
+@testable import Yomink
 
 struct PreviewLibraryRepository: LibraryRepository {
     var databaseMaintenance: DatabaseMaintenance? { nil }
     let bookInsertions = BookInsertions()
     let readerWrites = ReaderWriteQueue()
     let pickerWrites = RandomPickerWrites()
+    let searchState = LibrarySearchState()
 
     func addReadingTime(_ entries: [ReadingTimeEntry]) async throws {}
     func fetchReadingStatistics() async throws -> ReadingStatistics { ReadingStatistics(daily: [:], ranking: []) }
@@ -66,7 +68,7 @@ struct PreviewLibraryRepository: LibraryRepository {
             .filter { search.matches($0.title) }
     }
 
-    func fetchBooksMissingContentHash() async throws -> [Book] { [] }
+    func fetchBooksMissingContentHash() async throws -> [ImportHashCandidate] { [] }
     @discardableResult func saveBookContentHash(id: UUID, contentHash: String) async throws -> Bool { false }
 
     func findBook(contentHash: String) async throws -> Book? {
@@ -143,26 +145,8 @@ struct PreviewLibraryRepository: LibraryRepository {
         try await fetchBooks(scope: .all, sortOrder: .lastReadAt).first { $0.id == bookID }?.favoriteAt
     }
 
-    func setBookFavorite(id: UUID, isFavorite: Bool) async throws -> Book {
-        var book = try await fetchBooks(scope: .all, sortOrder: .lastReadAt)
-            .first { $0.id == id } ?? Book(
-                id: id,
-                title: NSLocalizedString("library.untitledBook", comment: ""),
-                author: nil,
-                intro: nil,
-                fileName: "sample.txt",
-                fileSize: 0,
-                encoding: "utf-8",
-                wordCount: 0,
-                importedAt: Date(),
-                lastReadAt: nil,
-                groupID: nil,
-                progressPercentage: 0,
-                contentHash: nil,
-                sourcePath: "Books/\(id.uuidString.lowercased())/content.txt"
-            )
-        book.favoriteAt = isFavorite ? Date() : nil
-        return book
+    func setBookFavorite(id: UUID, isFavorite: Bool) async throws -> Date? {
+        isFavorite ? Date() : nil
     }
 
     func updateBookDetails(
@@ -298,8 +282,6 @@ struct PreviewLibraryRepository: LibraryRepository {
             ReadingHistoryItem(
                 id: book.id,
                 book: book,
-                chapterTitle: NSLocalizedString("reader.preview.chapter.title", comment: ""),
-                offset: 0,
                 readAt: book.importedAt
             )
         }
@@ -307,7 +289,7 @@ struct PreviewLibraryRepository: LibraryRepository {
 
     func clearReadingHistory() async throws {}
 
-    func deleteReadingHistory(bookID: UUID) async throws {}
+    func deleteReadingHistory(id: UUID) async throws -> Bool { true }
 
     func fetchLibrarySettings() async throws -> LibrarySettings {
         .default

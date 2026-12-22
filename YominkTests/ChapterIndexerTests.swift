@@ -3,6 +3,23 @@ import XCTest
 @testable import Yomink
 
 final class ChapterIndexerTests: XCTestCase {
+    func testSpecialTitlesAndShortNumberedListsPreserveNonEmptyChapterBoundaries() {
+        let cases: [(String, [ChapterSource])] = [
+            ("序章\n引子\n后记", [.pseudo]),
+            ("序章\n第一章\n1. 列表\n2. 列表\n第二章\n后记", [.regex, .regex, .regex, .regex]),
+            ("第一章\n1. 甲\n2. 乙\n3. 丙", [.regex, .regex, .regex, .regex]),
+            ("1. 开头\n2. 结尾", [.regex, .regex])
+        ]
+        for (text, sources) in cases {
+            let chapters = ChapterIndexer().indexChapters(for: text)
+            XCTAssertEqual(chapters.map(\.source), sources)
+            XCTAssertEqual(chapters.first?.startOffset, 0)
+            XCTAssertEqual(chapters.last?.endOffset, text.utf8.count)
+            XCTAssertTrue(chapters.allSatisfy { $0.endOffset > $0.startOffset })
+            XCTAssertEqual(chapters.dropLast().map(\.endOffset), chapters.dropFirst().map(\.startOffset))
+        }
+    }
+
     func testEnglishChapterNumberMustEndBeforeTheTitle() {
         let first = "Chapter IV\nChapter divisions are arbitrary.\nChapter missing\nChapter oneiros\n"
         let text = first + "Chapter 1: A\n正文"
@@ -107,6 +124,21 @@ final class ChapterIndexerTests: XCTestCase {
         XCTAssertEqual(chapters.map(\.source), [.regex, .pseudo, .pseudo])
         XCTAssertEqual(chapters.map(\.sortOrder), Array(chapters.indices))
         XCTAssertEqual(chapters[1].startOffset, preface.utf8.count)
+        XCTAssertEqual(chapters.last?.endOffset, text.utf8.count)
+    }
+
+    func testLongBodyKeepsSpecialChaptersAndPrefaceInOriginalOrder() {
+        let preface = "作者说明。\n"
+        let beginning = preface + "序章\n前情。\n"
+        let main = "第一章\n" + String(repeating: "你", count: 6_000) + "\n"
+        let text = beginning + main + "后记\n完。"
+        let chapters = ChapterIndexer().indexChapters(for: text)
+        XCTAssertEqual(chapters.map(\.title), [prefaceTitle, "序章"] + pseudoTitles(count: 2) + ["后记"])
+        XCTAssertEqual(chapters.map(\.source), [.regex, .regex, .pseudo, .pseudo, .regex])
+        XCTAssertEqual(chapters.map(\.sortOrder), Array(chapters.indices))
+        XCTAssertEqual(chapters.dropFirst().first?.startOffset, preface.utf8.count)
+        XCTAssertEqual(chapters.dropFirst(2).first?.startOffset, beginning.utf8.count)
+        XCTAssertEqual(chapters.last?.startOffset, beginning.utf8.count + main.utf8.count)
         XCTAssertEqual(chapters.last?.endOffset, text.utf8.count)
     }
 

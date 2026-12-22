@@ -1,4 +1,7 @@
 import Foundation
+import OSLog
+
+private let downloadLog = Logger(subsystem: "com.yomink.reader", category: "CloudImport")
 
 extension ImportService {
 
@@ -17,7 +20,7 @@ extension ImportService {
             let state = try await ImportService.runInBackground(priority: .utility) {
                 try ImportService.downloadState(url, wasPlaceholder: url != selected)
             }
-            if let error = state.downloadingError { previousErrors[url] = error }
+            if !state.isAvailable { previousErrors[url] = state.downloadingError }
             return state.isAvailable
         }
 
@@ -29,6 +32,7 @@ extension ImportService {
     }
 
     private static func downloadState(_ url: URL, wasPlaceholder: Bool) throws -> UbiquitousDownloadState {
+        downloadLog.debug("查询文件状态 \(url.path, privacy: .private(mask: .hash))")
         var fresh = url
         fresh.removeAllCachedResourceValues()
         let values: URLResourceValues
@@ -85,10 +89,12 @@ extension ImportService {
         _ sourceURL: URL, wasPlaceholder: Bool, previousError: NSError?
     ) async throws {
         // 文件夹的安全访问范围覆盖整批，准备阶段已读过初始状态。
-        try await runInBackground(priority: .utility) {
-            try FileManager.default.startDownloadingUbiquitousItem(at: sourceURL)
+        let sourcePath = try await runInBackground(priority: .utility) {
+            try startDownload(sourceURL)
+            return sourceURL.resolvingSymlinksInPath().standardizedFileURL.path
         }
-        let monitor = await UbiquitousDownloadProgressMonitor(sourceURL: sourceURL)
+        let monitor = await UbiquitousDownloadProgressMonitor(sourcePath: sourcePath)
+        await monitor.start(sourceURL: sourceURL)
         do {
             try await waitForDownloadProgress(previousDownloadError: previousError, wait: { interval in
                 await monitor.waitForUpdate(interval)
@@ -108,21 +114,33 @@ extension ImportService {
 
     static func requestUbiquitousDownloadIfNeeded(_ sourceURL: URL) throws {
         let state = try downloadState(sourceURL, wasPlaceholder: false)
-        if !state.isAvailable { try FileManager.default.startDownloadingUbiquitousItem(at: sourceURL) }
+        if !state.isAvailable { try startDownload(sourceURL) }
+    }
+
+    private static func startDownload(_ url: URL) throws {
+        downloadLog.debug("请求下载 \(url.path, privacy: .private(mask: .hash))")
+        try FileManager.default.startDownloadingUbiquitousItem(at: url)
     }
 }
 
 @MainActor
-private final class UbiquitousDownloadProgressMonitor: NSObject {
+final class UbiquitousDownloadProgressMonitor: NSObject {
     private let query = NSMetadataQuery()
     private let sourcePath: String
     private(set) var percentDownloaded: Double?
     private var wakeup: Task<Void, Never>?
     private var updated = false
+    private var matchingURL: URL?
+    private var pendingAliases: [URL: Double?] = [:]
+    private(set) var aliasLookup: Task<Void, Never>?
+    private var stopped = false
 
-    init(sourceURL: URL) {
-        sourcePath = sourceURL.resolvingSymlinksInPath().standardizedFileURL.path
+    init(sourcePath: String) {
+        self.sourcePath = sourcePath
         super.init()
+    }
+
+    func start(sourceURL: URL) {
         query.operationQueue = .main
         query.notificationBatchingInterval = 1
         for name in [Notification.Name.NSMetadataQueryDidFinishGathering, .NSMetadataQueryDidUpdate] {
@@ -150,19 +168,68 @@ private final class UbiquitousDownloadProgressMonitor: NSObject {
     @objc private func metadataChanged(_ notification: Notification) {
         query.disableUpdates()
         defer { query.enableUpdates() }
-        for case let item as NSMetadataItem in query.results {
-            guard let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL,
-                  url.resolvingSymlinksInPath().standardizedFileURL.path == sourcePath else { continue }
-            percentDownloaded = (item.value(forAttribute: NSMetadataUbiquitousItemPercentDownloadedKey) as? NSNumber)?.doubleValue
-            updated = true
-            wakeup?.cancel()
-            break
+        let items: [Any]
+        if notification.name == .NSMetadataQueryDidUpdate, let changes = notification.userInfo,
+           changes[NSMetadataQueryUpdateAddedItemsKey] != nil || changes[NSMetadataQueryUpdateChangedItemsKey] != nil {
+            items = (changes[NSMetadataQueryUpdateAddedItemsKey] as? [Any] ?? [])
+                + (changes[NSMetadataQueryUpdateChangedItemsKey] as? [Any] ?? [])
+        } else {
+            items = query.results
+        }
+        for case let item as NSMetadataItem in items {
+            guard let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL else { continue }
+            let percent = (item.value(forAttribute: NSMetadataUbiquitousItemPercentDownloadedKey) as? NSNumber)?.doubleValue
+            record(url, percent: percent)
+            if url == matchingURL { return }
         }
     }
 
-    func stop() {
-        NotificationCenter.default.removeObserver(self)
-        query.stop()
+    func record(_ url: URL, percent: Double?) {
+        guard !stopped else { return }
+        if url == matchingURL || url.path == sourcePath {
+            aliasLookup?.cancel()
+            report(url, percent: percent)
+            return
+        }
+        // 同名候选按 URL 合并，同一下载只运行一个解析任务，元数据对象不跨线程。
+        guard matchingURL == nil else { return }
+        pendingAliases.updateValue(percent, forKey: url)
+        guard aliasLookup == nil else { return }
+        aliasLookup = Task {
+            defer { aliasLookup = nil }
+            while !Task.isCancelled, !pendingAliases.isEmpty {
+                let batch = pendingAliases
+                pendingAliases.removeAll()
+                let match = try? await ImportService.runInBackground(priority: .utility) { [sourcePath] in
+                    try batch.first { item in
+                        try Task.checkCancellation()
+                        return item.key.resolvingSymlinksInPath().standardizedFileURL.path == sourcePath
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                guard let match else { continue }
+                report(match.key, percent: pendingAliases[match.key] ?? match.value)
+            }
+        }
+    }
+
+    private func report(_ url: URL, percent: Double?) {
+        pendingAliases.removeAll()
+        matchingURL = url
+        if let percent, percent.isFinite { percentDownloaded = max(percentDownloaded ?? 0, percent) }
+        downloadLog.debug("云端状态通知 \(self.sourcePath, privacy: .private(mask: .hash))")
+        updated = true
         wakeup?.cancel()
+    }
+
+    func stop() async {
+        stopped = true
+        NotificationCenter.default.removeObserver(self)
+        if query.isStarted { query.stop() }
+        wakeup?.cancel()
+        pendingAliases.removeAll()
+        aliasLookup?.cancel()
+        // 正在进行的单次文件系统调用退出后，批量导入才能释放目录访问权限。
+        await aliasLookup?.value
     }
 }

@@ -272,7 +272,7 @@ final class DatabaseMaintenanceTests: ReaderV2TestCase {
         XCTAssertEqual(result, .failed)
         XCTAssertNil(maintenance.worker)
         XCTAssertFalse(FileManager.default.fileExists(atPath: contentURL.path))
-        XCTAssertFalse(store.hasStagedBookDeletions)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.booksURL.appendingPathComponent(".deleting").path))
         let reopened = try AppDatabase(fileStore: store)
         defer { try? reopened.writer.close() }
         let books = try await GRDBLibraryRepository(database: reopened).fetchBooks(scope: .all, sortOrder: .lastReadAt)

@@ -241,7 +241,7 @@ class ReaderV2TestCase: XCTestCase {
     }
 
     func styledText(_ manager: PaibanManager, text: String, chapterTitle: String) throws -> NSAttributedString {
-        let source = try ReaderTextFilter.readingFilteredText(rules: [], to: text)
+        let source = try ReaderTextFilter().readingFilteredText(to: text)
         let result = try manager.divideText(source, chapterTitle: chapterTitle, pageSize: CGSize(width: 480, height: 800))
         let styled = NSMutableAttributedString(string: "")
         for page in result.pages { styled.append(page.attributedText) }

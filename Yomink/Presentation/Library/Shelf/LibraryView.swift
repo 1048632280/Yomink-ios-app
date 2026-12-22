@@ -36,8 +36,6 @@ struct LibraryView: View {
     @State var localTextImportRoute: LocalTextImportRoute?
     @State var isLocalTextImportActive = false
     @State var activeSheet: LibrarySheet?
-    @State var pendingExport: ExportPayload?
-    @State var exportGeneration = UUID()
     @State var drawerGeneration = 0
     @State var pendingBookDeletion: PendingBookDeletion?
     @State var isReaderStatusBarHidden = false
@@ -49,7 +47,6 @@ struct LibraryView: View {
     @State var navigationBarHeight: CGFloat = 44
     @State private var measuredDrawerWidth: CGFloat = 0
     @State private var shelfBottomSafeInset: CGFloat = 0
-    @State var batchShelfReloadTask: Task<Void, Never>?
 
     init() {
         Self.configureNavigationBarAppearance()
@@ -125,6 +122,7 @@ struct LibraryView: View {
         .onReceive(environment.$preparingLocalTextImport.compactMap { $0 }) { _ in
             // 只撤销排队请求。外部文件通过校验后，才能替换正在编辑的导入表单。
             cancelPendingNavigation()
+            viewModel.cancelExport()
             if activeRoute != .importBook { viewModel.clearImportPreview() }
         }
         .task(id: environment.localTextImport?.id) {
@@ -132,9 +130,8 @@ struct LibraryView: View {
                 isLocalTextImportActive = false
                 return
             }
-            exportGeneration = UUID()
+            viewModel.cancelExport()
             activeSheet = nil
-            pendingExport = nil
             pendingBookDeletion = nil
             isImportPickerPresented = false
             isBatchImportPickerPresented = false
@@ -178,7 +175,6 @@ struct LibraryView: View {
         }
         .onChange(of: isShelfAtFront) { viewModel.setShelfVisible($0) }
         .onChange(of: canReportReadingFailure) { if $0 { presentReadingFailureIfNeeded() } }
-        .onChange(of: viewModel.batchRefreshRevision) { _ in reloadBooksIfReady(coalescingBatchUpdates: true) }
         // AppDelegate 窗口使用 UIKit 生命周期；不能依赖 SwiftUI Scene 的默认环境值。
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             viewModel.resumeBatchImportIfNeeded()
@@ -298,12 +294,10 @@ struct LibraryView: View {
             }
             .frame(width: 0, height: 0)
         }
-        .sheet(item: $activeSheet, onDismiss: cleanupExport) { sheet in
+        .sheet(item: $activeSheet) { sheet in
             switch sheet {
             case let .export(payload):
-                ActivityPresenter(activityItems: payload.urls.map { $0 as Any }, onComplete: {
-                    cleanupExport(payload)
-                })
+                ActivityPresenter(payload: payload)
             case let .favoriteDetail(book):
                 FavoriteBookDetailSheet(book: book, groups: viewModel.groups)
             }

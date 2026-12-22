@@ -31,6 +31,39 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testBookmarkLoadDoesNotBlockReaderOrSettings() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let delayed = ModuleReviewRepository(base: repository, bookmarkReadGate: gate, bookmarkReadAttempts: TagLoadAttempts())
+        let reader = ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: delayed,
+            onClose: {}, onStatusBarHiddenChange: { _ in })
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let navigation = UINavigationController(rootViewController: reader)
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        try await waitForReviewGate(gate)
+        try await waitForImportUI { reader.currentPageModel != nil }
+        XCTAssertNotNil(reader.settingsModel)
+        XCTAssertFalse(reader.menuView.bookmarkButton.isEnabled)
+        reader.toggleBookmark()
+        XCTAssertNil(reader.bookmarkTask)
+        await gate.release()
+        await reader.bookmarkStore.loadTask?.value
+        guard case .failed = reader.bookmarkStore.state else { return XCTFail("首次读取应失败") }
+        XCTAssertNotNil(reader.currentPageModel)
+        XCTAssertFalse(reader.menuView.bookmarkButton.isEnabled)
+        XCTAssertNil(reader.presentedViewController)
+        reader.bookmarkStore.load()
+        await reader.bookmarkStore.loadTask?.value
+        XCTAssertTrue(reader.menuView.bookmarkButton.isEnabled)
+    }
+
+    @MainActor
     func testLoadingReaderCannotEditDefaultPreferences() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
@@ -42,7 +75,7 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
         try await repository.saveReaderSettings(settings)
         let gate = ModuleReviewGate()
         addTeardownBlock { await gate.release() }
-        let delayed = ModuleReviewRepository(base: repository, bookmarkReadGate: gate)
+        let delayed = ModuleReviewRepository(base: repository, readerSettingsReadGate: gate)
         let reader = ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: delayed,
             onClose: {}, onStatusBarHiddenChange: { _ in })
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
@@ -560,24 +593,23 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
         XCTAssertEqual(rect.height, 726)
     }
 
-    func testReaderThemeParsesGrayscaleAndRGBStrings() {
+    func testReaderThemeMatchesTextAndBackgroundValues() {
         var white: CGFloat = 0
         var alpha: CGFloat = 0
-        XCTAssertTrue(ReaderTheme.color(rgbString: "249").getWhite(&white, alpha: &alpha))
+        XCTAssertTrue(ReaderTheme.standard.backgroundColor.getWhite(&white, alpha: &alpha))
         XCTAssertEqual(white, CGFloat(249.0 / 255.0), accuracy: 0.0001)
         XCTAssertEqual(alpha, 1, accuracy: 0.0001)
-
         var red: CGFloat = 0
         var green: CGFloat = 0
         var blue: CGFloat = 0
-        XCTAssertTrue(ReaderTheme.color(rgbString: "147,151,158").getRed(&red, green: &green, blue: &blue, alpha: &alpha))
+        XCTAssertTrue(ReaderTheme.dark.contentColor.getRed(&red, green: &green, blue: &blue, alpha: &alpha))
         XCTAssertEqual(red, CGFloat(147.0 / 255.0), accuracy: 0.0001)
         XCTAssertEqual(green, CGFloat(151.0 / 255.0), accuracy: 0.0001)
         XCTAssertEqual(blue, CGFloat(158.0 / 255.0), accuracy: 0.0001)
     }
 
     func testReaderFontManagerNormalizesFontAndWeightValues() {
-        let manager = ReaderFontManager(fontName: "Missing Reader Font")
+        let manager = ReaderFontManager()
 
         XCTAssertEqual(manager.font(size: .nan).pointSize, 20, accuracy: 0.0001)
         XCTAssertEqual(manager.font(size: 2).pointSize, 8, accuracy: 0.0001)
@@ -833,7 +865,11 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
         let layout = ReaderThemeManager.layout(from: settings)
         let theme = ReaderThemeManager.theme(from: settings)
 
-        XCTAssertEqual(ReaderThemeManager.turnPageType(from: settings), .pageCurl)
+        var otherMode = settings
+        otherMode.pageMode = .paged
+        XCTAssertFalse(ReaderThemeManager.needsRepagination(from: settings, to: otherMode))
+        otherMode.pageMode = .scroll
+        XCTAssertTrue(ReaderThemeManager.needsRepagination(from: settings, to: otherMode))
         XCTAssertEqual(layout.fontSize, 24)
         XCTAssertEqual(layout.topMargin, CGFloat(ReaderSettings.LayoutValues.relaxed.bodyTopMargin))
         XCTAssertTrue(theme.isDark)
@@ -1213,12 +1249,12 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
             XCTAssertTrue(table.cellForRow(at: first) === cell)
             XCTAssertEqual(table.contentOffset.y, offset.y, accuracy: 0.1)
         }
-        let pages = container.sections.flatMap(\.rows).map(\.model)
+        let pages = container.sections.flatMap { $0.pages.indices.map($0.modelAt) }
         for _ in 0..<2 {
             menu.darkModeButton.sendActions(for: .touchUpInside)
             XCTAssertTrue(table.cellForRow(at: first) === cell)
             XCTAssertEqual(table.contentOffset.y, offset.y, accuracy: 0.1)
-            XCTAssertEqual(container.sections.flatMap(\.rows).map(\.model), pages)
+            XCTAssertEqual(container.sections.flatMap { $0.pages.indices.map($0.modelAt) }, pages)
         }
         XCTAssertEqual(panel.themeControl.selectedSegmentIndex, ReaderSettings.Theme.allCases.firstIndex(of: .paper))
         XCTAssertEqual(cell.textView.contentColor, ReaderThemeManager.theme(from: settings).contentColor)

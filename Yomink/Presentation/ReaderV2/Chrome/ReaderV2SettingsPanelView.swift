@@ -55,13 +55,7 @@ final class ReaderV2SettingsPanelView: UIView {
         return true
     }
 
-    func showActivePageMode(_ type: ReaderTurnPageType) {
-        let mode: ReaderSettings.PageMode
-        switch type {
-        case .horizontalScroll: mode = .paged
-        case .verticalContinuous: mode = .scroll
-        case .pageCurl: mode = .curl
-        }
+    func showActivePageMode(_ mode: ReaderSettings.PageMode) {
         pageModeControl.selectedSegmentIndex = ReaderSettings.PageMode.allCases.firstIndex(of: mode) ?? 0
     }
 
@@ -613,7 +607,6 @@ final class ReaderV2SettingsPanelView: UIView {
 
     private func emitChange() {
         settings = settings.normalized
-        updateControlsFromSettings()
         onChange?(settings)
     }
 

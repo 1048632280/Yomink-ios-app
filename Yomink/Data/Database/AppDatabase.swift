@@ -5,14 +5,13 @@ import OSLog
 final class AppDatabase: @unchecked Sendable {
     private static let logger = Logger(subsystem: "com.yomink.reader", category: "DatabaseRecovery")
     let writer: DatabaseWriter
-    let bookInsertions = BookInsertions()
-    let readerWrites = ReaderWriteQueue()
+    let activity = LibraryActivity()
     let maintenance: DatabaseMaintenance?
-    let pickerWrites = RandomPickerWrites()
     private let fileStore: AppFileStore?
 
     convenience init(fileStore: AppFileStore) throws {
-        try self.init(writer: Self.makeWriter(path: fileStore.databaseURL.path), fileStore: fileStore)
+        let pool = try DatabasePool(path: fileStore.databaseURL.path, configuration: Self.configuration())
+        try self.init(writer: pool, fileStore: fileStore)
     }
 
     private init(writer: DatabaseWriter, fileStore: AppFileStore?) throws {
@@ -22,26 +21,17 @@ final class AppDatabase: @unchecked Sendable {
         try migrate()
     }
 
-    static func inMemory() throws -> AppDatabase {
-        var configuration = Configuration()
-        configuration.busyMode = .timeout(5)
-        configuration.prepareDatabase { db in
+    private static func configuration() -> Configuration {
+        var config = Configuration()
+        config.busyMode = .timeout(5)
+        config.prepareDatabase { db in
             try db.execute(sql: "PRAGMA foreign_keys = ON")
         }
-        return try AppDatabase(writer: DatabaseQueue(configuration: configuration), fileStore: nil)
+        return config
     }
 
-    private static func makeWriter(path: String) throws -> DatabaseWriter {
-        var configuration = Configuration()
-        configuration.busyMode = .timeout(5)
-        configuration.prepareDatabase { db in
-            try db.execute(sql: "PRAGMA foreign_keys = ON")
-        }
-
-        return try DatabasePool(
-            path: path,
-            configuration: configuration
-        )
+    static func inMemory() throws -> AppDatabase {
+        try AppDatabase(writer: DatabaseQueue(configuration: configuration()), fileStore: nil)
     }
 
     private func migrate() throws {
@@ -676,45 +666,60 @@ final class AppDatabase: @unchecked Sendable {
 
     private func recoverBookFilesIfNeeded() throws {
         guard let fileStore else { return }
-        if fileStore.hasStagedBookDeletions {
-            let bookIDs = try writer.read { db in
-                try String.fetchAll(db, sql: "SELECT id FROM books").compactMap(UUID.init(uuidString:))
-            }
-            do { try fileStore.recoverStagedBookDeletions(validBookIDs: Set(bookIDs)) }
-            catch {
-                Self.logger.error("暂存删书恢复未完成，保留现场：\(error.localizedDescription, privacy: .public)")
-            }
+        let staged: [UUID: [URL]]
+        do { staged = try fileStore.stagedBookDeletions() }
+        catch {
+            Self.logger.error("暂存目录读取失败，保留现场：\(error.localizedDescription, privacy: .public)")
+            staged = [:]
         }
         let pending: [UUID: String]
         do { pending = try fileStore.pendingImports() }
         catch {
             Self.logger.error("待提交目录读取失败，保留现场：\(error.localizedDescription, privacy: .public)")
-            return
+            pending = [:]
         }
-        guard !pending.isEmpty else { return }
-        // 所有数据库核对都成功后再动文件。路径被其他书占用或与现存记录不符时保留现场。
+        guard !pending.isEmpty || !staged.isEmpty else { return }
+        defer { if !staged.isEmpty { fileStore.finishDeletionBatch() } }
+        var paths = pending
+        for id in staged.keys {
+            paths[id] = try fileStore.relativePath(for: fileStore.contentURL(for: id))
+        }
+        // 全库只核对一次路径占用。仅为有标记的书和路径保留核对结果。
+        let expected = try paths.mapValues { (path: $0, key: try AppFileStore.recoveryPathKey(for: $0)) }
+        let trackedPaths = Set(expected.values.map { $0.key })
         let owners = try writer.read { db in
-            var pathsByID: [UUID: String] = [:]
+            var records: [UUID: [(path: String, size: Int64, hash: String?)]] = [:]
             var pathCounts: [String: Int] = [:]
-            let rows = try Row.fetchCursor(db, sql: "SELECT id, sourcePath FROM books")
+            let rows = try Row.fetchCursor(db, sql: "SELECT id, sourcePath, fileSize, contentHash FROM books")
             while let row = try rows.next() {
                 let path: String = row["sourcePath"]
-                if let id = UUID(uuidString: row["id"]), pending[id] != nil {
-                    pathsByID[id] = path
+                if let id = UUID(uuidString: row["id"]), expected[id] != nil {
+                    records[id, default: []].append((path, row["fileSize"], row["contentHash"]))
                 }
-                pathCounts[path.lowercased(), default: 0] += 1
+                if let key = try? AppFileStore.recoveryPathKey(for: path), trackedPaths.contains(key) {
+                    pathCounts[key, default: 0] += 1
+                }
             }
-            return (pathsByID, pathCounts)
+            return (records: records, counts: pathCounts)
         }
-        for (id, path) in pending {
-            let record = owners.0[id]
-            let count = owners.1[path.lowercased(), default: 0]
-            if record == nil, count == 0 {
-                fileStore.finishPendingImport(id: id, committed: false)
-            } else if record == path, count == 1 {
-                fileStore.finishPendingImport(id: id, committed: true)
-            } else {
-                Self.logger.error("待提交书籍与正文归属不一致，保留标记：\(id.uuidString, privacy: .public)")
+        for (id, target) in expected {
+            let records = owners.records[id] ?? []
+            let count = owners.counts[target.key, default: 0]
+            do {
+                if records.isEmpty, count == 0 {
+                    for url in staged[id] ?? [] { try fileStore.removeStagedBookFiles(url) }
+                    if pending[id] != nil { fileStore.finishPendingImport(id: id, committed: false) }
+                } else if records.count == 1, let record = records.first, record.path == target.path, count == 1 {
+                    if let copies = staged[id] {
+                        guard copies.count == 1 else { throw AppFileStore.StoreError.cannotRestoreContent }
+                        try fileStore.recoverStagedBook(copies[0], id: id, fileSize: record.size, contentHash: record.hash)
+                    }
+                    if pending[id] != nil { fileStore.finishPendingImport(id: id, committed: true) }
+                } else {
+                    Self.logger.error("书籍与正文归属冲突，保留现场：\(id.uuidString, privacy: .public)")
+                }
+            } catch {
+                Self.logger.error("无法确认或恢复正文，保留现场：\(id.uuidString, privacy: .public)，\(error.localizedDescription, privacy: .public)")
             }
         }
     }

@@ -50,10 +50,13 @@ final class ReaderSearchBar: UISearchBar {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    var onWindowChange: (() -> Void)?
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         // 挂入窗口后重新解析最终外观，不能沿用初始化时的默认浅色背景图。
         if window != nil { updateFieldBackground() }
+        onWindowChange?()
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {

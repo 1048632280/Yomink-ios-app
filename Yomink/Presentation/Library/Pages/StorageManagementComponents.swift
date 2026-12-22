@@ -487,11 +487,10 @@ private struct StorageBookDetailPage: View {
 
     @State private var tags: [BookTag] = []
     @State private var activeAlert: StorageBookDetailAlert?
-    @State private var isExporting = false
+    private var isExporting: Bool { exportTask != nil }
     @State private var isDeleting = false
     @State private var exportTask: Task<Void, Never>?
     @State private var exportPayload: ExportPayload?
-    @State private var pendingExport: ExportPayload?
 
     private var isBusy: Bool { isExporting || isDeleting || exportPayload != nil }
 
@@ -520,10 +519,13 @@ private struct StorageBookDetailPage: View {
         .task(id: bookUsage.id) {
             await reloadTags()
         }
-        .sheet(item: $exportPayload, onDismiss: cleanupExport) { payload in
-            ActivityPresenter(activityItems: payload.urls.map { $0 as Any }, onComplete: { cleanupExport(payload) })
+        .sheet(item: $exportPayload) { payload in
+            ActivityPresenter(payload: payload)
         }
-        .onDisappear { exportTask?.cancel() }
+        .onDisappear {
+            exportTask?.cancel()
+            exportTask = nil
+        }
         .alert(item: $activeAlert) { alert in
             switch alert {
             case .deleteConfirmation:
@@ -643,33 +645,15 @@ private struct StorageBookDetailPage: View {
             ?? NSLocalizedString("sidebar.untitledGroup", comment: "")
     }
 
-    private func exportBook() {
+    @MainActor private func exportBook() {
         guard !isBusy else { return }
-        isExporting = true
-        exportTask = Task { @MainActor in
-            defer { isExporting = false; exportTask = nil }
-            do {
-                let files = try await BookExportService.prepareExport(for: [bookUsage.book], fileStore: fileStore)
-                let payload = ExportPayload(urls: files.urls, directoryURL: files.directoryURL)
-                try Task.checkCancellation()
-                guard !files.urls.isEmpty else { payload.cleanup(); return }
-                pendingExport = payload
-                exportPayload = payload
-            } catch is CancellationError {
-            } catch {
-                guard !Task.isCancelled else { return }
-                activeAlert = .error("library.export.error.title", error.localizedDescription)
+        exportTask = ExportPayload.prepare(books: [bookUsage.book], fileStore: fileStore) { result in
+            exportTask = nil
+            switch result {
+            case .success(let payload): exportPayload = payload
+            case .failure(let error): activeAlert = .error("library.export.error.title", error.localizedDescription)
             }
         }
-    }
-
-    private func cleanupExport() {
-        if let payload = pendingExport { cleanupExport(payload) }
-    }
-
-    private func cleanupExport(_ payload: ExportPayload) {
-        payload.cleanup()
-        if pendingExport?.id == payload.id { pendingExport = nil }
     }
 
     private func deleteBook() {

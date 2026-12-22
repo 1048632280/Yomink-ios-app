@@ -10,8 +10,12 @@ struct ImportBookPreview: Equatable, Sendable {
     var sourceURL: URL
     var fileName: String
     var title: String
-    var author: String?
-    var intro: String?
+}
+
+struct ImportHashCandidate: Hashable, Sendable {
+    let id: UUID
+    let sourcePath: String
+    let fileSize: Int64
 }
 
 /// 只清理已结束交付的系统 Inbox 副本，导入表单打开期间保留来源。

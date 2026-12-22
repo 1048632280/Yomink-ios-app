@@ -5,9 +5,10 @@ import OSLog
 struct GRDBLibraryRepository: LibraryRepository {
     let database: AppDatabase
     var databaseMaintenance: DatabaseMaintenance? { database.maintenance }
-    var bookInsertions: BookInsertions { database.bookInsertions }
-    var readerWrites: ReaderWriteQueue { database.readerWrites }
-    var pickerWrites: RandomPickerWrites { database.pickerWrites }
+    var bookInsertions: BookInsertions { database.activity.bookInsertions }
+    var readerWrites: ReaderWriteQueue { database.activity.readerWrites }
+    var pickerWrites: RandomPickerWrites { database.activity.pickerWrites }
+    var searchState: LibrarySearchState { database.activity.searchState }
     private static let settingsLogger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "Yomink",
         category: "AppSettings"
@@ -30,7 +31,7 @@ struct GRDBLibraryRepository: LibraryRepository {
     }
 
     func saveRandomPickerState(_ state: RandomPickerState) async throws {
-        try await saveSetting(state.normalized, key: RandomPickerState.storageKey)
+        try await saveSetting(state, key: RandomPickerState.storageKey)
     }
 
     func fetchReaderSettings() async throws -> ReaderSettings {

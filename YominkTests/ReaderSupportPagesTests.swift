@@ -13,7 +13,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let fixture = try makeSearchFixture(texts: ["旧词和新词"])
         var selections: [ReaderContentTarget] = []
         let controller = ReaderContentSearchViewController(book: fixture.book, fileStore: fixture.fileStore,
-            chapters: fixture.chapters, filterRules: [], initialKeyword: "旧词", onSelect: { selections.append($0) })
+            chapters: fixture.chapters, filter: ReaderTextFilter(), initialKeyword: "旧词", onSelect: { selections.append($0) })
         controller.loadViewIfNeeded()
         let search = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UISearchBar }.first)
         let table = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UITableView }.first)
@@ -27,6 +27,23 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         try await waitForImportUI { table.numberOfSections == 1 }
         controller.tableView(table, didSelectRowAt: path)
         XCTAssertEqual(selections.map(\.offset), ["旧词和".utf8.count])
+    }
+
+    @MainActor
+    func testUnchangedNormalizedFilterSkipsTrialLayoutUsingLatestRule() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .paged)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let repository = reader.repository
+        let old = try await repository.createFilterRule(bookID: reader.book.id, source: "旧", replacement: nil)
+        let editor = ReaderFilterRulesViewController(bookID: reader.book.id, repository: repository, rules: [old]) { _ in
+            XCTFail("内容等于最新规则时不得触发试排")
+            return { _ in }
+        }
+        editor.loadViewIfNeeded()
+        let latest = try await repository.updateFilterRule(id: old.id, source: "正文", replacement: "替换")
+        try await editor.saveRule(old, source: " 正文 ", replacement: "  替换\n")
+        let saved = try await repository.fetchFilterRules(bookID: reader.book.id)
+        XCTAssertEqual(saved, [latest])
     }
 
     @MainActor
@@ -70,7 +87,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let fixture = try makeSearchFixture(texts: [String(repeating: "目标。", count: 45)])
         let controller = ReaderContentSearchViewController(
             book: fixture.book, fileStore: fixture.fileStore, chapters: fixture.chapters,
-            filterRules: [], initialKeyword: "目标", onSelect: { _ in }
+            filter: ReaderTextFilter(), initialKeyword: "目标", onSelect: { _ in }
         )
         controller.loadViewIfNeeded()
         let search = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UISearchBar }.first)
@@ -113,7 +130,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         func results(_ word: String) throws -> [ReaderSearchResult] {
             try ReaderContentSearchViewController.scanBatch(
                 book: fixture.book, chapters: [chapter], startPosition: .start, limit: 20, keyword: word,
-                filterRules: rules, cachedChapter: nil, fileStore: fixture.fileStore
+                filter: ReaderTextFilter(rules), cachedChapter: nil, fileStore: fixture.fileStore
             ).results
         }
         XCTAssertTrue(try results("夏").isEmpty)
@@ -123,7 +140,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let hit = try XCTUnwrap(results("唯一目标").first)
         XCTAssertEqual(hit.offset, (title + "\n").utf8.count)
         XCTAssertEqual(hit.replacementOffset, prefix.utf16.count)
-        let source = try ReaderTextFilter.readingFilteredText(rules: rules, to: raw, chapterTitle: title)
+        let source = try ReaderTextFilter(rules).readingFilteredText(to: raw, chapterTitle: title)
         for size in [CGSize(width: 140, height: 150), CGSize(width: 300, height: 240)] {
             let result = try PaibanManager().divideText(source, chapterTitle: title, pageSize: size)
             XCTAssertGreaterThan(result.pages.count, 3)
@@ -154,7 +171,6 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let (reader, window) = try await makeReadyAutoReadReader(mode: .paged, endingText: String(repeating: "x", count: 2000))
         defer { window.isHidden = true; window.rootViewController = nil }
         reader.currentPageModel = nil
-        reader.pagination.invalidateLayout()
         reader.filterRules = [TextFilterRule(id: UUID(), bookID: reader.book.id, source: "x",
             replacement: String(repeating: "y", count: 600), createdAt: Date())]
         let record = ReaderRecord(chapterIndex: 1, originalByteOffset: 500)
@@ -176,7 +192,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
 
     func testReplacementAcrossPagesUsesDistinctBookmarkPositionsAtOneOriginalOffset() throws {
         let rule = TextFilterRule(id: UUID(), bookID: UUID(), source: "x", replacement: "abcdef", createdAt: Date())
-        let map = try ReaderTextFilter.apply(rules: [rule], to: "x完")
+        let map = try ReaderTextFilter([rule]).apply(to: "x完")
         let text = NSAttributedString(string: map.displayText)
         let pages = [NSRange(location: 0, length: 3), NSRange(location: 3, length: 3), NSRange(location: 6, length: 1)].map {
             ReaderDivisionPage(attributedText: text.attributedSubstring(from: $0), displayRange: $0, usedHeight: 100)
@@ -194,7 +210,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let prefix = String(repeating: "之前的正文。", count: 20)
         let original = "广告" + prefix + "目标🙂e\u{301}下一页后文" + String(repeating: "结尾。", count: 100)
         let rule = TextFilterRule(id: UUID(), bookID: UUID(), source: "广告", replacement: nil, createdAt: Date())
-        let map = try ReaderTextFilter.apply(rules: [rule], to: original)
+        let map = try ReaderTextFilter([rule]).apply(to: original)
         let source = NSAttributedString(string: map.displayText)
         let split = prefix.utf16.count + "目标".utf16.count
         let pages = [NSRange(location: 0, length: split), NSRange(location: split, length: source.length - split)].map {
@@ -219,9 +235,8 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         defer { window.isHidden = true; window.rootViewController = nil }
         let chapter = try XCTUnwrap(reader.chapters.last)
         let offset = chapter.byteLength - 1
-        let record = try XCTUnwrap(reader.recordBridge?.record(chapterID: chapter.id, offset: offset))
+        let record = try XCTUnwrap(reader.progressBridge?.record(chapterID: chapter.id, offset: offset))
         reader.filterRules = [TextFilterRule(id: UUID(), bookID: reader.book.id, source: "广告", replacement: nil, createdAt: Date())]
-        reader.pagination.invalidateLayout()
         reader.open(record: record)
         await reader.pagination.openTask?.value
         let result = try XCTUnwrap(reader.pagination.cache[record.chapterIndex])
@@ -229,6 +244,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         XCTAssertEqual(model.pageIndex, result.pageCount - 1)
         XCTAssertTrue(result.containsBookmark(offset: offset, onPage: model.pageIndex))
         XCTAssertEqual(reader.bookmarkPreview(for: model), "👩‍💻")
+        await reader.bookmarkStore.loadTask?.value
         reader.toggleBookmark()
         await reader.bookmarkTask?.value
         XCTAssertEqual(reader.currentBookmark?.offset, offset)
@@ -296,7 +312,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
     }
 
     @MainActor
-    func testBookmarksReadFailurePreservesInitialDataAndOffersRetry() async throws {
+    func testBookmarksReadFailureOffersRetryAndSharesLoadedData() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())
         let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
@@ -307,9 +323,9 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let gate = ModuleReviewGate()
         addTeardownBlock { await gate.release() }
         let delayed = ModuleReviewRepository(base: repository, bookmarkReadGate: gate, bookmarkReadAttempts: TagLoadAttempts())
-        var updates: [[Bookmark]] = []
-        let controller = ReaderContentsViewController(bookID: book.id, repository: delayed, chapters: [chapter],
-            selectedChapterIndex: 0, initialBookmarks: [bookmark], onBookmarksChanged: { updates.append($0.applying(to: [bookmark])) }, onSelect: { _ in })
+        let store = ReaderBookmarkStore(bookID: book.id, repository: delayed)
+        let controller = ReaderContentsViewController(bookmarkStore: store, chapters: [chapter],
+            selectedChapterIndex: 0, onSelect: { _ in })
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = controller
         window.makeKeyAndVisible()
@@ -319,21 +335,22 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let segments = try XCTUnwrap(controller.navigationItem.titleView as? UISegmentedControl)
         segments.selectedSegmentIndex = 1
         segments.sendActions(for: .valueChanged)
-        XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
-        XCTAssertNil(table.backgroundView)
+        XCTAssertEqual(table.numberOfRows(inSection: 0), 0)
+        XCTAssertTrue(table.backgroundView is UIActivityIndicatorView)
         try await waitForReviewGate(gate)
         await gate.release()
-        try await waitForImportUI { table.tableFooterView is UIButton }
-        XCTAssertTrue(updates.isEmpty, "失败不能向阅读器传播空书签")
+        await store.loadTask?.value
+        let stack = try XCTUnwrap(table.backgroundView?.subviews.compactMap { $0 as? UIStackView }.first)
+        let retry = try XCTUnwrap(stack.arrangedSubviews.compactMap { $0 as? UIButton }.first)
+        retry.sendActions(for: .touchUpInside)
+        await store.loadTask?.value
+        XCTAssertEqual(store.items.map(\.id), [bookmark.id])
         XCTAssertEqual(table.numberOfRows(inSection: 0), 1)
-        if controller.presentedViewController != nil {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                controller.dismiss(animated: false) { continuation.resume() }
-            }
-        }
-        (table.tableFooterView as? UIButton)?.sendActions(for: .touchUpInside)
-        try await waitForImportUI { updates.last?.map(\.id) == [bookmark.id] }
-        XCTAssertNil(table.tableFooterView)
+        XCTAssertNil(table.backgroundView)
+        let other = ReaderContentsViewController(bookmarkStore: store, chapters: [chapter],
+            selectedChapterIndex: 0, onSelect: { _ in })
+        other.loadViewIfNeeded()
+        XCTAssertNil(store.loadTask)
     }
 
     @MainActor
@@ -346,16 +363,14 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         addTeardownBlock { await gate.release() }
         let repository = ModuleReviewRepository(base: PreviewLibraryRepository(),
             failedBookmarkDeletionID: bookmark.id, bookmarkFailureGate: gate)
-        var readerBookmarks = [bookmark]
-        var sawFailure = false
+        let store = ReaderBookmarkStore(bookID: fixture.book.id, repository: repository)
+        store.load()
+        await store.loadTask?.value
+        store.insert(bookmark)
         weak var released: ReaderContentsViewController?
         do {
-            let controller = ReaderContentsViewController(bookID: fixture.book.id, repository: repository,
-                chapters: fixture.chapters, selectedChapterIndex: 0, initialBookmarks: [bookmark],
-                onBookmarksChanged: { change in
-                    if case .failed = change { sawFailure = true }
-                    readerBookmarks = change.applying(to: readerBookmarks)
-                }, onSelect: { _ in })
+            let controller = ReaderContentsViewController(bookmarkStore: store,
+                chapters: fixture.chapters, selectedChapterIndex: 0, onSelect: { _ in })
             released = controller
             controller.loadViewIfNeeded()
             let table = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UITableView }.first)
@@ -368,10 +383,11 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
             try await waitForReviewGate(gate)
         }
         try await waitForImportUI { released == nil }
-        XCTAssertEqual(readerBookmarks, [bookmark])
+        XCTAssertEqual(store.items, [bookmark])
         await gate.release()
-        try await waitForImportUI { sawFailure }
-        XCTAssertEqual(readerBookmarks, [bookmark])
+        await repository.readerWrites.wait(for: .bookmark, bookID: fixture.book.id)
+        XCTAssertNotNil(repository.readerWrites.takeFailure(.bookmark, bookID: fixture.book.id))
+        XCTAssertEqual(store.items, [bookmark])
     }
 
     @MainActor
@@ -390,9 +406,9 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let gate = ModuleReviewGate()
         addTeardownBlock { await gate.release() }
         let delayed = ModuleReviewRepository(base: repository, failedBookmarkDeletionID: failed.id, bookmarkFailureGate: gate)
-        var latest: [Bookmark]?
-        let controller = ReaderContentsViewController(bookID: book.id, repository: delayed, chapters: chapters,
-            selectedChapterIndex: 0, initialBookmarks: initial, onBookmarksChanged: { latest = $0.applying(to: latest ?? initial) }, onSelect: { _ in })
+        let store = ReaderBookmarkStore(bookID: book.id, repository: delayed)
+        let controller = ReaderContentsViewController(bookmarkStore: store, chapters: chapters,
+            selectedChapterIndex: 0, onSelect: { _ in })
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = controller
         window.makeKeyAndVisible()
@@ -401,7 +417,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let segments = try XCTUnwrap(controller.navigationItem.titleView as? UISegmentedControl)
         segments.selectedSegmentIndex = 1
         segments.sendActions(for: .valueChanged)
-        try await waitForImportUI { latest != nil }
+        await store.loadTask?.value
         let a = try XCTUnwrap(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: IndexPath(row: 0, section: 0))?.actions.first)
         let b = try XCTUnwrap(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: IndexPath(row: 1, section: 0))?.actions.first)
         a.handler(a, UIView()) { XCTAssertTrue($0) }
@@ -416,9 +432,8 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         await repository.readerWrites.wait(for: .bookmark, bookID: book.id)
         let persisted = try await repository.fetchBookmarks(bookID: book.id)
         XCTAssertEqual(persisted.map(\.id), [failed.id])
-        try await waitForImportUI { latest?.map(\.id) == [failed.id] }
         try await waitForImportUI { table.numberOfRows(inSection: 0) == 1 }
-        XCTAssertEqual(latest?.map(\.id), [failed.id])
+        XCTAssertEqual(store.items.map(\.id), [failed.id])
     }
 
     @MainActor
@@ -689,9 +704,8 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let fixture = makeBookFixture()
         var selections: [ReaderContentTarget] = []
         let controller = ReaderContentsViewController(
-            bookID: fixture.book.id,
-            repository: PreviewLibraryRepository(), chapters: fixture.chapters,
-            selectedChapterIndex: 0, onBookmarksChanged: { _ in }, onSelect: { selections.append($0) }
+            bookmarkStore: ReaderBookmarkStore(bookID: fixture.book.id, repository: PreviewLibraryRepository()), chapters: fixture.chapters,
+            selectedChapterIndex: 0, onSelect: { selections.append($0) }
         )
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = controller
@@ -740,8 +754,8 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         }
         for size in [CGSize(width: 375, height: 812), CGSize(width: 812, height: 375)] {
             let controller = ReaderContentsViewController(
-                bookID: fixture.book.id, repository: PreviewLibraryRepository(), chapters: chapters,
-                selectedChapterIndex: 50, onBookmarksChanged: { _ in }, onSelect: { _ in }
+                bookmarkStore: ReaderBookmarkStore(bookID: fixture.book.id, repository: PreviewLibraryRepository()), chapters: chapters,
+                selectedChapterIndex: 50, onSelect: { _ in }
             )
             let navigation = UINavigationController(rootViewController: controller)
             let window = makeTestWindow(frame: CGRect(origin: .zero, size: size))
@@ -844,8 +858,8 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
             Chapter(id: UUID(), bookID: book.id, title: "第\(index)章",
                     startOffset: index * 10, endOffset: (index + 1) * 10, sortOrder: index, source: .regex)
         }
-        let controller = ReaderContentsViewController(bookID: book.id, repository: PreviewLibraryRepository(), chapters: chapters,
-            selectedChapterIndex: 99, onBookmarksChanged: { _ in }, onSelect: { _ in })
+        let controller = ReaderContentsViewController(bookmarkStore: ReaderBookmarkStore(bookID: book.id, repository: PreviewLibraryRepository()), chapters: chapters,
+            selectedChapterIndex: 99, onSelect: { _ in })
         controller.loadViewIfNeeded()
         controller.view.frame = .zero
         controller.viewDidLayoutSubviews()
@@ -881,7 +895,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         repeat {
             let batch = try ReaderContentSearchViewController.scanBatch(
                 book: fixture.book, chapters: fixture.chapters, startPosition: position, limit: 20,
-                keyword: "目标", filterRules: [], cachedChapter: cache, fileStore: fixture.fileStore
+                keyword: "目标", filter: ReaderTextFilter(), cachedChapter: cache, fileStore: fixture.fileStore
             )
             counts.append(batch.results.count)
             found.append(contentsOf: batch.results)
@@ -901,11 +915,11 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let fixture = try makeSearchFixture(texts: [String(repeating: "目标。", count: 43)])
         let first = try ReaderContentSearchViewController.scanBatch(
             book: fixture.book, chapters: fixture.chapters, startPosition: .start, limit: 20,
-            keyword: "目标", filterRules: [], cachedChapter: nil, fileStore: fixture.fileStore)
+            keyword: "目标", filter: ReaderTextFilter(), cachedChapter: nil, fileStore: fixture.fileStore)
         try FileManager.default.removeItem(at: fixture.fileStore.contentURL(for: fixture.book.id))
         let next = try ReaderContentSearchViewController.scanBatch(
             book: fixture.book, chapters: fixture.chapters, startPosition: first.nextPosition, limit: 20,
-            keyword: "目标", filterRules: [], cachedChapter: first.cachedChapter, fileStore: fixture.fileStore)
+            keyword: "目标", filter: ReaderTextFilter(), cachedChapter: first.cachedChapter, fileStore: fixture.fileStore)
         XCTAssertEqual(next.results.count, 20)
         XCTAssertEqual(next.results.first?.offset, 20 * "目标。".utf8.count)
     }
@@ -917,7 +931,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let fixture = try makeSearchFixture(texts: [first, second])
         let url = fixture.fileStore.contentURL(for: fixture.book.id)
         let controller = ReaderContentSearchViewController(book: fixture.book, fileStore: fixture.fileStore,
-            chapters: fixture.chapters, filterRules: [], initialKeyword: "目标", onSelect: { _ in })
+            chapters: fixture.chapters, filter: ReaderTextFilter(), initialKeyword: "目标", onSelect: { _ in })
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = controller
         window.makeKeyAndVisible()
@@ -945,14 +959,14 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let fixture = try makeSearchFixture(texts: ["青广告冥剑 提示", "CAFE café cafe\u{301} 🙂"])
         let miss = try ReaderContentSearchViewController.scanBatch(
             book: fixture.book, chapters: fixture.chapters, startPosition: .start, limit: 20,
-            keyword: "不存在", filterRules: [], cachedChapter: nil, fileStore: fixture.fileStore
+            keyword: "不存在", filter: ReaderTextFilter(), cachedChapter: nil, fileStore: fixture.fileStore
         )
         XCTAssertTrue(miss.results.isEmpty)
         XCTAssertNil(miss.cachedChapter, "未命中章不构建或缓存偏移映射")
         XCTAssertEqual(miss.nextPosition.chapterIndex, 2)
         let insensitive = try ReaderContentSearchViewController.scanBatch(
             book: fixture.book, chapters: fixture.chapters, startPosition: .start, limit: 20,
-            keyword: "cafe", filterRules: [], cachedChapter: nil, fileStore: fixture.fileStore
+            keyword: "cafe", filter: ReaderTextFilter(), cachedChapter: nil, fileStore: fixture.fileStore
         )
         XCTAssertEqual(insensitive.results.map(\.offset), [0, "CAFE ".utf8.count, "CAFE café ".utf8.count])
         let rules = [("广告", Optional<String>.none), ("提示", "通知")].map {
@@ -961,7 +975,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         for (keyword, offset) in [("青冥剑", 0), ("通知", "青广告冥剑 ".utf8.count)] {
             let batch = try ReaderContentSearchViewController.scanBatch(
                 book: fixture.book, chapters: fixture.chapters, startPosition: .start, limit: 20,
-                keyword: keyword, filterRules: rules, cachedChapter: nil, fileStore: fixture.fileStore
+                keyword: keyword, filter: ReaderTextFilter(rules), cachedChapter: nil, fileStore: fixture.fileStore
             )
             XCTAssertEqual(batch.results.count, 1)
             XCTAssertEqual(batch.results.first?.offset, offset)
@@ -985,7 +999,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
             while !Task.isCancelled { await Task.yield() }
             return try ReaderContentSearchViewController.scanBatch(
                 book: fixture.book, chapters: fixture.chapters, startPosition: .start, limit: 20,
-                keyword: "目标", filterRules: [], cachedChapter: nil, fileStore: fixture.fileStore
+                keyword: "目标", filter: ReaderTextFilter(), cachedChapter: nil, fileStore: fixture.fileStore
             )
         }
         worker.cancel()
@@ -1018,7 +1032,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let fixture = try makeSearchFixture(texts: [String(repeating: "目标。", count: 75)])
         let controller = ReaderContentSearchViewController(
             book: fixture.book, fileStore: fixture.fileStore, chapters: fixture.chapters,
-            filterRules: [], initialKeyword: "目标", onSelect: { _ in }
+            filter: ReaderTextFilter(), initialKeyword: "目标", onSelect: { _ in }
         )
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = controller
@@ -1111,7 +1125,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let fixture = try makeSearchFixture(texts: ["正文内容"])
         let controller = ReaderContentSearchViewController(
             book: fixture.book, fileStore: fixture.fileStore, chapters: fixture.chapters,
-            filterRules: [], initialKeyword: "不存在", onSelect: { _ in }
+            filter: ReaderTextFilter(), initialKeyword: "不存在", onSelect: { _ in }
         )
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = controller
@@ -1141,7 +1155,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let content = try makeSearchFixture(texts: [String(repeating: "目标。", count: 30)])
         let large = ReaderContentSearchViewController(
             book: content.book, fileStore: content.fileStore, chapters: content.chapters,
-            filterRules: [], initialKeyword: "目标", onSelect: { _ in }
+            filter: ReaderTextFilter(), initialKeyword: "目标", onSelect: { _ in }
         )
         controller.addChild(large)
         controller.setOverrideTraitCollection(UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge), forChild: large)
@@ -1164,7 +1178,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let fixture = try makeSearchFixture(texts: [String(repeating: "目标。", count: 45)])
         let controller = ReaderContentSearchViewController(
             book: fixture.book, fileStore: fixture.fileStore, chapters: fixture.chapters,
-            filterRules: [], initialKeyword: "目标", onSelect: { _ in }
+            filter: ReaderTextFilter(), initialKeyword: "目标", onSelect: { _ in }
         )
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = controller
@@ -1231,7 +1245,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
     func testContentSearchCancelsDebounceDuringMarkedTextAndSearchesCommittedText() async throws {
         let fixture = try makeSearchFixture(texts: ["目标正文。"])
         let controller = ReaderContentSearchViewController(book: fixture.book, fileStore: fixture.fileStore,
-            chapters: fixture.chapters, filterRules: [], onSelect: { _ in })
+            chapters: fixture.chapters, filter: ReaderTextFilter(), onSelect: { _ in })
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = controller
         window.makeKeyAndVisible()
@@ -1261,7 +1275,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         ])
         let controller = ReaderContentSearchViewController(
             book: fixture.book, fileStore: fixture.fileStore, chapters: fixture.chapters,
-            filterRules: [], initialKeyword: "目标", onSelect: { _ in }
+            filter: ReaderTextFilter(), initialKeyword: "目标", onSelect: { _ in }
         )
         // 模拟首批先于 UIKit 的首次布局完成，等待期间不向表格查询分区数。
         controller.loadViewIfNeeded()
@@ -1298,7 +1312,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
                 scan: { keyword, position, cache in
                     let batch = try ReaderContentSearchViewController.scanBatch(
                         book: fixture.book, chapters: fixture.chapters, startPosition: position, limit: 20,
-                        keyword: keyword, filterRules: [], cachedChapter: cache, fileStore: fixture.fileStore
+                        keyword: keyword, filter: ReaderTextFilter(), cachedChapter: cache, fileStore: fixture.fileStore
                     )
                     if keyword == "Chapter" {
                         // 旧扫描已完成读取，故意忽略取消，在新结果显示后才交回结果或错误。
@@ -1342,7 +1356,8 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
             var book = fixture.book
             book.intro = text
             let page = ReaderBookDetailViewController(book: book, repository: repository, chapters: fixture.chapters,
-                selectedChapterIndex: 0, onBookUpdated: { _ in }, onBookmarksChanged: { _ in }, onSelectCatalogTarget: { _ in })
+                selectedChapterIndex: 0, bookmarkStore: ReaderBookmarkStore(bookID: book.id, repository: repository),
+                onBookUpdated: { _ in }, onSelectCatalogTarget: { _ in })
             let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
             window.rootViewController = page
             window.makeKeyAndVisible()
@@ -1374,7 +1389,8 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         var saved: Book?
         let page = ReaderBookDetailViewController(book: book, repository: repository,
             chapters: fixture.chapters, selectedChapterIndex: 0,
-            onBookUpdated: { saved = $0 }, onBookmarksChanged: { _ in }, onSelectCatalogTarget: { _ in })
+            bookmarkStore: ReaderBookmarkStore(bookID: book.id, repository: repository),
+            onBookUpdated: { saved = $0 }, onSelectCatalogTarget: { _ in })
         let navigation = UINavigationController(rootViewController: page)
         let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = navigation
@@ -1785,7 +1801,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
     func testFilterRejectsExcessiveExpansionWithoutTruncation() throws {
         let rule = TextFilterRule(id: UUID(), bookID: UUID(), source: "x",
                                   replacement: String(repeating: "x", count: 1024), createdAt: Date())
-        XCTAssertThrowsError(try ReaderTextFilter.apply(rules: [rule, rule, rule], to: "xx")) {
+        XCTAssertThrowsError(try ReaderTextFilter([rule, rule, rule]).apply(to: "xx")) {
             XCTAssertTrue($0 is ReaderTextFilter.FilterError)
         }
     }
@@ -1793,7 +1809,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
     func testFilterBlankLinesAndCanonicalBreaksPreserveOffsets() throws {
         for (input, expected) in [("甲\n乙", "甲\n乙"), (" \r\n 甲\n \n乙 \r\n", "甲\n乙"),
                                   ("甲 \t\r\n 乙", "甲\n乙"), ("\n甲\n\n", "甲"), ("甲\u{2028}乙", "甲\n乙")] {
-            let filtered = try ReaderTextFilter.readingFilteredText(rules: [], to: input)
+            let filtered = try ReaderTextFilter().readingFilteredText(to: input)
             let text = try ReaderTextFilter.paginationText(from: filtered, chapterTitle: "")
             XCTAssertEqual(text.displayText, expected)
             XCTAssertEqual(text.originalByteOffsetsByUTF16Index.count, expected.utf16.count + 1)
@@ -1807,9 +1823,9 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
 
     func testFilterOptimizationPreservesChainedRulesAndOriginalEndpoints() throws {
         func apply(_ text: String, _ pairs: [(String, String?)]) throws -> FilteredReaderText {
-            try ReaderTextFilter.apply(rules: pairs.map {
+            try ReaderTextFilter(pairs.map {
                 TextFilterRule(id: UUID(), bookID: UUID(), source: $0.0, replacement: $0.1, createdAt: Date())
-            }, to: text)
+            }).apply(to: text)
         }
         let chained = try apply("广告", [("广告", "提示"), ("提示", "通知")])
         XCTAssertEqual(chained.displayText, "通知")
@@ -1901,7 +1917,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
                                replacement: replacements[next(replacements.count)], createdAt: Date())
             }
             let expected = reference(text, rules)
-            let actual = try ReaderTextFilter.apply(rules: rules, to: text)
+            let actual = try ReaderTextFilter(rules).apply(to: text)
             XCTAssertEqual(Array(actual.displayText.utf8), Array(expected.displayText.utf8), "case \(iteration)")
             XCTAssertEqual(actual.originalByteOffsetsByUTF16Index, expected.originalByteOffsetsByUTF16Index, "case \(iteration)")
         }
@@ -1909,7 +1925,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
             TextFilterRule(id: UUID(), bookID: UUID(), source: "无命中广告\($0)", replacement: nil, createdAt: Date())
         }
         let large = String(repeating: "正文🙂e\u{301}。\n", count: 4_000)
-        let actual = try ReaderTextFilter.apply(rules: noMatches, to: large)
+        let actual = try ReaderTextFilter(noMatches).apply(to: large)
         let expected = reference(large, noMatches)
         XCTAssertEqual(Array(actual.displayText.utf8), Array(expected.displayText.utf8))
         XCTAssertEqual(actual.originalByteOffsetsByUTF16Index, expected.originalByteOffsetsByUTF16Index)
@@ -1920,7 +1936,7 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
         let bodyPrefix = String(repeating: "正文内容。", count: 200)
         let rawText = prefix + bodyPrefix + "唯一目标🙂" + String(repeating: "结尾。", count: 200)
         let rule = TextFilterRule(id: UUID(), bookID: UUID(), source: prefix, replacement: nil, createdAt: Date())
-        let filtered = try ReaderTextFilter.readingFilteredText(rules: [rule], to: rawText)
+        let filtered = try ReaderTextFilter([rule]).readingFilteredText(to: rawText)
         let originalOffset = prefix.utf8.count + bodyPrefix.utf8.count
         for size in [CGSize(width: 240, height: 260), CGSize(width: 300, height: 440)] {
             let result = try PaibanManager().divideText(filtered, chapterTitle: "伪章节", pageSize: size)

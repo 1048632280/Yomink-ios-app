@@ -3,7 +3,7 @@ import UIKit
 
 @MainActor
 final class ReaderPageCurlContainer: ReaderPageContainer {
-    override var turnPageType: ReaderTurnPageType { .pageCurl }
+    override var turnPageType: ReaderSettings.PageMode { .curl }
 
     init() {
         super.init(transitionStyle: .pageCurl)
@@ -105,8 +105,7 @@ final class ReaderPageCurlBackViewController: UIViewController {
         guard let paper = viewIfLoaded as? ReaderPageBackgroundView else { return }
         let theme = front.theme
         if paper.currentTheme.backgroundColor != theme.backgroundColor
-            || paper.currentTheme.backgroundImageName != theme.backgroundImageName
-            || paper.currentTheme.backgroundImageStyle != theme.backgroundImageStyle {
+            || paper.currentTheme.backgroundImageName != theme.backgroundImageName {
             paper.apply(theme: theme)
         }
         paper.setNeedsLayout()

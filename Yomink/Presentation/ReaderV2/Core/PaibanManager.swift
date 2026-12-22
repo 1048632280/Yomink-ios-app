@@ -1,6 +1,23 @@
 import CoreText
 import UIKit
 
+enum ReaderV2Error: LocalizedError {
+    case emptyBook
+    case layoutUnavailable
+    case pageUnavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .emptyBook:
+            return NSLocalizedString("reader.error.bookNotFound", comment: "")
+        case .layoutUnavailable:
+            return NSLocalizedString("reader.error.layoutUnavailable", comment: "")
+        case .pageUnavailable:
+            return NSLocalizedString("reader.error.pageUnavailable", comment: "")
+        }
+    }
+}
+
 struct ReaderDivisionPage: @unchecked Sendable {
     let attributedText: NSAttributedString
     let displayRange: NSRange
@@ -50,11 +67,7 @@ struct ReaderDivisionResult: Sendable {
         if let offset = record.originalByteOffset {
             return pageIndex(containingOriginalByteOffset: offset, replacementOffset: record.replacementOffset)
         }
-        guard !pages.isEmpty else {
-            return 0
-        }
-        let length = NSMaxRange(pages[pages.count - 1].displayRange)
-        return pageIndex(containingDisplayLocation: min(Int(Double(length) * record.progress), max(length - 1, 0)))
+        return 0
     }
 
     func pageIndex(containingOriginalByteOffset offset: Int, replacementOffset: Int = 0) -> Int {
@@ -84,16 +97,14 @@ struct PaibanManager: Sendable {
 
     var layout: ReaderLayout
     var theme: ReaderTheme
-    var fontManager: ReaderFontManager
+    private let fontManager = ReaderFontManager()
 
     init(
         layout: ReaderLayout = .notchedPhone,
-        theme: ReaderTheme = .standard,
-        fontManager: ReaderFontManager = ReaderFontManager()
+        theme: ReaderTheme = .standard
     ) {
         self.layout = layout
         self.theme = theme
-        self.fontManager = fontManager
     }
 
     func divideText(
@@ -211,6 +222,7 @@ struct PaibanManager: Sendable {
         var pages: [ReaderDivisionPage] = []
         let fullText = attributedText.string
         var location = 0
+        var consecutiveEmptyFrames = 0
         while location < attributedText.length {
             try Task.checkCancellation()
             let frame = CTFramesetterCreateFrame(
@@ -220,6 +232,9 @@ struct PaibanManager: Sendable {
                 nil
             )
             let visible = CTFrameGetVisibleStringRange(frame)
+            // 偶发空帧按字素前进，持续空帧则中止，避免为整章创建不可见的单字页。
+            consecutiveEmptyFrames = visible.length == 0 ? consecutiveEmptyFrames + 1 : 0
+            guard consecutiveEmptyFrames <= 128 else { throw ReaderV2Error.layoutUnavailable }
             let range = Self.visibleRange(
                 visible,
                 fallbackLocation: location,

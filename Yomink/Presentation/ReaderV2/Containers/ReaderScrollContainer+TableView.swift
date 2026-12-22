@@ -7,25 +7,25 @@ extension ReaderScrollContainer: UITableViewDataSource, UITableViewDelegate {
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         guard sections.indices.contains(section) else { return 0 }
-        return sections[section].rows.count
+        return sections[section].pages.count
     }
 
-    private func row(at path: IndexPath) -> ReaderScrollSection.Row? {
+    private func section(at path: IndexPath) -> ReaderScrollSection? {
         guard sections.indices.contains(path.section),
-              sections[path.section].rows.indices.contains(path.row) else { return nil }
-        return sections[path.section].rows[path.row]
+              sections[path.section].pages.indices.contains(path.row) else { return nil }
+        return sections[path.section]
     }
 
     func tableView(
         _ tableView: UITableView,
         cellForRowAt indexPath: IndexPath
     ) -> UITableViewCell {
-        guard let row = row(at: indexPath) else { return UITableViewCell() }
+        guard let section = section(at: indexPath) else { return UITableViewCell() }
         let cell = tableView.dequeueReusableCell(
             withIdentifier: ReaderScrollPageCell.reuseIdentifier,
             for: indexPath
         ) as! ReaderScrollPageCell
-        cell.configure(attributedText: row.page.attributedText, pageModel: row.model, layout: layout, theme: theme)
+        cell.configure(attributedText: section.pages[indexPath.row].attributedText, pageModel: section.modelAt(indexPath.row), layout: layout, theme: theme)
         return cell
     }
 
@@ -33,8 +33,8 @@ extension ReaderScrollContainer: UITableViewDataSource, UITableViewDelegate {
         _ tableView: UITableView,
         heightForRowAt indexPath: IndexPath
     ) -> CGFloat {
-        guard let row = row(at: indexPath) else { return 0 }
-        return max(row.page.usedHeight, 1)
+        guard let section = section(at: indexPath) else { return 0 }
+        return max(section.pages[indexPath.row].usedHeight, 1)
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -71,7 +71,7 @@ extension ReaderScrollContainer: UITableViewDataSource, UITableViewDelegate {
     }
 
     private func finishDragging() {
-        notifyVisiblePageIfNeeded(preferredPageModel: topVisiblePageModel(), allowsProgressChange: true)
+        commitManualScrollPosition()
         onManualScrollFinished?()
         loadChaptersNearViewport(towardStart: draggedTowardStart)
     }

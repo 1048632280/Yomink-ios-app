@@ -171,7 +171,7 @@ class BookShelfGridController: UICollectionViewController, UICollectionViewDeleg
             }
             return
         }
-        let update = ShelfBookUpdate(previous: renderedBooks, lookup: booksByID, next: next.books)
+        let update = ShelfBookUpdate(previous: renderedBooks, lookup: booksByID, next: next.books, gridColumns: 3)
         let animates = sameContext && !update.isInsertion && !UIAccessibility.isReduceMotionEnabled && collectionView.window != nil
         if !update.changedRows.isEmpty || renderedBooks.count != next.books.count {
             for book in renderedBooks where update.lookup[book.id]?.title != book.title {

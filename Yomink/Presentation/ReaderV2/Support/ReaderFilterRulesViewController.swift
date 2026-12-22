@@ -228,6 +228,7 @@ final class ReaderFilterRulesViewController: UITableViewController {
         let index: Int
         if let rule {
             guard let row = candidates.firstIndex(where: { $0.id == rule.id }) else { return }
+            guard candidates[row].source != source || candidates[row].replacement != replacement else { return }
             index = row
             candidates[row].source = source
             candidates[row].replacement = replacement

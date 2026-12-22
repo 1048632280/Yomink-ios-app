@@ -188,10 +188,10 @@ struct LibrarySettings: Codable, Equatable, Sendable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        coverMode = try container.decodeIfPresent(BookCoverMode.self, forKey: .coverMode) ?? .classic
-        recordsReadingTime = try container.decodeIfPresent(Bool.self, forKey: .recordsReadingTime) ?? true
-        appearance = try container.decodeIfPresent(Appearance.self, forKey: .appearance) ?? .system
-        resumesLastBookOnLaunch = try container.decodeIfPresent(Bool.self, forKey: .resumesLastBookOnLaunch) ?? false
+        coverMode = (try? container.decodeIfPresent(BookCoverMode.self, forKey: .coverMode)) ?? .classic
+        recordsReadingTime = (try? container.decodeIfPresent(Bool.self, forKey: .recordsReadingTime)) ?? true
+        appearance = (try? container.decodeIfPresent(Appearance.self, forKey: .appearance)) ?? .system
+        resumesLastBookOnLaunch = (try? container.decodeIfPresent(Bool.self, forKey: .resumesLastBookOnLaunch)) ?? false
         viewMode = (try? container.decodeIfPresent(ViewMode.self, forKey: .viewMode)) ?? .grid
         sortOrder = (try? container.decodeIfPresent(SortOrder.self, forKey: .sortOrder)) ?? .lastReadAt
     }
@@ -310,8 +310,6 @@ struct SearchHistoryItem: Identifiable, Equatable, Sendable {
 struct ReadingHistoryItem: Identifiable, Equatable, Sendable {
     let id: UUID
     var book: Book
-    var chapterTitle: String?
-    var offset: Int
     var readAt: Date
 }
 

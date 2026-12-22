@@ -167,6 +167,7 @@ extension GRDBLibraryRepository {
         _ = try await database.writer.write { db in
             try BookGroupRecord.deleteOne(db, key: id.uuidString)
         }
+        await searchState.booksChanged()
     }
 
     func reorderGroups(ids: [UUID]) async throws {
@@ -214,7 +215,7 @@ extension GRDBLibraryRepository {
             id: UUID(),
             bookID: bookID,
             chapterID: chapterID,
-            offset: max(offset, 0),
+            offset: offset,
             replacementOffset: replacementOffset,
             preview: preview,
             createdAt: Date()

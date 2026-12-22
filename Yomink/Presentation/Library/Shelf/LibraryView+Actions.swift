@@ -2,6 +2,16 @@ import SwiftUI
 
 extension LibraryView {
 
+    private func routeLink<Destination: View>(
+        _ route: LibraryRoute, @ViewBuilder destination: @escaping () -> Destination
+    ) -> some View {
+        NavigationLink(tag: route, selection: $activeRoute) {
+            destination().navigationBarHidden(false)
+        } label: { EmptyView() }
+        .hidden()
+        .frame(width: 0, height: 0)
+    }
+
     @ViewBuilder
     var routeLinks: some View {
         NavigationLink(isActive: $isLocalTextImportActive) {
@@ -11,10 +21,7 @@ extension LibraryView {
                     importService: services.importService,
                     repository: services.libraryRepository,
                     onCommitted: {
-                        guard environment.localTextImport?.id == route.id, isLocalTextImportActive else {
-                            reloadBooksIfReady()
-                            return
-                        }
+                        guard environment.localTextImport?.id == route.id, isLocalTextImportActive else { return }
                         viewModel.exitSelection()
                         viewModel.selectScope(.ungrouped, repository: services.libraryRepository)
                     },
@@ -36,10 +43,7 @@ extension LibraryView {
         .frame(width: 0, height: 0)
 
         if case let .ready(services) = environment.bootstrapState {
-            NavigationLink(
-                tag: LibraryRoute.groups,
-                selection: $activeRoute
-            ) {
+            routeLink(.groups) {
                 LibraryGroupsPage(
                     repository: services.libraryRepository,
                     initialSnapshot: viewModel.hasLoadedInitialData ? (viewModel.groups, viewModel.counts) : nil,
@@ -47,62 +51,35 @@ extension LibraryView {
                         if let deletedGroupID {
                             viewModel.didDeleteGroup(deletedGroupID, repository: services.libraryRepository)
                         } else {
-                            reloadBooksIfReady()
+                            viewModel.requestShelfRefresh()
                         }
                     }
                 )
-                .navigationBarHidden(false)
-            } label: {
-                EmptyView()
             }
-            .hidden()
-            .frame(width: 0, height: 0)
 
-            NavigationLink(
-                tag: LibraryRoute.history,
-                selection: $activeRoute
-            ) {
+            routeLink(.history) {
                 ReadingHistoryPage(
                     repository: services.libraryRepository,
                     onOpenBook: { book in
                         openBookAfterRouteDismissal(book)
                     }
                 )
-                .navigationBarHidden(false)
-            } label: {
-                EmptyView()
             }
-            .hidden()
-            .frame(width: 0, height: 0)
 
-            NavigationLink(tag: LibraryRoute.statistics, selection: $activeRoute) {
+            routeLink(.statistics) {
                 ReadingStatisticsPage(store: services.readingStatistics)
-                .navigationBarHidden(false)
-            } label: { EmptyView() }
-            .hidden()
-            .frame(width: 0, height: 0)
+            }
 
-            NavigationLink(
-                tag: LibraryRoute.randomPicker,
-                selection: $activeRoute
-            ) {
+            routeLink(.randomPicker) {
                 RandomBookPickerPage(
                     repository: services.libraryRepository,
                     onOpenBook: { book in
                         openBookAfterRouteDismissal(book)
                     }
                 )
-                .navigationBarHidden(false)
-            } label: {
-                EmptyView()
             }
-            .hidden()
-            .frame(width: 0, height: 0)
 
-            NavigationLink(
-                tag: LibraryRoute.tags,
-                selection: $activeRoute
-            ) {
+            routeLink(.tags) {
                 LibraryTagsPage(
                     repository: services.libraryRepository,
                     sortOrder: viewModel.settings.sortOrder,
@@ -110,17 +87,9 @@ extension LibraryView {
                         openBookAfterRouteDismissal(book)
                     }
                 )
-                .navigationBarHidden(false)
-            } label: {
-                EmptyView()
             }
-            .hidden()
-            .frame(width: 0, height: 0)
 
-            NavigationLink(
-                tag: LibraryRoute.search,
-                selection: $activeRoute
-            ) {
+            routeLink(.search) {
                 GlobalBookSearchView(
                     repository: services.libraryRepository,
                     sortOrder: viewModel.settings.sortOrder,
@@ -128,70 +97,42 @@ extension LibraryView {
                         openBookAfterRouteDismissal(book)
                     }
                 )
-                .navigationBarHidden(false)
-            } label: {
-                EmptyView()
             }
-            .hidden()
-            .frame(width: 0, height: 0)
 
-            NavigationLink(
-                tag: LibraryRoute.settings,
-                selection: $activeRoute
-            ) {
+            routeLink(.settings) {
                 LibrarySettingsPage(
                     repository: services.libraryRepository,
                     statisticsStore: services.readingStatistics,
                     fileStore: services.fileStore,
                     storageLoader: viewModel.storageUsage(repository: services.libraryRepository, fileStore: services.fileStore),
-                    settings: viewModel.settings,
+                    settings: Binding(
+                        get: { viewModel.settings },
+                        set: { viewModel.updateLibrarySettings($0, repository: services.libraryRepository) }
+                    ),
                     onOpenBook: { book in
                         openBookAfterRouteDismissal(book)
                     },
                     onLibraryChanged: {
                         viewModel.didDeleteBookInStorage(repository: services.libraryRepository)
-                    },
-                    onChange: { settings in
-                        environment.setAppearance(settings.appearance)
-                        viewModel.updateLibrarySettings(
-                            settings,
-                            repository: services.libraryRepository
-                        )
                     }
                 )
-                .navigationBarHidden(false)
-            } label: {
-                EmptyView()
             }
-            .hidden()
-            .frame(width: 0, height: 0)
 
-            NavigationLink(
-                tag: LibraryRoute.importBook,
-                selection: $activeRoute
-            ) {
+            routeLink(.importBook) {
                 if let preview = viewModel.importPreview {
                     ImportBookEditPage(
                         preview: preview,
                         importService: services.importService,
                         repository: services.libraryRepository,
                         targetGroupID: viewModel.importTargetGroupID,
-                        onCommitted: { reloadBooksIfReady() },
                         onImported: closeImportRoute,
                         onOpenExistingBook: { book in
                             closeImportRoute()
                             openBookAfterRouteDismissal(book)
                         }
                     )
-                    .navigationBarHidden(false)
-                } else {
-                    EmptyView()
                 }
-            } label: {
-                EmptyView()
             }
-            .hidden()
-            .frame(width: 0, height: 0)
 
             NavigationLink(
                 isActive: readerNavigationBinding
@@ -387,34 +328,12 @@ extension LibraryView {
         )
     }
 
-    func cleanupExport() {
-        if let payload = pendingExport { cleanupExport(payload) }
-    }
-
-    func cleanupExport(_ payload: ExportPayload) {
-        payload.cleanup()
-        if pendingExport?.id == payload.id { pendingExport = nil }
-    }
-
     func exportSelectedBooks() {
-        guard let fileStore = currentFileStore, !viewModel.isBusy else { return }
-        let generation = UUID()
-        exportGeneration = generation
-        Task {
-            do {
-                let export = try await viewModel.exportURLs(fileStore: fileStore)
-                guard exportGeneration == generation, !environment.hasLocalTextImport, !export.urls.isEmpty else {
-                    BookExportService.scheduleCleanup(of: export.directoryURL)
-                    return
-                }
-                let payload = ExportPayload(urls: export.urls, directoryURL: export.directoryURL)
-                pendingExport = payload
-                activeSheet = .export(payload)
-                viewModel.exitSelection()
-            } catch is CancellationError {
-            } catch {
-                viewModel.showError(error, title: "library.export.error.title")
-            }
+        guard let fileStore = currentFileStore, !environment.hasLocalTextImport else { return }
+        viewModel.exportSelection(fileStore: fileStore) { payload in
+            guard !environment.hasLocalTextImport else { return }
+            activeSheet = .export(payload)
+            viewModel.exitSelection()
         }
     }
 

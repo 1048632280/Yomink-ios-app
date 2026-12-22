@@ -6,150 +6,39 @@ struct ChapterIndexer: Sendable {
     ) -> [ImportedChapterDraft] {
         let candidates = Self.chapterCandidates(in: text)
         guard !Task.isCancelled else { return [] }
-        guard candidates.isEmpty == false else {
+        guard let body = candidates.firstIndex(where: { $0.kind != .special }) else {
             return Self.pseudoChapters(for: text)
         }
 
         let totalByteLength = text.utf8.count
-        let bodyCandidateIndices = candidates.indices.filter {
-            candidates[$0].kind != .special
-        }
-        if bodyCandidateIndices.isEmpty {
-            return Self.pseudoChapters(for: text)
-        }
-        if let onlyBodyCandidateIndex = bodyCandidateIndices.first,
-           bodyCandidateIndices.count == 1,
-           (candidates.indices.contains(onlyBodyCandidateIndex + 1)
-                ? candidates[onlyBodyCandidateIndex + 1].startOffset : totalByteLength)
-                - candidates[onlyBodyCandidateIndex].startOffset > Self.fallbackHardMaximumChapterByteLength {
-            return Self.pseudoChaptersForSingleBodyCandidate(
-                candidates,
-                bodyCandidateIndex: onlyBodyCandidateIndex,
-                totalByteLength: totalByteLength,
-                in: text
-            )
+        let singleBody = !candidates[(body + 1)...].contains { $0.kind != .special }
+        var chapters: [ImportedChapterDraft] = []
+        let first = candidates[0]
+        if first.startOffset > 0, Self.containsMeaningfulText(text[..<first.lineStartIndex]) {
+            chapters.append(Self.chapter(
+                title: Self.prefaceTitle, startOffset: 0, endOffset: first.startOffset,
+                sortOrder: 0, source: .regex
+            ))
         }
 
-        var chapters = Self.prefaceChapterIfNeeded(
-            before: candidates.first,
-            in: text
-        )
-        Self.appendRegexChapters(
-            from: candidates.indices,
-            candidates: candidates,
-            totalByteLength: totalByteLength,
-            to: &chapters
-        )
-
-        return chapters.isEmpty
-            ? Self.pseudoChapters(for: text)
-            : chapters
-    }
-
-    private static func pseudoChaptersForSingleBodyCandidate(
-        _ candidates: [ChapterCandidate],
-        bodyCandidateIndex: Int,
-        totalByteLength: Int,
-        in text: String
-    ) -> [ImportedChapterDraft] {
-        var chapters = Self.prefaceChapterIfNeeded(
-            before: candidates.first,
-            in: text
-        )
-
-        let prefixIndices = candidates.startIndex..<bodyCandidateIndex
-        Self.appendRegexChapters(
-            from: prefixIndices,
-            candidates: candidates,
-            totalByteLength: totalByteLength,
-            to: &chapters
-        )
-
-        let bodyCandidate = candidates[bodyCandidateIndex]
-        let bodyEndOffset = candidates.indices.contains(bodyCandidateIndex + 1)
-            ? candidates[bodyCandidateIndex + 1].startOffset
-            : totalByteLength
-        if bodyEndOffset > bodyCandidate.startOffset {
-            chapters.append(
-                contentsOf: Self.pseudoChapters(
-                    for: text,
-                    from: bodyCandidate.lineStartIndex,
-                    startOffset: bodyCandidate.startOffset,
-                    endOffset: bodyEndOffset,
-                    startingSortOrder: chapters.count
-                )
-            )
+        // 候选来自非空行，起点严格递增且最后一个起点小于正文长度。
+        for (index, candidate) in candidates.enumerated() {
+            let end = index + 1 < candidates.count ? candidates[index + 1].startOffset : totalByteLength
+            if singleBody, index == body, end - candidate.startOffset > Self.fallbackHardMaximumChapterByteLength {
+                // 仅切分唯一的超长正文，前后的特殊章仍使用原有标题与边界。
+                chapters.append(contentsOf: Self.pseudoChapters(
+                    for: text, from: candidate.lineStartIndex, startOffset: candidate.startOffset,
+                    endOffset: end, startingSortOrder: chapters.count
+                ))
+                guard !Task.isCancelled else { return [] }
+            } else {
+                chapters.append(Self.chapter(
+                    title: candidate.title, startOffset: candidate.startOffset, endOffset: end,
+                    sortOrder: chapters.count, source: .regex
+                ))
+            }
         }
-
-        let suffixIndices = (bodyCandidateIndex + 1)..<candidates.endIndex
-        Self.appendRegexChapters(
-            from: suffixIndices,
-            candidates: candidates,
-            totalByteLength: totalByteLength,
-            to: &chapters
-        )
-
         return chapters
-    }
-
-    private static func prefaceChapterIfNeeded(
-        before firstCandidate: ChapterCandidate?,
-        in text: String
-    ) -> [ImportedChapterDraft] {
-        guard let firstCandidate = firstCandidate,
-              firstCandidate.startOffset > 0,
-              Self.containsMeaningfulText(text[..<firstCandidate.lineStartIndex])
-        else {
-            return []
-        }
-
-        return [
-            Self.chapter(
-                title: Self.prefaceTitle,
-                startOffset: 0,
-                endOffset: firstCandidate.startOffset,
-                sortOrder: 0,
-                source: .regex
-            )
-        ]
-    }
-
-    private static func appendRegexChapters(
-        from indices: Range<Array<ChapterCandidate>.Index>,
-        candidates: [ChapterCandidate],
-        totalByteLength: Int,
-        to chapters: inout [ImportedChapterDraft]
-    ) {
-        for index in indices {
-            let endOffset = candidates.indices.contains(index + 1)
-                ? candidates[index + 1].startOffset
-                : totalByteLength
-            Self.appendRegexChapter(
-                candidate: candidates[index],
-                endOffset: endOffset,
-                to: &chapters
-            )
-        }
-    }
-
-    private static func appendRegexChapter(
-        candidate: ChapterCandidate,
-        endOffset: Int,
-        to chapters: inout [ImportedChapterDraft]
-    ) {
-        guard endOffset > candidate.startOffset else {
-            return
-        }
-
-        chapters.append(
-            Self.chapter(
-                title: candidate.title,
-                startOffset: candidate.startOffset,
-                endOffset: endOffset,
-                sortOrder: chapters.count,
-                source: .regex
-            )
-        )
     }
 
     private static func chapterCandidates(in text: String) -> [ChapterCandidate] {
@@ -251,18 +140,18 @@ struct ChapterIndexer: Sendable {
     private static func filterNumberedListFalsePositives(
         _ candidates: [ChapterCandidate]
     ) -> [ChapterCandidate] {
-        let numberedCount = candidates.filter { $0.kind == .numbered }.count
-        guard numberedCount > 0 else {
-            return candidates
+        var numberedCount = 0
+        var hasRegular = false
+        for candidate in candidates {
+            switch candidate.kind {
+            case .regular: hasRegular = true
+            case .numbered:
+                numberedCount += 1
+                if numberedCount >= minimumNumberedTitleCandidates { return candidates }
+            case .special: break
+            }
         }
-
-        let hasRegularCandidate = candidates.contains { $0.kind == .regular }
-        let shouldKeepNumberedCandidates = numberedCount >= minimumNumberedTitleCandidates
-            || !hasRegularCandidate
-        guard !shouldKeepNumberedCandidates else {
-            return candidates
-        }
-
+        guard numberedCount > 0, hasRegular else { return candidates }
         return candidates.filter { $0.kind != .numbered }
     }
 

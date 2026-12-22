@@ -92,28 +92,19 @@ struct LibraryTextPrompt: UIViewControllerRepresentable {
         override func viewDidLoad() { super.viewDidLoad(); view.backgroundColor = .clear }
         override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); onAppear?() }
     }
-    final class Coordinator: NSObject {
+    @MainActor final class Coordinator: NSObject {
         var parent: LibraryTextPrompt
         private var didPresent = false
         private var isTornDown = false
-        private var isRetryScheduled = false
+        private let readiness = LibraryPresentationReadiness()
         private weak var presentedAlert: UIAlertController?
         private weak var confirmButton: UIAlertAction?
         init(parent: LibraryTextPrompt) { self.parent = parent }
         func present(from controller: UIViewController) {
             guard !didPresent, !isTornDown else { return }
-            guard controller.viewIfLoaded?.window != nil, controller.transitionCoordinator == nil else {
-                retryPresentation(from: controller)
-                return
-            }
-            var ancestor: UIViewController? = controller
-            while let current = ancestor {
-                guard current.presentedViewController == nil, !current.isBeingDismissed else {
-                    retryPresentation(from: controller)
-                    return
-                }
-                ancestor = current.parent
-            }
+            guard readiness.canPresent(from: controller, retry: { [weak self, weak controller] in
+                if let controller { self?.present(from: controller) }
+            }) else { return }
             didPresent = true
             let alert = UIAlertController(
                 title: NSLocalizedString(parent.titleKey, comment: ""),
@@ -138,17 +129,9 @@ struct LibraryTextPrompt: UIViewControllerRepresentable {
             presentedAlert = alert
             controller.present(alert, animated: true)
         }
-        private func retryPresentation(from controller: UIViewController) {
-            guard !isRetryScheduled, !isTornDown else { return }
-            isRetryScheduled = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self, weak controller] in
-                guard let self else { return }
-                self.isRetryScheduled = false
-                if let controller { self.present(from: controller) }
-            }
-        }
         func tearDown() {
             isTornDown = true
+            readiness.cancel()
             presentedAlert?.dismiss(animated: false)
         }
         func confirm() {
