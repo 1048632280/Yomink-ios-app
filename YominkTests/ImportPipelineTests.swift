@@ -102,6 +102,82 @@ final class ImportPipelineTests: ReaderV2TestCase {
         }
     }
 
+    func testRestartReimportRepairsOnlyInterruptedMissingOrTruncatedBookAndKeepsReadingData() async throws {
+        for missing in [true, false] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let store = try AppFileStore.preview(rootURL: root)
+            let repository = GRDBLibraryRepository(database: try AppDatabase(fileStore: store))
+            let service = ImportService(fileStore: store, libraryRepository: repository)
+            let data = Data("第一章 开始\n原始书籍正文。".utf8)
+            let source = root.appendingPathComponent("原书.txt")
+            try data.write(to: source)
+            let book = try await service.importFixture(from: source)
+            let chapters = try await repository.fetchChapters(bookID: book.id)
+            let chapter = try XCTUnwrap(chapters.first)
+            let mark = try await repository.createBookmark(bookID: book.id, chapterID: chapter.id, offset: 3, preview: "开始")
+            let progress = ReadingProgress(bookID: book.id, chapterID: chapter.id, chapterOffset: 3, globalProgress: 0.1)
+            try await repository.saveReadingProgress(progress)
+            let content = store.contentURL(for: book.id)
+            if missing { try FileManager.default.removeItem(at: content) }
+            else { try data.prefix(7).write(to: content) }
+            let staged = try XCTUnwrap(store.stageBookFilesForDeletion(id: book.id))
+            do {
+                _ = try await service.importBookCheckingDuplicate(from: source)
+                XCTFail("活跃删除未完成，不能恢复暂存书籍")
+            } catch ImportService.ImportError.existingUnavailable {}
+
+            let restarted = try AppFileStore.preview(rootURL: root)
+            let reopened = GRDBLibraryRepository(database: try AppDatabase(fileStore: restarted))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: content.path))
+            let importer = ImportService(fileStore: restarted, libraryRepository: reopened)
+            guard case let .restored(restored) = try await importer.importBookCheckingDuplicate(from: source) else {
+                return XCTFail("应在原书记录上补齐正文")
+            }
+            XCTAssertEqual(restored.id, book.id)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path))
+            let verified = GRDBLibraryRepository(database: try AppDatabase(fileStore: restarted))
+            let books = try await verified.fetchBooks()
+            let bookmarks = try await verified.fetchBookmarks(bookID: book.id)
+            let position = try await verified.fetchReadingProgress(bookID: book.id)
+            XCTAssertEqual(books.map(\.id), [book.id])
+            XCTAssertEqual(bookmarks.map(\.id), [mark.id])
+            XCTAssertEqual(position, progress)
+            XCTAssertEqual(try Data(contentsOf: content), data)
+        }
+    }
+
+    func testRestartReimportLeavesUnrelatedShortFilesAndAmbiguousDeletionsUntouched() async throws {
+        let store = try makeFileBackedBookFixture().fileStore
+        let repository = GRDBLibraryRepository(database: try AppDatabase(fileStore: store))
+        let service = ImportService(fileStore: store, libraryRepository: repository)
+        for name in ["短异文", "多份暂存", "另有文件"] {
+            let source = store.applicationSupportURL.appendingPathComponent(name + ".txt")
+            let data = Data((name + " 的原始正文").utf8)
+            try data.write(to: source)
+            let book = try await service.importFixture(from: source)
+            let target = store.contentURL(for: book.id)
+            let fragment = name == "短异文" ? Data("异".utf8) : data.prefix(3)
+            try fragment.write(to: target)
+            let staged = try XCTUnwrap(store.stageBookFilesForDeletion(id: book.id))
+            if name == "多份暂存" {
+                try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                _ = try XCTUnwrap(store.stageBookFilesForDeletion(id: book.id))
+            } else if name == "另有文件" {
+                try data.write(to: staged.appendingPathComponent("其他.txt"))
+            }
+            let reopened = GRDBLibraryRepository(database: try AppDatabase(fileStore: store))
+            let importer = ImportService(fileStore: store, libraryRepository: reopened)
+            do {
+                _ = try await importer.importBookCheckingDuplicate(from: source)
+                XCTFail("暂存内容存在冲突，不能覆盖或移走")
+            } catch ImportService.ImportError.existingUnavailable {}
+            XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+            XCTAssertEqual(try Data(contentsOf: staged.appendingPathComponent("content.txt")), fragment)
+            XCTAssertEqual(try store.stagedBookDeletions()[book.id]?.count, name == "多份暂存" ? 2 : 1)
+        }
+    }
+
     @MainActor
     func testWaitingFileOperationCanCancelBeforeHolderReleasesItsBook() async throws {
         let operations = BookFileOperations()
@@ -1424,6 +1500,43 @@ final class ImportPipelineTests: ReaderV2TestCase {
             return XCTFail("去重使用规范化字节长度，不能用原始编码的文件大小")
         }
         XCTAssertEqual(found.id, book.id)
+    }
+
+    func testHashRetryQueriesOnlyUnreadableCandidatesOfEachSize() async throws {
+        let store = try makeFileBackedBookFixture().fileStore
+        let database = try AppDatabase.inMemory()
+        let repository = GRDBLibraryRepository(database: database)
+        let initial = ImportService(fileStore: store, libraryRepository: repository)
+        let folder = store.applicationSupportURL.appendingPathComponent("本批输入", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let count = 6
+        var oldIDs: [UUID] = []
+        for index in 1...count {
+            let url = folder.appendingPathComponent("\(index).txt")
+            try Data(String(repeating: "旧", count: index).utf8).write(to: url)
+            let book = try await initial.importFixture(from: url)
+            oldIDs.append(book.id)
+            try FileManager.default.removeItem(at: store.contentURL(for: book.id))
+            try Data(String(repeating: "新", count: index).utf8).write(to: url)
+        }
+        try await database.writer.write { db in try db.execute(sql: "UPDATE books SET contentHash = NULL") }
+        let reads = ImportHashReads()
+        let observed = ModuleReviewRepository(base: repository, missingHashReads: reads)
+        let service = ImportService(fileStore: store, libraryRepository: observed)
+        let first = try await service.importBooks(in: folder)
+        let second = try await service.importBooks(in: folder)
+        XCTAssertEqual(first.importedCount, count)
+        XCTAssertEqual(second.duplicateCount, count)
+        let rows = await reads.rowCounts
+        XCTAssertEqual(rows, [count] + Array(repeating: 1, count: count), "首批全读一次，重试每组只返回本组候选")
+
+        let complete = try await repository.saveBookContentHash(id: oldIDs[0], contentHash: Data("旧".utf8).bookContentHash)
+        XCTAssertTrue(complete)
+        let keys = (0..<499).map { _ in UUID() } + [oldIDs[0], oldIDs[1]]
+        let subset = try await repository.fetchBooksMissingContentHash(ids: keys)
+        let empty = try await repository.fetchBooksMissingContentHash(ids: [])
+        XCTAssertEqual(subset.map(\.id), [oldIDs[1]], "跨批查询仍应忽略已补齐和不存在的候选")
+        XCTAssertTrue(empty.isEmpty)
     }
 
     @MainActor

@@ -49,7 +49,8 @@ final class LibraryViewModel: ObservableObject {
     @Published private(set) var batchImportOutcome: LibraryBatchImportOutcome?
     private var insertionSubscription: AnyCancellable?
     private var shelfRepository: (any ShelfRepository)?
-    private var pendingRefresh = false
+    private var refreshRevision = 0
+    private var displayedRevision = 0
     private var refreshDelay: Task<Void, Never>?
     private var shelfRead: Task<Void, Never>?
     private var isShelfVisible = true
@@ -166,24 +167,25 @@ final class LibraryViewModel: ObservableObject {
 
     private func fetchShelf(repository: any ShelfRepository, scope: LibraryScope, generation: Int) async {
         guard generation == loadGeneration else { return }
-        var hadPendingRefresh = false
+        var readRevision = refreshRevision
         defer {
             if generation == loadGeneration {
-                if Task.isCancelled && hadPendingRefresh { pendingRefresh = true }
                 requestedScope = nil
                 shelfRead = nil
-                scheduleShelfRefresh()
+                // 切组失败后补读仍在显示的分组。同一分组读取失败则等下一次触发，避免循环重试。
+                if scope != currentScope || Task.isCancelled || readRevision != refreshRevision {
+                    scheduleShelfRefresh()
+                }
             }
         }
         guard !Task.isCancelled else { return }
         do {
             var result: ShelfSnapshot
             repeat {
-                // 读取开始前已提交的变化由本次快照接管，期间的新提交只触发一次补读。
+                // 只有成功发布的快照才能确认入库事件。过期或失败的读取不能吞掉刷新。
                 refreshDelay?.cancel()
                 refreshDelay = nil
-                hadPendingRefresh = hadPendingRefresh || pendingRefresh
-                pendingRefresh = false
+                readRevision = refreshRevision
                 result = try await repository.fetchShelf(
                     scope: scope,
                     sortOrder: settings.sortOrder,
@@ -193,6 +195,7 @@ final class LibraryViewModel: ObservableObject {
                 // 排序可能在读取期间切换或回滚，保留用户最后请求的分组并用最新排序重读。
             } while result.sortOrder != settings.sortOrder
             let changedScope = currentScope != result.scope
+            displayedRevision = readRevision
             snapshot = result
             if changedScope {
                 exitSelection()
@@ -402,10 +405,12 @@ final class LibraryViewModel: ObservableObject {
         Task {
             defer { isMutating = false }
             do {
-                try await BookDeletionService.deleteBooks(
-                    ids: deletion.ids, scope: scope, fileStore: fileStore, repository: repository
-                )
-                storageLoader?.didDeleteBooks(ids: deletion.ids)
+                let loader = storageUsage(repository: repository, fileStore: fileStore)
+                try await loader.trackDeletion(ids: deletion.ids) {
+                    try await BookDeletionService.deleteBooks(
+                        ids: deletion.ids, scope: scope, fileStore: fileStore, repository: repository
+                    )
+                }
                 invalidateShelf(target: requestedScope ?? currentScope)
                 await reloadCurrentBooks(repository: repository)
             } catch LibraryRepositoryError.staleBookSelection {
@@ -485,12 +490,13 @@ final class LibraryViewModel: ObservableObject {
     }
 
     func requestShelfRefresh() {
-        pendingRefresh = true
+        refreshRevision &+= 1
         scheduleShelfRefresh()
     }
 
     private func scheduleShelfRefresh(immediately: Bool = false) {
-        guard pendingRefresh, isShelfVisible, isApplicationActive, shelfRead == nil, let shelfRepository else { return }
+        guard refreshRevision != displayedRevision, isShelfVisible, isApplicationActive,
+              shelfRead == nil, let shelfRepository else { return }
         if immediately || !isBatchImporting {
             selectScope(currentScope, repository: shelfRepository)
             return

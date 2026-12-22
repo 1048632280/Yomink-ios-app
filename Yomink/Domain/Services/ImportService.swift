@@ -522,7 +522,7 @@ private actor ImportContentHashIndex {
         if !loaded, loading == nil {
             loading = Task(priority: .utility) {
                 defer { self.loading = nil }
-                let records = try await repository.fetchBooksMissingContentHash()
+                let records = try await repository.fetchBooksMissingContentHash(ids: nil)
                 pending = Dictionary(grouping: records, by: \.fileSize)
                 loaded = true
             }
@@ -552,8 +552,7 @@ private actor ImportContentHashIndex {
         // 只在下次提交时重试不可读项，先剔除已删、已补齐或已变更的记录。
         var current: Set<ImportHashCandidate>?
         if lastAttempt[byteCount] != nil {
-            let records = try await repository.fetchBooksMissingContentHash()
-            current = Set(records.lazy.filter { $0.fileSize == byteCount })
+            current = Set(try await repository.fetchBooksMissingContentHash(ids: candidates.map(\.id)))
         }
         var unreadable: [ImportHashCandidate] = []
         for file in candidates {

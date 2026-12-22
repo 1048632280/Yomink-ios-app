@@ -1120,6 +1120,56 @@ final class ReaderChromeSettingsTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testSliderEndRestoresTheLastGraphemeOfAMultiPageReplacement() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .paged, endingText: "正文X")
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let prefix = String(repeating: "跨页正文", count: 800)
+        reader.filterRules = [TextFilterRule(id: UUID(), bookID: reader.book.id,
+            source: "X", replacement: prefix + "👩‍💻", createdAt: Date())]
+        reader.open(record: ReaderRecord(chapterIndex: 1))
+        await reader.pagination.openTask?.value
+        let result = try XCTUnwrap(reader.pagination.cache[1])
+        XCTAssertGreaterThan(result.pageCount, 1)
+        let menu = reader.menuView
+        reader.setMenuVisible(true, animated: false)
+        XCTAssertEqual(menu.pageIndexForProgress?(1), result.pageCount - 1)
+        menu.onProgressSliderFinished?(1)
+        await reader.pagination.openTask?.value
+        XCTAssertEqual(reader.currentPageModel?.pageIndex, result.pageCount - 1)
+        await ReaderProgressWriter.waitForCommittedProgress(repository: reader.repository, bookID: reader.book.id)
+        let saved = try await reader.repository.fetchReadingProgress(bookID: reader.book.id)
+        let record = try XCTUnwrap(reader.progressBridge?.record(from: saved))
+        XCTAssertEqual(record.originalByteOffset, reader.chapters[1].byteLength - 1)
+        XCTAssertEqual(record.replacementOffset, prefix.utf16.count)
+        XCTAssertEqual(result.pageIndex(for: record), result.pageCount - 1)
+    }
+
+    @MainActor
+    func testReflowSuppressesOldSliderPreviewUntilNewPagesAreInstalled() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .paged)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        reader.setMenuVisible(true, animated: false)
+        let menu = reader.menuView
+        menu.progressSlider.sendActions(for: .touchDown)
+        menu.progressSlider.value = 0.75
+        menu.progressSlider.sendActions(for: .valueChanged)
+        let old = try XCTUnwrap(menu.pageIndexForProgress?(0.75))
+        var settings = reader.readerSettings
+        settings.fontSize = ReaderSettings.maximumFontSize
+        reader.applyReaderSettings(settings, persists: false)
+        XCTAssertNotNil(reader.pagination.retainedLayout)
+        XCTAssertNil(menu.pageIndexForProgress?(0.75))
+        XCTAssertEqual(menu.progressTooltipView.alpha, 0)
+        await reader.pagination.openTask?.value
+        let updated = try XCTUnwrap(menu.pageIndexForProgress?(0.75))
+        XCTAssertNotEqual(old, updated)
+        XCTAssertFalse(menu.progressTooltipView.isHidden)
+        menu.progressSlider.sendActions(for: .touchUpInside)
+        await reader.pagination.openTask?.value
+        XCTAssertEqual(reader.currentPageModel?.pageIndex, updated)
+    }
+
+    @MainActor
     func testAccessibilitySliderValueChangeCommitsWithoutTouchEvents() {
         let menu = ReaderV2MenuView()
         var events: [String] = []

@@ -82,8 +82,12 @@ final class StorageManagementModel: ObservableObject {
             if self?.loadError != nil { self?.loadError = nil }
             if self?.refreshError != nil { self?.refreshError = nil }
         }
-        errorSubscription = self.loader.refreshFailures.sink { [weak self] message in
-            self?.reportFailure(message)
+        errorSubscription = self.loader.$refreshError.dropFirst().sink { [weak self] message in
+            if let message { self?.reportFailure(message) }
+            else {
+                self?.loadError = nil
+                self?.refreshError = nil
+            }
         }
     }
 
@@ -136,7 +140,8 @@ final class StorageManagementModel: ObservableObject {
         isDeleting = true
         defer { isDeleting = false }
         cancelReload()
-        try await BookDeletionService.deleteBooks(ids: [book.id], scope: .all, fileStore: fileStore, repository: repository)
-        loader.didDeleteBooks(ids: [book.id])
+        try await loader.trackDeletion(ids: [book.id]) {
+            try await BookDeletionService.deleteBooks(ids: [book.id], scope: .all, fileStore: fileStore, repository: repository)
+        }
     }
 }

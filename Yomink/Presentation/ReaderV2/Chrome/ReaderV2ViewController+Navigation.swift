@@ -2,15 +2,25 @@ import UIKit
 
 extension ReaderV2ViewController {
 
-    private func showChapterPage(_ show: @escaping (ReaderV2ViewController, [Chapter]) -> Void) {
+    private func showChapterPage(
+        usesDisplayedTitles: Bool = true,
+        _ show: @escaping (ReaderV2ViewController, [Chapter]) -> Void
+    ) {
         guard !sessionEnded, !chapters.isEmpty else { return }
         chapterPageTask?.cancel()
-        guard !filterRules.isEmpty else { return show(self, chapters) }
-        // 连续点击只响应最后一次，离开阅读页或收起菜单后不再跳转。
+        let writes = repository.readerWrites
+        let bookID = book.id
+        guard writes.isSavingFilters(bookID: bookID) || (usesDisplayedTitles && !filterRules.isEmpty) else {
+            return show(self, chapters)
+        }
+        // 规则提交会替换过滤器和标题。等提交结束后再取快照，选词搜索无需打开菜单。
+        let fromMenu = menuView.isMenuVisible
         chapterPageTask = Task { [weak self] in
-            guard let self else { return }
-            guard let chapters = try? await self.displayedChapters(), !Task.isCancelled,
-                  self.isViewVisible, self.menuView.isMenuVisible, self.presentedViewController == nil else { return }
+            await writes.waitForFilterChange(bookID: bookID)
+            guard let self, !Task.isCancelled else { return }
+            let chapters = usesDisplayedTitles ? (try? await self.displayedChapters()) : self.chapters
+            guard let chapters, !Task.isCancelled, !self.sessionEnded, self.isViewVisible,
+                  self.menuView.isMenuVisible == fromMenu, self.presentedViewController == nil else { return }
             show(self, chapters)
         }
     }
@@ -34,9 +44,12 @@ extension ReaderV2ViewController {
     }
 
     func showContentSearch(initialKeyword: String?) {
-        guard chapters.isEmpty == false else {
-            return
+        showChapterPage(usesDisplayedTitles: false) { reader, chapters in
+            reader.pushContentSearch(chapters: chapters, initialKeyword: initialKeyword)
         }
+    }
+
+    private func pushContentSearch(chapters: [Chapter], initialKeyword: String?) {
         let searchViewController = ReaderContentSearchViewController(
             book: book,
             fileStore: fileStore,

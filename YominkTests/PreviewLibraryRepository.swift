@@ -68,7 +68,7 @@ struct PreviewLibraryRepository: LibraryRepository {
             .filter { search.matches($0.title) }
     }
 
-    func fetchBooksMissingContentHash() async throws -> [ImportHashCandidate] { [] }
+    func fetchBooksMissingContentHash(ids: [UUID]?) async throws -> [ImportHashCandidate] { [] }
     @discardableResult func saveBookContentHash(id: UUID, contentHash: String) async throws -> Bool { false }
 
     func findBook(contentHash: String) async throws -> Book? {

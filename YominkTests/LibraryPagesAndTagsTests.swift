@@ -262,8 +262,9 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         let added = try await service.importFixture(from: source)
         loader.endSettingsAccess()
         await gate.release()
-        try await BookDeletionService.deleteBooks(ids: [removed.id], scope: .all, fileStore: fileStore, repository: base)
-        loader.didDeleteBooks(ids: [removed.id])
+        try await loader.trackDeletion(ids: [removed.id]) {
+            try await BookDeletionService.deleteBooks(ids: [removed.id], scope: .all, fileStore: fileStore, repository: base)
+        }
         let unexpected = expectation(description: "尚无基线时离开设置不能发布后台扫描")
         unexpected.isInverted = true
         let observer = loader.snapshotUpdates.sink { _ in unexpected.fulfill() }
@@ -340,8 +341,9 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         XCTAssertEqual(restored.id, original.id)
         for _ in 0..<5 { base.bookInsertions.publish(restored) }
         base.bookInsertions.publish(removed)
-        try await BookDeletionService.deleteBooks(ids: [removed.id], scope: .all, fileStore: fileStore, repository: base)
-        loader.didDeleteBooks(ids: [removed.id])
+        try await loader.trackDeletion(ids: [removed.id]) {
+            try await BookDeletionService.deleteBooks(ids: [removed.id], scope: .all, fileStore: fileStore, repository: base)
+        }
         let full = try await StorageUsageScanner.snapshot(fileStore: fileStore, books: [restored], groups: [])
         let expected = StorageByteCountFormatter.string(from: full.totalBytes)
         try await waitForImportUI { loader.totalText == expected }
@@ -421,6 +423,111 @@ final class LibraryPagesAndTagsTests: ReaderV2TestCase {
         XCTAssertNil(model.refreshError)
         XCTAssertNil(model.loadError)
         XCTAssertEqual(model.snapshot?.bookCount, 1)
+    }
+
+    @MainActor
+    func testSettingsStorageRefreshPreservesLastValueAndClearsErrorOnRetry() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let attempts = StartupSettingsReads()
+        let repository = ModuleReviewRepository(base: base, storageReadAttempts: attempts)
+        let loader = StorageUsageLoader(repository: repository, fileStore: fixture.fileStore)
+        await loader.refresh()
+        let value = try XCTUnwrap(loader.totalText)
+        let previous = try XCTUnwrap(loader.cached)
+        let model = StorageManagementModel(repository: repository, fileStore: fixture.fileStore, loader: loader)
+        await attempts.failNextRead()
+        await loader.refresh()
+        XCTAssertNotNil(loader.refreshError)
+        XCTAssertEqual(model.refreshError, loader.refreshError)
+        XCTAssertEqual(loader.totalText, value)
+        XCTAssertEqual(loader.cached, previous)
+
+        await loader.refresh()
+        XCTAssertNil(loader.refreshError, "容量不变也应清除失败提示")
+        XCTAssertNil(model.refreshError)
+        let cancelled = Task { await loader.refresh() }
+        cancelled.cancel()
+        await cancelled.value
+        XCTAssertNil(loader.refreshError)
+        XCTAssertEqual(loader.totalText, value)
+        let reads = await attempts.count
+        XCTAssertEqual(reads, 3)
+    }
+
+    @MainActor
+    func testStorageDiscardsScanThatReadShelfBeforeDeletion() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let store = fixture.fileStore
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: store, libraryRepository: base)
+            .importFixture(from: store.contentURL(for: fixture.book.id))
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let attempts = StartupSettingsReads()
+        let repository = ModuleReviewRepository(base: base, storageReadGate: gate, storageReadAttempts: attempts)
+        let loader = StorageUsageLoader(repository: repository, fileStore: store)
+        let model = StorageManagementModel(repository: repository, fileStore: store, loader: loader)
+        let old = Task { await loader.refresh() }
+        try await waitForReviewGate(gate)
+        try await model.deleteBook(book)
+        try await waitForImportUI { loader.cached?.bookCount == 0 }
+        await gate.release()
+        await old.value
+        let fresh = try await StorageUsageScanner.snapshot(fileStore: store, books: [], groups: [])
+        XCTAssertEqual(loader.cached, fresh)
+        XCTAssertNil(loader.refreshError)
+        let reads = await attempts.count
+        XCTAssertEqual(reads, 2)
+    }
+
+    @MainActor
+    func testStorageDefersScansUntilOverlappingShelfAndDetailDeletionsFinish() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let store = fixture.fileStore
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let service = ImportService(fileStore: store, libraryRepository: base)
+        let removed = try await service.importFixture(from: store.contentURL(for: fixture.book.id))
+        let source = store.applicationSupportURL.appendingPathComponent("回滚.txt")
+        try Data("第二本书的正文".utf8).write(to: source)
+        let kept = try await service.importFixture(from: source)
+        let shelfGate = ModuleReviewGate()
+        let detailGate = ModuleReviewGate()
+        addTeardownBlock { await shelfGate.release(); await detailGate.release() }
+        let reads = StartupSettingsReads()
+        let shelf = LibraryViewModel()
+        await shelf.loadBooks(repository: base, scope: .all)
+        let loader = shelf.storageUsage(repository: ModuleReviewRepository(base: base, storageReadAttempts: reads), fileStore: store)
+        let first = try await loader.load()
+        let model = StorageManagementModel(repository: ModuleReviewRepository(base: base, deletionGate: detailGate),
+                                           fileStore: store, loader: loader)
+        shelf.deleteBooks(PendingBookDeletion(ids: [removed.id], revision: shelf.scopeRevision),
+                          repository: ModuleReviewRepository(base: base, deletionGate: shelfGate), fileStore: store)
+        try await waitForReviewGate(shelfGate)
+        let deletion = Task { try await model.deleteBook(kept) }
+        try await waitForReviewGate(detailGate)
+        // 新文件只有补扫后才能出现，不能让纯增量扣减碰巧等于完整扫描。
+        try Data(repeating: 1, count: 32_768).write(to: store.applicationSupportURL.appendingPathComponent("新增文件"))
+        await loader.refresh()
+        XCTAssertNil(loader.refreshError)
+        XCTAssertEqual(loader.cached, first, "暂存正文不能被发布为索引缓存")
+        await shelfGate.release()
+        try await waitForImportUI { !shelf.isMutating }
+        XCTAssertEqual(loader.cached?.books.map(\.id), [kept.id])
+        let during = await reads.count
+        XCTAssertEqual(during, 1, "另一批仍在暂存，不能抢先补扫")
+        deletion.cancel()
+        await detailGate.release()
+        do { try await deletion.value; XCTFail("取消的删除应回滚") }
+        catch is CancellationError {}
+
+        let books = try await base.fetchBooks(scope: .all, sortOrder: .lastReadAt)
+        let expected = try await StorageUsageScanner.snapshot(fileStore: store, books: books, groups: [])
+        try await waitForImportUI { loader.cached == expected }
+        XCTAssertGreaterThan(expected.books.first?.bytes ?? 0, 0)
+        XCTAssertEqual(model.snapshot, expected)
+        let after = await reads.count
+        XCTAssertEqual(after, 2)
     }
 
     @MainActor

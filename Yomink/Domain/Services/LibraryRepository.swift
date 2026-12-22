@@ -73,7 +73,7 @@ protocol BookImportRepository: DatabaseMaintenanceProviding {
     var bookInsertions: BookInsertions { get }
     func insertImportedBook(_ draft: ImportedBookDraft) async throws -> Book
     func findBook(contentHash: String) async throws -> Book?
-    func fetchBooksMissingContentHash() async throws -> [ImportHashCandidate]
+    func fetchBooksMissingContentHash(ids: [UUID]?) async throws -> [ImportHashCandidate]
     @discardableResult func saveBookContentHash(id: UUID, contentHash: String) async throws -> Bool
 }
 

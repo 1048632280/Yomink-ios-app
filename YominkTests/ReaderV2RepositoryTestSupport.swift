@@ -85,6 +85,7 @@ struct ModuleReviewRepository: LibraryRepository {
     var importInsertGate: ModuleReviewGate? = nil
     var gatedImportFileName: String? = nil
     var missingHashGate: ModuleReviewGate? = nil
+    var missingHashReads: ImportHashReads? = nil
     var duplicateLookupGate: ModuleReviewGate? = nil
 
     var databaseMaintenance: DatabaseMaintenance? { base.databaseMaintenance }
@@ -123,9 +124,11 @@ struct ModuleReviewRepository: LibraryRepository {
         return books
     }
 
-    func fetchBooksMissingContentHash() async throws -> [ImportHashCandidate] {
+    func fetchBooksMissingContentHash(ids: [UUID]?) async throws -> [ImportHashCandidate] {
         if let missingHashGate { await missingHashGate.wait() }
-        return try await base.fetchBooksMissingContentHash()
+        let rows = try await base.fetchBooksMissingContentHash(ids: ids)
+        await missingHashReads?.record(rows.count)
+        return rows
     }
     @discardableResult func saveBookContentHash(id: UUID, contentHash: String) async throws -> Bool {
         try await base.saveBookContentHash(id: id, contentHash: contentHash)
@@ -359,6 +362,11 @@ struct ModuleReviewRepository: LibraryRepository {
         try Task.checkCancellation()
         try await base.deleteBooks(ids: ids, scope: scope)
     }
+}
+
+actor ImportHashReads {
+    private(set) var rowCounts: [Int] = []
+    func record(_ count: Int) { rowCounts.append(count) }
 }
 
 actor StartupSettingsReads {

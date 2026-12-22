@@ -558,6 +558,36 @@ final class ReaderContainersTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testCurlJumpFromCoveredReaderSupersedesInterruptedReflow() async throws {
+        let (reader, window) = try await makeReadyAutoReadReader(mode: .curl)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let curl = try XCTUnwrap(reader.activeContainer as? ReaderPageCurlContainer)
+        try await waitForImportUI { !curl.isTransitioning }
+        let original = try XCTUnwrap(reader.currentPageModel)
+        var settings = reader.readerSettings
+        settings.fontSize += 2
+        reader.applyReaderSettings(settings, persists: false)
+        // 同一主线程回合内用目录遮住阅读页，并在重排任务有机会提交前切后台。
+        reader.beginAppearanceTransition(false, animated: false)
+        reader.endAppearanceTransition()
+        reader.applicationDidEnterBackground()
+        reader.applicationDidBecomeActive()
+        XCTAssertEqual(reader.pendingInitialRecord?.chapterIndex, original.chapterIndex)
+        reader.open(record: ReaderRecord(chapterIndex: 1), showsLoading: false)
+        reader.openPendingInitialRecordIfPossible()
+        await reader.pagination.openTask?.value
+        reader.beginAppearanceTransition(true, animated: false)
+        reader.endAppearanceTransition()
+        await reader.pagination.openTask?.value
+        XCTAssertNil(reader.pendingInitialRecord)
+        XCTAssertEqual(reader.currentPageModel?.chapterIndex, 1)
+        XCTAssertEqual(curl.currentPageController()?.pageModel, reader.currentPageModel)
+        await ReaderProgressWriter.waitForCommittedProgress(repository: reader.repository, bookID: reader.book.id)
+        let saved = try await reader.repository.fetchReadingProgress(bookID: reader.book.id)
+        XCTAssertEqual(saved?.chapterID, reader.chapters.last?.id)
+    }
+
+    @MainActor
     func testCurlAndPagedTapsUseTheSameDirectPageChange() async throws {
         for mode in [ReaderSettings.PageMode.paged, .curl] {
             let (reader, window) = try await makeReadyAutoReadReader(mode: mode)

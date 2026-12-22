@@ -559,6 +559,61 @@ final class ReaderSupportPagesTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testReaderSearchWaitsForFilterDeletionAndUsesCommittedRules() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let book = try await ImportService(fileStore: fixture.fileStore, libraryRepository: base)
+            .importFixture(from: fixture.fileStore.contentURL(for: fixture.book.id))
+        _ = try await base.createFilterRule(bookID: book.id, source: "第二行", replacement: "旧替换词")
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let repository = ModuleReviewRepository(base: base, filterDeleteGate: gate)
+        let reader = ReaderV2ViewController(book: book, fileStore: fixture.fileStore, repository: repository,
+            onClose: {}, onStatusBarHiddenChange: { _ in })
+        let navigation = UINavigationController(rootViewController: reader)
+        let window = makeTestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        try await waitForImportUI { reader.currentPageModel != nil && navigation.transitionCoordinator == nil }
+        reader.showFilterRules(initialSource: nil)
+        try await waitForImportUI {
+            navigation.topViewController is ReaderFilterRulesViewController && navigation.transitionCoordinator == nil
+        }
+        let editor = try XCTUnwrap(navigation.topViewController as? ReaderFilterRulesViewController)
+        let table = try XCTUnwrap(editor.tableView)
+        let path = IndexPath(row: 0, section: 0)
+        let action = try XCTUnwrap(editor.tableView(table, trailingSwipeActionsConfigurationForRowAt: path)?.actions.first)
+        action.handler(action, UIView()) { XCTAssertTrue($0) }
+        try await waitForReviewGate(gate)
+        navigation.popViewController(animated: false)
+        try await waitForImportUI {
+            reader.isViewVisible && !reader.closesMenuAfterAuxiliaryReturn && navigation.transitionCoordinator == nil
+        }
+
+        // 收起菜单时取消目录请求，之后的选词搜索仍需等到写入完成。
+        reader.setMenuVisible(true, animated: false)
+        reader.showContents()
+        let contentsTask = try XCTUnwrap(reader.chapterPageTask)
+        reader.setMenuVisible(false, animated: false)
+        XCTAssertTrue(contentsTask.isCancelled)
+        reader.showContentSearch(initialKeyword: "旧替换词")
+        XCTAssertTrue(navigation.topViewController === reader)
+        await gate.release()
+        await reader.chapterPageTask?.value
+        let search = try XCTUnwrap(navigation.topViewController as? ReaderContentSearchViewController)
+        search.loadViewIfNeeded()
+        let results = try XCTUnwrap(search.view.subviews.compactMap { $0 as? UITableView }.first)
+        let bar = try XCTUnwrap(search.view.subviews.compactMap { $0 as? UISearchBar }.first)
+        await search.searchTask?.value
+        XCTAssertEqual(results.numberOfSections, 0)
+        bar.text = "第二行"
+        search.searchBar(bar, textDidChange: "第二行")
+        try await waitForImportUI { results.numberOfSections == 1 }
+        XCTAssertEqual(results.numberOfRows(inSection: 0), 1)
+    }
+
+    @MainActor
     func testFilterCommitKeepsLatestChapterJumpAndCompletion() async throws {
         let (reader, window) = try await makeReadyAutoReadReader(mode: .paged)
         defer { window.isHidden = true; window.rootViewController = nil }

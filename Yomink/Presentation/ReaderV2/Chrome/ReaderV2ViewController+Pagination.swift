@@ -100,6 +100,12 @@ extension ReaderV2ViewController {
         return size
     }
 
+    func prepareReflow(previousLayout: ReaderLayout) {
+        pagination.prepareReflow(layout: previousLayout, size: lastPaginationSize)
+        // 如果用户正在拖动滑杆，立即撤下旧版式页码，重排提交后由 updateProgress 恢复。
+        menuView.updateSliderPreview()
+    }
+
     func reopenIfPaginationSizeChanged(previousLayout: ReaderLayout) {
         guard let size = currentPaginationSize() else {
             return
@@ -109,14 +115,14 @@ extension ReaderV2ViewController {
         guard changed else {
             return
         }
-        let record = pendingInitialRecord == nil ? (pagination.openingRecord ?? recordForCurrentPage()) : nil
+        let record = pagination.openingRecord ?? (pendingInitialRecord == nil ? recordForCurrentPage() : nil)
         if autoReadController.isReading {
             saveProgressImmediately()
             autoReadController.pauseForPagination()
             autoReadTransition = .reflowing
         }
         clearTextSelection()
-        pagination.prepareReflow(layout: previousLayout, size: lastPaginationSize)
+        prepareReflow(previousLayout: previousLayout)
         lastPaginationSize = size
         if let record {
             open(record: record, onSuccess: pagination.opening?.onSuccess)
@@ -126,8 +132,8 @@ extension ReaderV2ViewController {
     }
 
     func openPendingInitialRecordIfPossible() {
-        guard let record = pendingInitialRecord,
-              currentPageModel == nil || isApplicationActive,
+        guard let record = pendingInitialRecord, pagination.openingRecord == nil,
+              currentPageModel == nil || (isApplicationActive && isViewVisible),
               currentPaginationSize() != nil else {
             return
         }
@@ -236,10 +242,12 @@ extension ReaderV2ViewController {
         let pageIndex = result.pageIndex(for: record)
         let map = result.positionMap
         let pageStart = result.pages[pageIndex].displayRange.location
-        let offset = record.originalByteOffset ?? map.originalByteOffset(atDisplayUTF16Index: pageStart)
-        // 替换规则缩短或删除后，只能保存本次实际到达的位置。
+        let requested = record.originalByteOffset ?? map.originalByteOffset(atDisplayUTF16Index: pageStart)
         let displayIndex = record.originalByteOffset == nil ? pageStart
-            : map.visibleIndex(forOriginalByteOffset: offset, replacementOffset: record.replacementOffset)
+            : map.visibleIndex(forOriginalByteOffset: requested, replacementOffset: record.replacementOffset)
+        // 章末边界不能直接持久化，保存末字素的原文起点及替换段内偏移。
+        let source = map.originalByteOffset(atDisplayUTF16Index: displayIndex)
+        let offset = requested == chapters[chapterIndex].byteLength ? source : requested
         return ReaderPageModel(
             chapterCount: chapterProvider?.chapterCount ?? chapters.count,
             chapterIndex: chapterIndex,
@@ -247,8 +255,7 @@ extension ReaderV2ViewController {
             pageIndex: pageIndex,
             chapterProgress: Double(offset) / Double(max(chapters[chapterIndex].byteLength, 1)),
             originalByteOffset: offset,
-            replacementOffset: map.originalByteOffset(atDisplayUTF16Index: displayIndex) == offset
-                ? map.replacementOffset(atDisplayUTF16Index: displayIndex) : 0
+            replacementOffset: source == offset ? map.replacementOffset(atDisplayUTF16Index: displayIndex) : 0
         )
     }
 
@@ -315,6 +322,8 @@ extension ReaderV2ViewController {
         // 非动画安装同步完成后，才一起提交新版式、当前位置和写入。
         if let replacement { pagination.installLayout([pageModel.chapterIndex: replacement]) }
         pagination.opening = nil
+        // 目录跳转也可以在阅读页不可见时提交，返回后不得再恢复被打断的旧位置。
+        pendingInitialRecord = nil
         currentPageModel = pageModel
         syncReadingTime()
         updatePageStatus(pageModel, installed: true)

@@ -223,6 +223,32 @@ final class ChapterIndexerTests: XCTestCase {
 }
 
 final class ImportFileIntegrityTests: XCTestCase {
+    func testPreviewReleasesOnlyItsOwnFiles() throws {
+        let other = try AppFileStore.preview()
+        let retainedFile = other.applicationSupportURL.appendingPathComponent("保留.txt")
+        let text = Data("示例正文".utf8)
+        try text.write(to: retainedFile)
+        for _ in 0..<3 {
+            let root: URL
+            do {
+                let preview = try AppFileStore.preview()
+                root = preview.applicationSupportURL.deletingLastPathComponent().deletingLastPathComponent()
+                let id = UUID()
+                try preview.writePendingImport(id: id, data: text)
+                preview.finishPendingImport(id: id, committed: true)
+                XCTAssertEqual(try Data(contentsOf: preview.contentURL(for: id)), text)
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+            XCTAssertEqual(try Data(contentsOf: retainedFile), text)
+        }
+        let sharedRoot = other.applicationSupportURL
+        let sharedFile = try AppFileStore.preview(rootURL: sharedRoot).booksURL.appendingPathComponent("跨实例.txt")
+        try text.write(to: sharedFile)
+        let reopened = try AppFileStore.preview(rootURL: sharedRoot)
+        XCTAssertEqual(try Data(contentsOf: reopened.booksURL.appendingPathComponent("跨实例.txt")), text)
+        withExtendedLifetime(other) {}
+    }
+
     private func temporaryStore() throws -> AppFileStore {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let store = try AppFileStore.preview(rootURL: root)

@@ -77,6 +77,46 @@ final class LibraryShelfTests: ReaderV2TestCase {
     }
 
     @MainActor
+    func testFailedScopeChangeKeepsCommittedBatchInsertionUntilShelfRefresh() async throws {
+        let fixture = try makeFileBackedBookFixture()
+        let base = GRDBLibraryRepository(database: try AppDatabase.inMemory())
+        let group = try await base.createGroup(name: "其他分组")
+        let folder = fixture.fileStore.applicationSupportURL.appendingPathComponent("批量", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("第一章\n已提交的正文".utf8).write(to: folder.appendingPathComponent("0.txt"))
+        try Data("第二章\n等待取消的正文".utf8).write(to: folder.appendingPathComponent("1.txt"))
+        let gate = ModuleReviewGate()
+        addTeardownBlock { await gate.release() }
+        let reads = StartupSettingsReads()
+        let repository = ModuleReviewRepository(base: base, groupReadAttempts: reads,
+                                                importInsertGate: gate, gatedImportFileName: "1.txt")
+        let service = ImportService(fileStore: fixture.fileStore, libraryRepository: repository)
+        let model = LibraryViewModel()
+        await model.loadBooks(repository: repository, scope: .ungrouped)
+        model.startBatchImport(from: folder, importService: service, targetGroupID: nil)
+        model.minimizeBatchImport()
+        // 暂停计时刷新，稳定停在第一本已提交、书架尚未刷新时，不依赖 400 毫秒窗口。
+        model.batchImportWillResignActive()
+        try await waitForReviewGate(gate)
+        let committed = try await base.fetchBooks(scope: .ungrouped, sortOrder: .lastReadAt)
+        XCTAssertEqual(committed.count, 1)
+        await reads.failNextRead()
+        await model.loadBooks(repository: repository, scope: .group(group.id))
+        XCTAssertNotNil(model.importErrorMessage)
+        XCTAssertEqual(model.currentScope, .ungrouped)
+        XCTAssertTrue(model.books.isEmpty)
+        model.clearError()
+        model.cancelBatchImport()
+        await gate.release()
+        try await waitForImportUI { !model.isBatchImporting }
+        model.resumeBatchImportIfNeeded()
+        try await waitForImportUI { model.books.map(\.id) == committed.map(\.id) }
+        XCTAssertEqual(model.currentScope, .ungrouped)
+        let count = await reads.count
+        XCTAssertEqual(count, 3, "切组读取失败后只补读一次原分组")
+    }
+
+    @MainActor
     func testCancellingExportLeavesNextShareSessionIntact() async throws {
         let fixture = try makeFileBackedBookFixture()
         let repository = GRDBLibraryRepository(database: try AppDatabase.inMemory())

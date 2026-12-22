@@ -79,10 +79,13 @@ final class AppFileStore: @unchecked Sendable {
     }
 
     private let stagingLock = NSLock()
+    // 只登记启动核对过唯一归属、但缺少完整正文的暂存目录。本次运行中的删除不能参与修复。
+    private var interruptedDeletions: [UUID: URL] = [:]
     let bookOperations = BookFileOperations()
     let booksURL: URL
     let applicationSupportURL: URL
     let databaseURL: URL
+    private let ownedPreviewRoot: URL?
 
     init(fileManager: FileManager = .default) throws {
         guard let supportRootURL = fileManager.urls(
@@ -107,38 +110,39 @@ final class AppFileStore: @unchecked Sendable {
         self.booksURL = booksURL
         self.applicationSupportURL = applicationSupportURL
         self.databaseURL = databaseURL
+        ownedPreviewRoot = nil
     }
 
-    private init(
-        booksURL: URL,
-        applicationSupportURL: URL,
-        databaseURL: URL
-    ) {
-        self.booksURL = booksURL
-        self.applicationSupportURL = applicationSupportURL
-        self.databaseURL = databaseURL
+    private init(previewRoot: URL?) throws {
+        let fileManager = FileManager.default
+        // 只回收预览自行创建的目录。调用方传入的目录可以跨实例重开。
+        let rootURL: URL
+        if let previewRoot {
+            rootURL = previewRoot
+            ownedPreviewRoot = nil
+        } else {
+            rootURL = fileManager.temporaryDirectory.appendingPathComponent("YominkPreview-\(UUID())", isDirectory: true)
+            try fileManager.createDirectory(at: rootURL, withIntermediateDirectories: false)
+            ownedPreviewRoot = rootURL
+        }
+        applicationSupportURL = rootURL
+            .appendingPathComponent("ApplicationSupport", isDirectory: true)
+            .appendingPathComponent("Yomink", isDirectory: true)
+        booksURL = applicationSupportURL.appendingPathComponent("Books", isDirectory: true)
+        databaseURL = applicationSupportURL.appendingPathComponent("preview.sqlite")
+        try Self.createRequiredDirectories(
+            fileManager: fileManager,
+            booksURL: booksURL,
+            applicationSupportURL: applicationSupportURL
+        )
     }
 
     static func preview(rootURL: URL? = nil) throws -> AppFileStore {
-        let fileManager = FileManager.default
-        let rootURL = rootURL ?? fileManager.temporaryDirectory
-            .appendingPathComponent("YominkPreview", isDirectory: true)
-        let supportURL = rootURL
-            .appendingPathComponent("ApplicationSupport", isDirectory: true)
-            .appendingPathComponent("Yomink", isDirectory: true)
-        let booksURL = supportURL.appendingPathComponent("Books", isDirectory: true)
+        try AppFileStore(previewRoot: rootURL)
+    }
 
-        try createRequiredDirectories(
-            fileManager: fileManager,
-            booksURL: booksURL,
-            applicationSupportURL: supportURL
-        )
-
-        return AppFileStore(
-            booksURL: booksURL,
-            applicationSupportURL: supportURL,
-            databaseURL: supportURL.appendingPathComponent("preview.sqlite")
-        )
+    deinit {
+        if let ownedPreviewRoot { try? FileManager.default.removeItem(at: ownedPreviewRoot) }
     }
 
     func bookDirectoryURL(for bookID: UUID) -> URL {
@@ -167,20 +171,41 @@ final class AppFileStore: @unchecked Sendable {
                 return nil
             }
         }
+        func isComplete(_ url: URL) throws -> Bool {
+            guard let type = try fileType(at: url) else { return false }
+            guard type == .typeRegular else { throw CocoaError(.fileReadCorruptFile) }
+            let saved = try Data(contentsOf: url, options: .mappedIfSafe)
+            if saved == data { return true }
+            guard saved.count < data.count, data.prefix(saved.count) == saved else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            return false
+        }
         guard Int64(data.count) == book.fileSize else { throw CocoaError(.fileReadCorruptFile) }
         let directoryType = try fileType(at: directory)
         if let directoryType {
             guard directoryType == .typeDirectory else { throw CocoaError(.fileReadCorruptFile) }
-            if let type = try fileType(at: content) {
-                guard type == .typeRegular else { throw CocoaError(.fileReadCorruptFile) }
-                let saved = try Data(contentsOf: content, options: .mappedIfSafe)
-                if saved == data { return false }
-                guard saved.count < data.count, data.prefix(saved.count) == saved else {
-                    throw CocoaError(.fileReadCorruptFile)
-                }
-            }
+            if try isComplete(content) { return false }
         }
-        guard try !hasStagedDeletion(for: book.id) else { throw CocoaError(.fileReadUnknown) }
+        if let staged = try interruptedDeletion(for: book.id) {
+            guard directoryType == nil, try fileType(at: staged) == .typeDirectory,
+                  let hash = book.contentHash, data.bookContentHash == hash else { throw CocoaError(.fileReadCorruptFile) }
+            let items = try manager.contentsOfDirectory(atPath: staged.path)
+            guard items.isEmpty || items == ["content.txt"] else { throw CocoaError(.fileReadCorruptFile) }
+            let saved = staged.appendingPathComponent("content.txt")
+            let complete = try isComplete(saved)
+            try Task.checkCancellation()
+            do {
+                // 在暂存目录中补完整再归位。若移动前退出，下次启动仍可按完整哈希恢复。
+                if !complete { try data.write(to: saved, options: .atomic) }
+                try restoreStagedBookFiles(staged, id: book.id)
+            } catch { throw StoreError.cannotRestoreContent }
+            stagingLock.lock()
+            interruptedDeletions[book.id] = nil
+            stagingLock.unlock()
+            finishDeletionBatch()
+            return true
+        }
         try Task.checkCancellation()
         do {
             if directoryType == nil { try manager.createDirectory(at: directory, withIntermediateDirectories: false) }
@@ -351,13 +376,12 @@ final class AppFileStore: @unchecked Sendable {
         try FileManager.default.removeItem(at: stagedURL)
     }
 
-    private func hasStagedDeletion(for id: UUID) throws -> Bool {
+    private func interruptedDeletion(for id: UUID) throws -> URL? {
         stagingLock.lock()
         defer { stagingLock.unlock() }
-        let root = deletionStagingURL()
-        guard FileManager.default.fileExists(atPath: root.path) else { return false }
-        return try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
-            .contains { Self.bookID(fromStagedDeletionURL: $0) == id }
+        guard let copies = try stagedBookDeletions()[id] else { return nil }
+        guard copies.count == 1, copies[0] == interruptedDeletions[id] else { throw CocoaError(.fileReadUnknown) }
+        return copies[0]
     }
 
     // 启动时先归集所有候选，不能按枚举顺序把第一份当成唯一正文。
@@ -391,11 +415,21 @@ final class AppFileStore: @unchecked Sendable {
                   let size = values.fileSize, Int64(size) == fileSize else { throw StoreError.cannotRestoreContent }
             return content
         }
-        let source = try verifiedContent(in: staged)
+        let target = bookDirectoryURL(for: id)
+        let source: URL
+        do { source = try verifiedContent(in: staged) }
+        catch {
+            // 启动时还没有用户提供的原文，无法判定短文件是否为前缀，继续保留现场。
+            if contentHash != nil, !manager.fileExists(atPath: target.path) {
+                stagingLock.lock()
+                interruptedDeletions[id] = staged
+                stagingLock.unlock()
+            }
+            throw error
+        }
         if let contentHash, try Data(contentsOf: source, options: .mappedIfSafe).bookContentHash != contentHash {
             throw StoreError.cannotRestoreContent
         }
-        let target = bookDirectoryURL(for: id)
         if manager.fileExists(atPath: target.path) {
             let destination = try verifiedContent(in: target)
             guard manager.contentsEqual(atPath: source.path, andPath: destination.path),

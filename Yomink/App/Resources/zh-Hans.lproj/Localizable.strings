@@ -130,6 +130,7 @@
 "storage.title" = "存储管理";
 "storage.loading" = "正在统计存储占用...";
 "storage.error.title" = "存储统计失败";
+"storage.refresh.failed" = "刷新失败，下拉重试";
 "storage.usage.title" = "占用情况";
 "storage.total" = "总占用";
 "storage.category.txt" = "TXT";

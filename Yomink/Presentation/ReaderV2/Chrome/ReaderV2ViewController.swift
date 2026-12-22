@@ -331,6 +331,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
         settingsModel?.onSaveFailure = nil
         loadGeneration += 1
         loadTask?.cancel()
+        chapterPageTask?.cancel()
         invalidateDisplayedChapters()
         pagination.invalidateLayout()
         (activeContainer as? ReaderPageContainer)?.releaseDisplaySlot()
@@ -700,7 +701,7 @@ final class ReaderV2ViewController: UIViewController, UIGestureRecognizerDelegat
 
     private func invalidateDisplayedChapters() {
         chapterListGeneration += 1
-        chapterPageTask?.cancel()
+        // 只废弃旧标题，等待本次规则写入的导航请求仍需继续。
         chapterListTask?.cancel()
         chapterListTask = nil
     }

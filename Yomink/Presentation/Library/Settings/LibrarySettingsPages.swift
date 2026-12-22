@@ -207,8 +207,13 @@ private struct StorageUsageValue: View {
     @ObservedObject var loader: StorageUsageLoader
 
     var body: some View {
-        if let text = loader.totalText {
-            Text(text).foregroundColor(.secondary).monospacedDigit()
+        VStack(alignment: .trailing, spacing: 2) {
+            if let text = loader.totalText {
+                Text(text).foregroundColor(.secondary).monospacedDigit()
+            }
+            if loader.refreshError != nil {
+                Text("storage.refresh.failed").font(.caption).foregroundColor(.red)
+            }
         }
     }
 }

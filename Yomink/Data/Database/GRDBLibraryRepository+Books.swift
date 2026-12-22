@@ -9,13 +9,25 @@ extension GRDBLibraryRepository {
         }
     }
 
-    func fetchBooksMissingContentHash() async throws -> [ImportHashCandidate] {
+    func fetchBooksMissingContentHash(ids: [UUID]? = nil) async throws -> [ImportHashCandidate] {
         try await database.writer.read { db in
-            let rows = try Row.fetchCursor(db, sql: "SELECT id, sourcePath, fileSize FROM books WHERE contentHash IS NULL")
+            let sql = "SELECT id, sourcePath, fileSize, contentHash IS NULL AS missing FROM books WHERE "
             var candidates = [ImportHashCandidate]()
-            while let row = try rows.next() {
-                guard let id = UUID(uuidString: row["id"]) else { continue }
-                candidates.append(ImportHashCandidate(id: id, sourcePath: row["sourcePath"], fileSize: row["fileSize"]))
+            func collect(_ condition: String, arguments: StatementArguments = []) throws {
+                let rows = try Row.fetchCursor(db, sql: sql + condition, arguments: arguments)
+                while let row = try rows.next() {
+                    guard row["missing"] as Bool, let id = UUID(uuidString: row["id"]) else { continue }
+                    candidates.append(ImportHashCandidate(id: id, sourcePath: row["sourcePath"], fileSize: row["fileSize"]))
+                }
+            }
+            if let ids {
+                // 重试仅按主键检索。判空放在结果列，避免 SQLite 改用哈希索引遍历所有空值。
+                for start in stride(from: 0, to: ids.count, by: 500) {
+                    let keys = ids[start..<min(start + 500, ids.count)].map(\.uuidString)
+                    try collect("id IN (\(Self.placeholders(keys.count)))", arguments: StatementArguments(keys))
+                }
+            } else {
+                try collect("contentHash IS NULL")
             }
             return candidates
         }

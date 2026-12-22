@@ -2,15 +2,15 @@ import Combine
 import Foundation
 import SwiftUI
 
-/// 书架持有统计器。设置行只观察格式化容量，详情单独订阅完整快照。
+/// 书架持有统计器。设置行观察容量和刷新失败状态，详情单独订阅完整快照。
 @MainActor
 final class StorageUsageLoader: ObservableObject {
     private let repository: any ShelfRepository
     private let fileStore: AppFileStore
     @Published private(set) var totalText: String?
+    @Published private(set) var refreshError: String?
     private(set) var cached: StorageUsageSnapshot?
     let snapshotUpdates = PassthroughSubject<StorageUsageSnapshot, Never>()
-    let refreshFailures = PassthroughSubject<String, Never>()
     private var categories: [StorageUsageCategory] = []
     private var shelfBookSizes: [UUID: Int64] = [:]
     private var pendingSources: [UUID: String] = [:]
@@ -18,6 +18,8 @@ final class StorageUsageLoader: ObservableObject {
     private var settingsActive = false
     private var needsRefresh = true
     private var refreshAfterScan = false
+    private var activeDeletions = 0
+    private var reloadAfterDeletion = false
     private var insertionSubscription: AnyCancellable?
     private var scheduledReload: Task<Void, Never>?
     private var databaseRefresh: Task<Void, Never>?
@@ -41,6 +43,7 @@ final class StorageUsageLoader: ObservableObject {
     func endSettingsAccess() {
         guard settingsActive else { return }
         settingsActive = false
+        reloadAfterDeletion = false
         invalidate()
         releaseDetails()
         // 首次扫描未完成时没有可增减的基线。下次进入设置再从完整书库读取。
@@ -76,6 +79,7 @@ final class StorageUsageLoader: ObservableObject {
     }
 
     private func scheduleReload(coalescingImports: Bool = false) {
+        guard activeDeletions == 0 else { reloadAfterDeletion = true; return }
         scheduledReload?.cancel()
         scheduledReload = Task { [weak self] in
             if coalescingImports {
@@ -95,13 +99,7 @@ final class StorageUsageLoader: ObservableObject {
                 }
             }
             self.scheduledReload = nil
-            do {
-                _ = try await self.load()
-                if summaryOnly && !self.settingsActive { self.releaseDetails() }
-            } catch is CancellationError {
-            } catch {
-                self.refreshFailures.send(error.localizedDescription)
-            }
+            await self.reloadForDisplay(summaryOnly: summaryOnly)
         }
     }
 
@@ -122,7 +120,17 @@ final class StorageUsageLoader: ObservableObject {
     func refresh() async {
         guard !Task.isCancelled else { return }
         invalidate()
-        _ = try? await load()
+        await reloadForDisplay(summaryOnly: false)
+    }
+
+    private func reloadForDisplay(summaryOnly: Bool) async {
+        do {
+            _ = try await load()
+            if summaryOnly && !settingsActive { releaseDetails() }
+        } catch is CancellationError {
+        } catch {
+            refreshError = error.localizedDescription
+        }
     }
 
     func invalidate() {
@@ -138,6 +146,10 @@ final class StorageUsageLoader: ObservableObject {
     func load() async throws -> StorageUsageSnapshot {
         try Task.checkCancellation()
         if !needsRefresh, let cached { return cached }
+        guard activeDeletions == 0 else {
+            reloadAfterDeletion = true
+            throw CancellationError()
+        }
         scheduledReload?.cancel()
         scheduledReload = nil
         let pending = repository.databaseMaintenance?.worker
@@ -160,6 +172,7 @@ final class StorageUsageLoader: ObservableObject {
         if !needsRefresh, let cached { return cached }
         let snapshot = try result.get()
         needsRefresh = false
+        if refreshError != nil { refreshError = nil }
         // 扫描期间新增的文件可能已被计入索引缓存，重新核对前不能把它再次计入正文。
         requiresReconciliation = refreshAfterScan
         if !refreshAfterScan { pendingSources.removeAll() }
@@ -173,10 +186,26 @@ final class StorageUsageLoader: ObservableObject {
         return snapshot
     }
 
-    func didDeleteBooks(ids: Set<UUID>) {
+    // 暂存正文时文件路径和数据库暂时不一致。跨过这个区间的扫描作废，最后一批提交或回滚后再补扫。
+    func trackDeletion(ids: Set<UUID>, _ operation: () async throws -> Void) async rethrows {
+        activeDeletions += 1
+        if hasPendingScan {
+            reloadAfterDeletion = true
+            invalidate()
+        }
+        defer {
+            activeDeletions -= 1
+            if activeDeletions == 0, reloadAfterDeletion {
+                reloadAfterDeletion = false
+                scheduleReload()
+            }
+        }
+        try await operation()
+        didDeleteBooks(ids: ids)
+    }
+
+    private func didDeleteBooks(ids: Set<UUID>) {
         for id in ids { pendingSources.removeValue(forKey: id) }
-        let rescan = (needsRefresh || refreshAfterScan) && (settingsActive || cached != nil || worker != nil)
-        invalidate()
         if !categories.isEmpty {
             let removed = cached?.books.reduce(Int64(0)) { $0 + (ids.contains($1.id) ? $1.bytes : 0) }
                 ?? ids.reduce(Int64(0)) { $0 + (shelfBookSizes.removeValue(forKey: $1) ?? 0) }
@@ -184,13 +213,14 @@ final class StorageUsageLoader: ObservableObject {
                 category.kind == .txt ? StorageUsageCategory(kind: .txt, bytes: max(0, category.bytes - removed)) : category
             }
             publish(updated, books: cached?.books.filter { !ids.contains($0.id) }, groups: cached?.groups)
-            needsRefresh = rescan || cached == nil
             if let maintenance = repository.databaseMaintenance {
                 refreshDatabaseUsage(after: maintenance.worker)
             }
         }
         // 入库与删除交错时，扣减旧结果后仍须补齐尚未计入的新书。
-        if rescan || requiresReconciliation || !pendingSources.isEmpty { scheduleReload() }
+        if (needsRefresh && (settingsActive || cached != nil)) || requiresReconciliation || !pendingSources.isEmpty {
+            reloadAfterDeletion = true
+        }
     }
 
     private func publish(_ categories: [StorageUsageCategory], books: [StorageBookUsage]?, groups: [BookGroup]?) {

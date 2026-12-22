@@ -422,7 +422,8 @@ final class ReaderV2MenuView: UIView {
         }
     }
 
-    private func updateSliderPreview() {
+    func updateSliderPreview() {
+        guard isTrackingProgressSlider else { return }
         let progress = ReaderPageModel.clampedProgress(Double(progressSlider.value))
         guard let pageIndex = pageIndexForProgress?(progress) else {
             setProgressTooltipVisible(false)

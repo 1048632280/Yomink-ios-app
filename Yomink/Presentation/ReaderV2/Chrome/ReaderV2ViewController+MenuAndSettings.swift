@@ -50,7 +50,8 @@ extension ReaderV2ViewController {
             self?.stopAutoReading(animated: false)
         }
         menuView.pageIndexForProgress = { [weak self] progress in
-            guard let self, let record = self.sliderRecord(for: progress) else { return nil }
+            guard let self, self.pagination.retainedLayout == nil,
+                  let record = self.sliderRecord(for: progress) else { return nil }
             return self.pagination.cache[record.chapterIndex]?.pageIndex(for: record)
         }
         menuView.onProgressSliderFinished = { [weak self] progress in
@@ -192,7 +193,7 @@ extension ReaderV2ViewController {
                 }
                 return
             }
-            pagination.prepareReflow(layout: previousLayout, size: lastPaginationSize)
+            prepareReflow(previousLayout: previousLayout)
             restoreEntryPageMode(record: currentRecord)
             return
         }
@@ -206,7 +207,7 @@ extension ReaderV2ViewController {
             if let currentPageModel { updatePageStatus(currentPageModel) }
         }
         if needsRepagination || changesPageBounds {
-            pagination.prepareReflow(layout: previousLayout, size: lastPaginationSize)
+            prepareReflow(previousLayout: previousLayout)
             lastPaginationSize = currentPaginationSize() ?? .zero
             reopenCurrentPageAfterSettingsChange(record: currentRecord)
         } else if layout != previousLayout, pagination.retainedLayout == nil {
@@ -308,8 +309,8 @@ extension ReaderV2ViewController {
         guard let index = currentPageModel?.chapterIndex, chapters.indices.contains(index) else { return nil }
         let length = chapters[index].byteLength
         let fraction = ReaderPageModel.clampedProgress(progress)
-        let offset = min(Int(Double(length) * fraction), max(length - 1, 0))
-        return ReaderRecord(chapterIndex: index, originalByteOffset: offset)
+        // 保留章末边界，由最终排版定位末字素。提前减一会落到跨页替换的开头。
+        return ReaderRecord(chapterIndex: index, originalByteOffset: Int(Double(length) * fraction))
     }
 
     func updateFavoriteState() {
