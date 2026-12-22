@@ -6,7 +6,7 @@
 
 Yomink 是一款 iOS 纯本地 TXT 阅读器，支持离线导入、整理、阅读、搜索与导出。没有书源、广告、追踪或云同步服务。
 
-**正式版：[v2.3.0](https://github.com/1048632280/Yomink-ios-app/releases/tag/v2.3.0)** · **[下载 IPA](https://github.com/1048632280/Yomink-ios-app/releases/download/v2.3.0/Yomink-v2.3.0-unsigned.ipa)** · [构建与测试](https://github.com/1048632280/Yomink-ios-app/actions/workflows/build-unsigned-ipa.yml)
+**正式版：[v2.3.1](https://github.com/1048632280/Yomink-ios-app/releases/tag/v2.3.1)** · **[下载 IPA](https://github.com/1048632280/Yomink-ios-app/releases/download/v2.3.1/Yomink-v2.3.1-unsigned.ipa)** · [构建与测试](https://github.com/1048632280/Yomink-ios-app/actions/workflows/build-unsigned-ipa.yml)
 
 > [!NOTE]
 > 支持 iOS 15.5 及以上版本。IPA 未签名，安装前需自行签名。
